@@ -1,0 +1,17 @@
+# expect-output:
+# got 7
+import std.io
+
+rn main {
+    box = inbox[i64](size: 1)
+    box.send(7)
+    first {
+        v = box.recv() -> {
+            match v {
+                i64 n -> io.out("got $n")
+                none  -> io.out("closed")
+            }
+        }
+        after(5s) -> io.out("timeout")
+    }
+}

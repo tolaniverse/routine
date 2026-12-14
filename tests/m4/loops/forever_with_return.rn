@@ -1,0 +1,17 @@
+# expect-output:
+# 64
+import std.io
+
+rn first_power_over(i64 limit) <- i64 {
+    mut n = 1
+    for {
+        if n > limit {
+            return n
+        }
+        n = n * 2
+    }
+}
+
+rn main {
+    io.out("${first_power_over(50)}")
+}

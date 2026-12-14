@@ -1,0 +1,8 @@
+import std.io
+
+rn main {
+    first {
+        after(1s) -> io.out("a")    # error: only one `after(...)` arm
+        after(2s) -> io.out("b")
+    }
+}

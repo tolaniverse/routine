@@ -1,0 +1,18 @@
+import std.io
+
+rn slow(duration d, str name) <- str {
+    sleep(d)
+    return name
+}
+
+rn num <- i64 {
+    return 1
+}
+
+rn main {
+    spawn first {
+        r = slow(1ms, "a")
+        r = num()           # error: every line in `spawn first` must give the same type
+    }
+    io.out("$r")
+}

@@ -1,0 +1,19 @@
+# expect-output:
+# gave up: crash: overflow (line 7)
+# expect-stderr: restart 2 of 2
+import std.io
+
+rn boom(i8 x) {
+    y = x * 100
+    if y > 0 {
+        io.out("never")
+    }
+}
+
+rn main {
+    spawn restart(on-error, max: 2) {
+        boom(100)
+    } catch (e) {
+        io.out("gave up: $e")
+    }
+}

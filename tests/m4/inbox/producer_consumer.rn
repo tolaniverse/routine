@@ -1,0 +1,27 @@
+# expect-output:
+# 5050
+import std.io
+
+rn produce(inbox[i64] out, i64 n) {
+    for i in 1..n + 1 {
+        out.send(i)
+    }
+    out.close()
+}
+
+rn consume(inbox[i64] input) <- i64 {
+    mut total = 0
+    for x in input {
+        total = total + x
+    }
+    return total
+}
+
+rn main {
+    jobs = inbox[i64](size: 2)
+    spawn {
+        produce(jobs, 100)
+        total = consume(jobs)
+    }
+    io.out("$total")
+}

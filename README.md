@@ -45,8 +45,15 @@ See [tests/README.md](tests/README.md).
 | 1 | Variables, `mut`, integers, strings, `if`, `for`, routines | Done (41 tests) |
 | 2 | Errors, `checked`/`wrap`, structs, unions, `match`, `\| none`, lists, closures | Done (56 tests) |
 | 3 | `spawn { }`, scheduler on all cores, per-routine memory, contained crashes | Done (24 tests) |
-| 4 | Inboxes, `first`, supervision | Next |
-| 5 | Capabilities, `routine doc` | |
+| 4 | Inboxes, `first`, `spawn first`, supervision, durations, scratch memory | Done (35 tests) |
+| 5 | Capabilities, `routine doc` | Next |
+
+## Runtime settings
+
+| Variable | Effect |
+|---|---|
+| `ROUTINE_THREADS=N` | Threads to use (default: one per core) |
+| `ROUTINE_DEBUG=1` | Report every subroutine as it ends |
 
 ## Building
 

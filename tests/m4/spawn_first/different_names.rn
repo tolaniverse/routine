@@ -1,0 +1,14 @@
+import std.io
+
+rn slow(duration d, str name) <- str {
+    sleep(d)
+    return name
+}
+
+rn main {
+    spawn first {
+        a = slow(1ms, "a")
+        b = slow(1ms, "b")  # error: every line in `spawn first` must set the same variable
+    }
+    io.out("$a $b")
+}

@@ -1,0 +1,4 @@
+rn main {
+    box = inbox[i64](size: 0)   # error: at least 1 message
+    box.close()
+}

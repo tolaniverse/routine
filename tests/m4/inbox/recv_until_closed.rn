@@ -1,0 +1,21 @@
+# expect-output:
+# got 1
+# got 2
+# closed
+import std.io
+
+rn main {
+    box = inbox[i64](size: 4)
+    box.send(1)
+    box.send(2)
+    box.close()
+    for {
+        match box.recv() {
+            i64 v -> io.out("got $v")
+            none  -> {
+                io.out("closed")
+                return
+            }
+        }
+    }
+}

@@ -1,0 +1,29 @@
+# expect-output:
+# succeeded with ok
+import std.io
+
+rn attempt(inbox[str] tokens) <- str | error {
+    match tokens.recv() {
+        str t -> {
+            if t == "fail" {
+                return error("not yet")
+            }
+            return t
+        }
+        none -> return error("out of tokens")
+    }
+}
+
+rn main {
+    tokens = inbox[str](size: 4)
+    tokens.send("fail")
+    tokens.send("fail")
+    tokens.send("ok")
+    spawn restart(on-error, max: 5) {
+        r = attempt(tokens)
+    } catch (e) {
+        io.out("failed: $e")
+        return
+    }
+    io.out("succeeded with $r")
+}

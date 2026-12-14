@@ -1,0 +1,26 @@
+# expect-output:
+# hello, ada
+# 42
+import std.io
+
+rn send_tasks(inbox[rn() <- str] out) {
+    name = "ada"
+    n = 21
+    out.send(rn() -> "hello, $name")
+    out.send(rn() -> "${n * 2}")
+    out.close()
+}
+
+rn run_tasks(inbox[rn() <- str] input) {
+    for task in input {
+        io.out(task())
+    }
+}
+
+rn main {
+    tasks = inbox[rn() <- str](size: 1)
+    spawn {
+        send_tasks(tasks)
+        run_tasks(tasks)
+    }
+}

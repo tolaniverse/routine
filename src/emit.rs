@@ -82,6 +82,8 @@ fn mangle(t: &Type) -> String {
             format!("M{flag}{}", mangle(inner))
         }
         Type::Func(..) => "fn".into(),
+        Type::Inbox(el) => format!("I{}", mangle(el)),
+        Type::Duration => "dur".into(),
         t => t.int_name().into(),
     }
 }
@@ -112,6 +114,7 @@ fn ctype_simple(t: &Type) -> &'static str {
         Type::Void => "void",
         Type::ErrorVal => "rt_error",
         Type::Func(..) => "rt_fn",
+        Type::Inbox(_) => "rt_inbox *",
         _ => "int64_t",
     }
 }
@@ -164,6 +167,10 @@ struct Emitter<'a> {
     copy_protos: String,
     copy_defs: String,
     copy_done: HashSet<String>,
+    /// Inbox loops being emitted: (arena outside the loop, scratch arena var).
+    scratch: Vec<(String, String)>,
+    /// Scratch depth at which each `mut` variable was declared.
+    var_depth: HashMap<String, usize>,
 }
 
 impl<'a> Emitter<'a> {
@@ -337,12 +344,24 @@ impl<'a> Emitter<'a> {
                 let a = self.expr(value);
                 let t = self.ct(ty.as_ref().unwrap_or(&Type::I64));
                 self.line(&format!("{t} v_{name} = {a};"));
+                self.var_depth.insert(name.clone(), self.scratch.len());
             }
             StmtKind::AssignOrLet { name, value, declares, ty } => {
                 let a = self.expr(value);
                 if *declares {
                     let t = self.ct(ty);
                     self.line(&format!("{t} v_{name} = {a};"));
+                    return;
+                }
+                let depth = self.var_depth.get(name).copied().unwrap_or(self.scratch.len());
+                if depth < self.scratch.len() {
+                    // The variable outlives this message's scratch memory: copy into its arena.
+                    let outer = self.scratch[depth].0.clone();
+                    let saved = self.fresh("sv");
+                    self.line(&format!("rt_arena *{saved} = rt_arena_swap({outer});"));
+                    let v = self.copy_value(ty, &a);
+                    self.line(&format!("v_{name} = {v};"));
+                    self.line(&format!("rt_arena_swap({saved});"));
                 } else {
                     self.line(&format!("v_{name} = {a};"));
                 }
@@ -353,16 +372,33 @@ impl<'a> Emitter<'a> {
             StmtKind::Return(None) => {
                 let ret = self.rets.last().cloned().unwrap_or(Type::Void);
                 if ret == Type::Void {
+                    self.leave_scratch();
                     self.line("return;");
                 } else {
                     let c = self.ct(&ret);
+                    self.leave_scratch();
                     self.line(&format!("return ({c}){{.tag = 0}};"));
                 }
             }
             StmtKind::Return(Some(e)) => {
                 let a = self.expr(e);
-                self.line(&format!("return {a};"));
+                let ret = self.rets.last().cloned().unwrap_or(Type::Void);
+                self.emit_return(&a, &ret);
             }
+            StmtKind::Forever(body) => {
+                self.line("{");
+                self.indent += 1;
+                let cc = self.cancel_counter();
+                self.line("for (;;) {");
+                self.indent += 1;
+                self.cancel_check(&cc);
+                self.block(body);
+                self.indent -= 1;
+                self.line("}");
+                self.indent -= 1;
+                self.line("}");
+            }
+            StmtKind::First(arms) => self.first_stmt(arms),
             StmtKind::If { cond, then, els } => {
                 let c = self.expr(cond);
                 self.line(&format!("if ({c}) {{"));
@@ -382,32 +418,186 @@ impl<'a> Emitter<'a> {
                         let (i, end) = (self.fresh("i"), self.fresh("end"));
                         self.line("{");
                         self.indent += 1;
+                        // Chunks of 1024 passes: a cancellation check per chunk, and a
+                        // plain inner loop the C compiler can still vectorize.
+                        let stop = self.fresh("stop");
                         self.line(&format!("{c} {end} = {b};"));
-                        self.line(&format!("for ({c} {i} = {a}; {i} < {end}; {i}++) {{"));
+                        self.line(&format!("for ({c} {i} = {a}; {i} < {end};) {{"));
+                        self.indent += 1;
+                        self.line("rt_check_cancel();");
+                        self.line(&format!("{c} {stop} = ((uint64_t){end} - (uint64_t){i} > 1024u) ? ({c})({i} + 1024) : {end};"));
+                        self.line(&format!("for (; {i} < {stop}; {i}++) {{"));
                         self.indent += 1;
                         self.line(&format!("{c} v_{var} = {i};"));
                     }
+                    Iter::Expr(ib) if matches!(ib.ty, Type::Inbox(_)) => {
+                        let a = self.expr(ib);
+                        let (box_, outer, scr, m) = (self.fresh("ib"), self.fresh("outer"), self.fresh("scr"), self.fresh("m"));
+                        self.line("{");
+                        self.indent += 1;
+                        self.line(&format!("rt_inbox *{box_} = {a};"));
+                        self.line(&format!("rt_arena *{outer} = rt_arena_swap(NULL);"));
+                        self.line(&format!("rt_arena_swap({outer});"));
+                        self.line("for (;;) {");
+                        self.indent += 1;
+                        self.line("rt_check_cancel();");
+                        self.line(&format!("rt_msg *{m} = rt_inbox_recv({box_});"));
+                        self.line(&format!("if (!{m}) break;"));
+                        // Each message gets scratch memory, cleared after the pass (decision 5).
+                        self.line(&format!("rt_arena {scr} = {{0}};"));
+                        self.line(&format!("rt_arena_swap(&{scr});"));
+                        let v = self.copy_value(var_ty, &format!("*({c} *){m}->val"));
+                        self.line(&format!("{c} v_{var} = {v};"));
+                        self.line(&format!("rt_msg_free({m});"));
+                        self.scratch.push((outer.clone(), format!("&{scr}")));
+                        self.block(body);
+                        self.scratch.pop();
+                        self.line(&format!("rt_arena_swap({outer});"));
+                        self.line(&format!("rt_arena_free(&{scr});"));
+                        self.indent -= 1;
+                        self.line("}");
+                        self.indent -= 1;
+                        self.line("}");
+                        return;
+                    }
                     Iter::Expr(list) => {
                         let a = self.expr(list);
-                        let (arr, k) = (self.fresh("arr"), self.fresh("k"));
+                        let (arr, k, stop) = (self.fresh("arr"), self.fresh("k"), self.fresh("stop"));
                         let lc = self.ct(&list.ty);
                         self.line("{");
                         self.indent += 1;
                         self.line(&format!("{lc} {arr} = {a};"));
-                        self.line(&format!("for (int64_t {k} = 0; {k} < {arr}.len; {k}++) {{"));
+                        self.line(&format!("for (int64_t {k} = 0; {k} < {arr}.len;) {{"));
+                        self.indent += 1;
+                        self.line("rt_check_cancel();");
+                        self.line(&format!("int64_t {stop} = ({arr}.len - {k} > 1024) ? {k} + 1024 : {arr}.len;"));
+                        self.line(&format!("for (; {k} < {stop}; {k}++) {{"));
                         self.indent += 1;
                         self.line(&format!("{c} v_{var} = {arr}.ptr[{k}];"));
                     }
                 }
                 self.block(body);
-                self.indent -= 1;
-                self.line("}");
-                self.indent -= 1;
-                self.line("}");
+                for _ in 0..3 {
+                    self.indent -= 1;
+                    self.line("}");
+                }
             }
             StmtKind::Match { subject, arms, .. } => self.match_stmt(subject, arms),
-            StmtKind::Spawn { lines, catch } => self.spawn_stmt(lines, catch.as_ref()),
+            StmtKind::Spawn { lines, catch, first, restart } => {
+                self.spawn_stmt(lines, catch.as_ref(), *first, restart.as_ref())
+            }
         }
+    }
+
+    /// Declare a pass counter before a loop; returns its name.
+    fn cancel_counter(&mut self) -> String {
+        let cc = self.fresh("cc");
+        self.line(&format!("uint32_t {cc} = 0;"));
+        cc
+    }
+
+    /// Inside a loop: check for cancellation every 1024 passes (thread-local
+    /// reads are not free; stopping still takes microseconds).
+    fn cancel_check(&mut self, cc: &str) {
+        self.line(&format!("if ((++{cc} & 1023u) == 0) rt_check_cancel();"));
+    }
+
+    // ---------- leaving inbox loops ----------
+
+    /// Free every scratch arena and restore the routine's own arena.
+    fn leave_scratch(&mut self) {
+        if self.scratch.is_empty() {
+            return;
+        }
+        let base = self.scratch[0].0.clone();
+        self.line(&format!("rt_arena_swap({base});"));
+        let scr: Vec<String> = self.scratch.iter().rev().map(|(_, s)| s.clone()).collect();
+        for s in scr {
+            self.line(&format!("rt_arena_free({s});"));
+        }
+    }
+
+    /// `return value`, copying the value out of scratch memory if needed.
+    fn emit_return(&mut self, atom: &str, ret: &Type) {
+        if self.scratch.is_empty() {
+            self.line(&format!("return {atom};"));
+            return;
+        }
+        let base = self.scratch[0].0.clone();
+        self.line(&format!("rt_arena_swap({base});"));
+        let v = self.copy_value(ret, atom);
+        let rv = self.fresh("rv");
+        let c = self.ct(ret);
+        self.line(&format!("{c} {rv} = {v};"));
+        let scr: Vec<String> = self.scratch.iter().rev().map(|(_, s)| s.clone()).collect();
+        for s in scr {
+            self.line(&format!("rt_arena_free({s});"));
+        }
+        self.line(&format!("return {rv};"));
+    }
+
+    fn first_stmt(&mut self, arms: &[FirstArm]) {
+        self.line("{");
+        self.indent += 1;
+        let mut boxes = Vec::new();
+        let mut timeout = "-1".to_string();
+        for arm in arms {
+            match &arm.wait.kind {
+                ExprKind::Call { args, .. } if arm.is_timer => timeout = self.expr(&args[0].value),
+                ExprKind::Method { recv, .. } => boxes.push(self.expr(recv)),
+                _ => unreachable!("checked first arm"),
+            }
+        }
+        let (ibs, m, w) = (self.fresh("ibs"), self.fresh("m"), self.fresh("w"));
+        if boxes.is_empty() {
+            self.line(&format!("rt_inbox **{ibs} = NULL;"));
+        } else {
+            self.line(&format!("rt_inbox *{ibs}[{}] = {{{}}};", boxes.len(), boxes.join(", ")));
+        }
+        self.line(&format!("rt_msg *{m};"));
+        self.line(&format!("int {w} = rt_first({ibs}, {}, {timeout}, &{m});", boxes.len()));
+        let mut index = 0;
+        for (i, arm) in arms.iter().enumerate() {
+            let opener = if i == 0 { "" } else { "} else " };
+            if arm.is_timer {
+                self.line(&format!("{opener}if ({w} == -1) {{"));
+                self.indent += 1;
+            } else {
+                self.line(&format!("{opener}if ({w} == {index}) {{"));
+                index += 1;
+                self.indent += 1;
+                if let Some(b) = &arm.bind {
+                    let mt = concrete(&arm.bind_ty);
+                    let Type::Maybe { inner, .. } = &mt else { unreachable!() };
+                    let (mc, ic) = (self.ct(&mt), self.ct(inner));
+                    let v = self.copy_value(inner, &format!("*({ic} *){m}->val"));
+                    self.line(&format!("{mc} v_{b};"));
+                    self.line(&format!("if ({m}) {{ v_{b} = ({mc}){{.tag = 0, .val = {v}}}; rt_msg_free({m}); }}"));
+                    self.line(&format!("else v_{b} = ({mc}){{.tag = 2}};"));
+                } else {
+                    self.line(&format!("if ({m}) rt_msg_free({m});"));
+                }
+            }
+            self.block(&arm.body);
+            self.indent -= 1;
+        }
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// Put a copy of `atom` into a new message with its own arena.
+    fn inbox_send(&mut self, ib: &str, atom: &str, elem: &Type, line: usize) {
+        let (m, sv, p) = (self.fresh("m"), self.fresh("sv"), self.fresh("p"));
+        let c = self.ct(elem);
+        self.line(&format!("rt_msg *{m} = rt_msg_new();"));
+        self.line(&format!("rt_arena *{sv} = rt_arena_swap(&{m}->arena);"));
+        self.line(&format!("{c} *{p} = rt_alloc(sizeof *{p});"));
+        let v = self.copy_value(elem, atom);
+        self.line(&format!("*{p} = {v};"));
+        self.line(&format!("{m}->val = {p};"));
+        self.line(&format!("rt_arena_swap({sv});"));
+        self.line(&format!("rt_inbox_send({ib}, {m}, {line});"));
     }
 
     // ---------- copying values out of a subroutine's memory ----------
@@ -490,10 +680,14 @@ impl<'a> Emitter<'a> {
 
     // ---------- spawn ----------
 
-    fn spawn_stmt(&mut self, lines: &[SpawnLine], catch: Option<&SpawnCatch>) {
+    fn spawn_stmt(&mut self, lines: &[SpawnLine], catch: Option<&SpawnCatch>, first: bool, restart: Option<&Restart>) {
         // Result variables live after the block.
+        let mut declared = HashSet::new();
         for sl in lines {
             if let Some(name) = &sl.target {
+                if !declared.insert(name.clone()) {
+                    continue;
+                }
                 let t = sl.declared.clone().unwrap_or_else(|| sl.value_ty.clone());
                 let c = self.ct(&t);
                 self.line(&format!("{c} v_{name};"));
@@ -575,7 +769,8 @@ impl<'a> Emitter<'a> {
             }
             def.push_str("};\n");
             let assign = if ret == Type::Void { String::new() } else { "s->result = ".to_string() };
-            writeln!(def, "static void {id}_run(void *p) {{\n    struct {id} *s = p;\n    {assign}{call_expr};\n}}\n").unwrap();
+            let failed = if ret.can_fail() { "s->result.tag == 1" } else { "0" };
+            writeln!(def, "static int {id}_run(void *p) {{\n    struct {id} *s = p;\n    {assign}{call_expr};\n    return {failed};\n}}\n").unwrap();
             self.lifted.push_str(&def);
 
             let args_var = format!("_{id}");
@@ -592,30 +787,68 @@ impl<'a> Emitter<'a> {
         self.line(&format!("rt_task {tasks}[{n}];"));
         self.line(&format!("rt_group {group};"));
         self.line(&format!("rt_group_init(&{group}, {tasks}, {n});"));
+        if first {
+            // Must be set before any task starts, or a fast winner goes unnoticed.
+            self.line(&format!("{group}.first_mode = 1;"));
+        }
+        if let Some(r) = restart {
+            let policy = match r.policy {
+                Policy::Never => "RT_NEVER",
+                Policy::OnError => "RT_ON_ERROR",
+                Policy::Always => "RT_ALWAYS",
+            };
+            let max = match &r.max {
+                Some(m) => self.expr(m),
+                None => "5".to_string(),
+            };
+            let (lo, hi) = match &r.backoff {
+                Some((lo, hi)) => (self.expr(lo), self.expr(hi)),
+                None => ("0".to_string(), "0".to_string()),
+            };
+            for i in 0..n {
+                self.line(&format!("rt_set_restart(&{group}, {i}, {policy}, {max}, {lo}, {hi});"));
+            }
+        }
         for (i, p) in prepared.iter().enumerate() {
             self.line(&format!("rt_spawn(&{group}, {i}, {}_run, {});", p.id, p.args_var));
         }
-        self.line(&format!("rt_wait(&{group});"));
+        let winner = self.fresh("winner");
+        if first {
+            self.line(&format!("int {winner} = rt_wait_first(&{group});"));
+        } else {
+            self.line(&format!("rt_wait(&{group});"));
+        }
 
         // 3. Find the first failure, in line order.
         let (failed, ferr, fkind, fline) = (self.fresh("failed"), self.fresh("ferr"), self.fresh("fkind"), self.fresh("fline"));
-        self.line(&format!("int {failed} = 0;"));
+        if first {
+            self.line(&format!("int {failed} = {winner} < 0;"));
+        } else {
+            self.line(&format!("int {failed} = 0;"));
+        }
         self.line(&format!("rt_error {ferr} = {{{{NULL, 0}}}};"));
         self.line(&format!("const char *{fkind} = NULL;"));
         self.line(&format!("int {fline} = 0;"));
+        let found = self.fresh("found");
+        self.line(&format!("int {found} = 0;"));
+        let _ = &found;
         for (i, p) in prepared.iter().enumerate() {
-            self.line(&format!("if (!{failed} && {tasks}[{i}].crashed) {{"));
+            let guard = if first { format!("{failed} && !{found}") } else { format!("!{failed}") };
+            self.line(&format!("if ({guard} && {tasks}[{i}].crashed) {{"));
             self.indent += 1;
             self.line(&format!("{failed} = 1;"));
+            self.line(&format!("{found} = 1;"));
             self.line(&format!("{fkind} = {tasks}[{i}].crash_kind;"));
             self.line(&format!("{fline} = {tasks}[{i}].crash_line;"));
             self.line(&format!("{ferr} = rt_crash_error({fkind}, {fline});"));
             self.indent -= 1;
             self.line("}");
             if p.ret.can_fail() {
-                self.line(&format!("if (!{failed} && !{tasks}[{i}].crashed && {}->result.tag == 1) {{", p.args_var));
+                let guard = if first { format!("{failed} && !{found}") } else { format!("!{failed}") };
+                self.line(&format!("if ({guard} && !{tasks}[{i}].crashed && {}->result.tag == 1) {{", p.args_var));
                 self.indent += 1;
                 self.line(&format!("{failed} = 1;"));
+                self.line(&format!("{found} = 1;"));
                 self.line(&format!("{ferr} = rt_error_copy({}->result.err);", p.args_var));
                 self.indent -= 1;
                 self.line("}");
@@ -625,8 +858,12 @@ impl<'a> Emitter<'a> {
         // 4. On success, copy each result out of the subroutine's memory.
         self.line(&format!("if (!{failed}) {{"));
         self.indent += 1;
-        for (sl, p) in lines.iter().zip(&prepared) {
+        for (i, (sl, p)) in lines.iter().zip(&prepared).enumerate() {
             let Some(name) = &sl.target else { continue };
+            if first {
+                self.line(&format!("if ({winner} == {i}) {{"));
+                self.indent += 1;
+            }
             let raw = format!("{}->result", p.args_var);
             let value_ty = concrete(&sl.value_ty);
             let value = match &p.ret {
@@ -650,6 +887,10 @@ impl<'a> Emitter<'a> {
                 copied
             };
             self.line(&format!("v_{name} = {final_value};"));
+            if first {
+                self.indent -= 1;
+                self.line("}");
+            }
         }
         self.indent -= 1;
         self.line("}");
@@ -732,6 +973,7 @@ impl<'a> Emitter<'a> {
             Type::Str => atom,
             Type::ErrorVal => format!("{atom}.msg"),
             Type::Bool => format!("rt_str_from_bool({atom})"),
+            Type::Duration => format!("rt_str_from_duration({atom})"),
             t if t.is_signed() || *t == Type::UntypedInt => format!("rt_str_from_i64((int64_t){atom})"),
             _ => format!("rt_str_from_u64((uint64_t){atom})"),
         }
@@ -853,6 +1095,8 @@ impl<'a> Emitter<'a> {
         let saved_out = std::mem::take(&mut self.out);
         let saved_indent = std::mem::replace(&mut self.indent, 0);
         let saved_mode = std::mem::take(&mut self.mode);
+        let saved_scratch = std::mem::take(&mut self.scratch);
+        let saved_depth = std::mem::take(&mut self.var_depth);
         self.rets.push(ret.clone());
 
         let mut env_def = String::new();
@@ -902,6 +1146,8 @@ impl<'a> Emitter<'a> {
         let text = std::mem::replace(&mut self.out, saved_out);
         self.indent = saved_indent;
         self.mode = saved_mode;
+        self.scratch = saved_scratch;
+        self.var_depth = saved_depth;
         self.rets.pop();
         self.lifted.push_str(&env_def);
         self.lifted.push_str(&text);
@@ -941,6 +1187,11 @@ impl<'a> Emitter<'a> {
         let line = e.line;
         match &e.kind {
             ExprKind::Int(v) => c_int(*v as i128, &ty),
+            ExprKind::Duration(ns) => format!("((int64_t){ns}LL)"),
+            ExprKind::NewInbox { size, .. } => {
+                let n = self.expr(size);
+                self.temp(&ty, format!("rt_inbox_new({n}, {line})"))
+            }
             ExprKind::Bool(b) => if *b { "true" } else { "false" }.into(),
             ExprKind::NoneLit => String::new(), // only used through widening
             ExprKind::Str(pieces) => {
@@ -1026,6 +1277,30 @@ impl<'a> Emitter<'a> {
                         self.line(&format!("{f}({s});"));
                         String::new()
                     }
+                    CallRes::Builtin(Builtin::InboxSend) => {
+                        let ib = self.expr(recv);
+                        let a = self.expr(&args[0].value);
+                        let Type::Inbox(el) = concrete(&recv.ty) else { unreachable!() };
+                        self.inbox_send(&ib, &a, &el, line);
+                        String::new()
+                    }
+                    CallRes::Builtin(Builtin::InboxClose) => {
+                        let ib = self.expr(recv);
+                        self.line(&format!("rt_inbox_close({ib});"));
+                        String::new()
+                    }
+                    CallRes::Builtin(Builtin::InboxRecv) => {
+                        let ib = self.expr(recv);
+                        let Type::Inbox(el) = concrete(&recv.ty) else { unreachable!() };
+                        let (m, r) = (self.fresh("m"), self.fresh("r"));
+                        let (mc, ec) = (self.ct(&ty), self.ct(&el));
+                        self.line(&format!("rt_msg *{m} = rt_inbox_recv({ib});"));
+                        self.line(&format!("{mc} {r};"));
+                        let v = self.copy_value(&el, &format!("*({ec} *){m}->val"));
+                        self.line(&format!("if ({m}) {{ {r} = ({mc}){{.tag = 0, .val = {v}}}; rt_msg_free({m}); }}"));
+                        self.line(&format!("else {r} = ({mc}){{.tag = 2}};"));
+                        r
+                    }
                     CallRes::Routine(name) => {
                         let mut atoms = vec![self.expr(recv)];
                         for a in args {
@@ -1090,7 +1365,12 @@ impl<'a> Emitter<'a> {
                 let t = self.temp(&inner.ty, a);
                 let ret = self.rets.last().cloned().unwrap_or(Type::Void);
                 let rc = self.ct(&ret);
-                self.line(&format!("if ({t}.tag == 1) return ({rc}){{.tag = 1, .err = {t}.err}};"));
+                self.line(&format!("if ({t}.tag == 1) {{"));
+                self.indent += 1;
+                let ev = self.temp(&ret, format!("({rc}){{.tag = 1, .err = {t}.err}}"));
+                self.emit_return(&ev, &ret);
+                self.indent -= 1;
+                self.line("}");
                 match &ty {
                     Type::Void => String::new(),
                     Type::Maybe { inner: ri, .. } => {
@@ -1232,6 +1512,11 @@ impl<'a> Emitter<'a> {
             CallRes::Builtin(Builtin::Error) => {
                 let a = self.expr(&args[0].value);
                 self.temp(&Type::ErrorVal, format!("(rt_error){{{a}}}"))
+            }
+            CallRes::Builtin(Builtin::Sleep) => {
+                let a = self.expr(&args[0].value);
+                self.line(&format!("rt_sleep({a});"));
+                String::new()
             }
             CallRes::Builtin(Builtin::Len) => {
                 let a = self.expr(&args[0].value);

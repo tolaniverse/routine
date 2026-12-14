@@ -1,0 +1,14 @@
+# expect-output:
+# 90s 2m 1500ms 1h
+# true false
+import std.io
+
+rn main {
+    sleep(5ms)
+    a = 90s
+    b = 2m
+    c = 1500ms
+    d = 60m
+    io.out("$a $b $c $d")
+    io.out("${a > c} ${b == a}")
+}

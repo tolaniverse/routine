@@ -1,0 +1,31 @@
+# expect-output:
+# a1: 512 bytes
+# b2: 64 bytes
+# c3: 8 bytes
+import std.io
+
+type Job {
+    str id
+    i64 size
+}
+
+rn feed(inbox[Job] out) {
+    out.send(Job(id: "a1", size: 512))
+    out.send(Job(id: "b2", size: 64))
+    out.send(Job(id: "c3", size: 8))
+    out.close()
+}
+
+rn report(inbox[Job] input) {
+    for job in input {
+        io.out("${job.id}: ${job.size} bytes")
+    }
+}
+
+rn main {
+    jobs = inbox[Job](size: 1)
+    spawn {
+        feed(jobs)
+        report(jobs)
+    }
+}

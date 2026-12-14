@@ -1,0 +1,36 @@
+# expect-output:
+# 338350
+import std.io
+
+rn produce(inbox[i64] out, i64 n) {
+    for i in 1..n + 1 {
+        out.send(i)
+    }
+    out.close()
+}
+
+rn square(inbox[i64] input, inbox[i64] out) {
+    for x in input {
+        out.send(x * x)
+    }
+    out.close()
+}
+
+rn sum(inbox[i64] input) <- i64 {
+    mut total = 0
+    for x in input {
+        total = total + x
+    }
+    return total
+}
+
+rn main {
+    nums = inbox[i64](size: 4)
+    squares = inbox[i64](size: 4)
+    spawn {
+        produce(nums, 100)
+        square(nums, squares)
+        total = sum(squares)
+    }
+    io.out("$total")
+}

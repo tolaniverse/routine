@@ -1,0 +1,12 @@
+# expect-output:
+# nothing for 50ms
+import std.io
+
+rn main {
+    box = inbox[i64](size: 1)
+    first {
+        box.recv()  -> io.out("got a message")
+        after(50ms) -> io.out("nothing for 50ms")
+    }
+    box.close()
+}

@@ -1,0 +1,16 @@
+# expect-output:
+# fast
+import std.io
+
+rn slow(duration d, str name) <- str {
+    sleep(d)
+    return name
+}
+
+rn main {
+    spawn first {
+        r = slow(5s, "slow")
+        r = slow(10ms, "fast")
+    }
+    io.out(r)
+}

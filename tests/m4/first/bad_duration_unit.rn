@@ -1,0 +1,3 @@
+rn main {
+    sleep(5d)               # error: unknown duration unit `d`
+}

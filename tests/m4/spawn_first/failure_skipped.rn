@@ -1,0 +1,22 @@
+# expect-output:
+# mirror-b
+import std.io
+
+rn fetch(str name, duration d, bool ok) <- str | error {
+    sleep(d)
+    if not ok {
+        return error("$name is down")
+    }
+    return name
+}
+
+rn main {
+    spawn first {
+        f = fetch("mirror-a", 1ms, false)
+        f = fetch("mirror-b", 30ms, true)
+    } catch (e) {
+        io.out("all failed: $e")
+        return
+    }
+    io.out(f)
+}

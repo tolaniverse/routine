@@ -6,6 +6,8 @@ use crate::compiler::Diagnostic;
 pub enum Tok {
     Ident(String),
     Int(u128),
+    /// A duration literal in nanoseconds: `30s`, `100ms`, `5m`, `1h`.
+    Duration(i64),
     Str(Vec<StrPart>),
     Kw(Kw),
     /// A word reserved for a later milestone (`spawn`, `match`, ...).
@@ -64,6 +66,9 @@ pub enum Kw {
     None,
     Catch,
     Spawn,
+    First,
+    Inbox,
+    Restart,
 }
 
 /// A piece of a string literal: plain text, `$name`, or `${code}`.
@@ -80,7 +85,7 @@ pub struct Token {
     pub line: usize,
 }
 
-const RESERVED: &[&str] = &["restart", "first", "uses", "inbox", "break", "continue"];
+const RESERVED: &[&str] = &["uses", "break", "continue"];
 
 fn keyword(word: &str) -> Option<Kw> {
     Some(match word {
@@ -104,6 +109,9 @@ fn keyword(word: &str) -> Option<Kw> {
         "none" => Kw::None,
         "catch" => Kw::Catch,
         "spawn" => Kw::Spawn,
+        "first" => Kw::First,
+        "inbox" => Kw::Inbox,
+        "restart" => Kw::Restart,
         _ => return None,
     })
 }
@@ -170,7 +178,24 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                     return Err(err(line, "decimal numbers are not supported yet"));
                 }
                 if i < c.len() && is_ident_start(c[i]) {
-                    return Err(err(line, "a name cannot start with a digit"));
+                    let start = i;
+                    while i < c.len() && is_ident_char(c[i]) {
+                        i += 1;
+                    }
+                    let unit: String = c[start..i].iter().collect();
+                    let scale: i128 = match unit.as_str() {
+                        "ms" => 1_000_000,
+                        "s" => 1_000_000_000,
+                        "m" => 60_000_000_000,
+                        "h" => 3_600_000_000_000,
+                        _ => return Err(err(line, format!("unknown duration unit `{unit}`; use ms, s, m or h"))),
+                    };
+                    let ns = value as i128 * scale;
+                    if ns > i64::MAX as i128 {
+                        return Err(err(line, "duration is too large"));
+                    }
+                    push(&mut out, Tok::Duration(ns as i64), line);
+                    continue;
                 }
                 push(&mut out, Tok::Int(value), line);
             }

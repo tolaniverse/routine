@@ -1,0 +1,19 @@
+# expect-output:
+# all failed: a is down
+import std.io
+
+rn fetch(str name, duration d) <- str | error {
+    sleep(d)
+    return error("$name is down")
+}
+
+rn main {
+    spawn first {
+        f = fetch("a", 20ms)
+        f = fetch("b", 1ms)
+    } catch (e) {
+        io.out("all failed: $e")
+        return
+    }
+    io.out(f)
+}

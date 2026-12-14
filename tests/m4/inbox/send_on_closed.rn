@@ -1,0 +1,8 @@
+# expect-crash: send on closed inbox
+import std.io
+
+rn main {
+    box = inbox[i64](size: 4)
+    box.close()
+    box.send(1)
+}

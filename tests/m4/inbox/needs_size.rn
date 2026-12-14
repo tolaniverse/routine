@@ -1,0 +1,4 @@
+rn main {
+    box = inbox[i64](10)    # error: an inbox needs a size
+    box.close()
+}

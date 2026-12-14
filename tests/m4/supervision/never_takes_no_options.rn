@@ -1,0 +1,8 @@
+rn work {
+}
+
+rn main {
+    spawn restart(never, max: 3) {  # error: `restart(never)` takes no options
+        work()
+    }
+}

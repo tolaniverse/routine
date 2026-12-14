@@ -1,0 +1,31 @@
+# expect-output:
+# done
+import std.io
+
+rn spin(i64 id) <- i64 {
+    mut n = id
+    for {
+        n = wrap(n + 1)
+    }
+}
+
+rn tree <- str {
+    spawn {
+        a = spin(1)
+        b = spin(2)
+    }
+    return "tree ${a + b}"
+}
+
+rn done <- str {
+    sleep(20ms)
+    return "done"
+}
+
+rn main {
+    spawn first {
+        r = tree()
+        r = done()
+    }
+    io.out(r)
+}

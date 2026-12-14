@@ -1,0 +1,8 @@
+rn work {
+}
+
+rn main {
+    spawn restart(on-error, backoff: 1..5) {    # error: expected duration, found i64
+        work()
+    }
+}

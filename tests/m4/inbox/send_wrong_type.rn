@@ -1,0 +1,4 @@
+rn main {
+    box = inbox[i64](size: 4)
+    box.send("hi")          # error: expected i64, found str
+}

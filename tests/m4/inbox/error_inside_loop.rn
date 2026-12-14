@@ -1,0 +1,34 @@
+# expect-output:
+# 1
+# 2
+# failed: bad value -1
+import std.io
+
+rn check(i64 v) <- i64 | error {
+    if v < 0 {
+        return error("bad value $v")
+    }
+    return v
+}
+
+rn handle(inbox[i64] input) <- void | error {
+    for v in input {
+        ok = check(v)?
+        io.out("$ok")
+    }
+}
+
+rn feed(inbox[i64] out) {
+    for v in [1, 2, -1, 3] {
+        out.send(v)
+    }
+    out.close()
+}
+
+rn main {
+    box = inbox[i64](size: 8)
+    feed(box)
+    handle(box) catch (e) {
+        io.out("failed: $e")
+    }
+}

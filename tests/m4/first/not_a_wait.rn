@@ -1,0 +1,7 @@
+import std.io
+
+rn main {
+    first {
+        io.out("x") -> io.out("y")     # error: a `first` arm waits on `inbox.recv()` or `after(duration)`
+    }
+}

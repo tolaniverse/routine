@@ -1,0 +1,22 @@
+# expect-output:
+# quick
+import std.io
+
+rn spin <- str {
+    mut n = 0
+    for {
+        n = wrap(n + 1)
+    }
+}
+
+rn quick <- str {
+    return "quick"
+}
+
+rn main {
+    spawn first {
+        r = spin()
+        r = quick()
+    }
+    io.out(r)
+}

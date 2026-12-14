@@ -28,6 +28,7 @@ fn describe(t: &Tok) -> String {
     let s = match t {
         Tok::Ident(n) => return format!("`{n}`"),
         Tok::Int(v) => return format!("`{v}`"),
+        Tok::Duration(_) => return "a duration".into(),
         Tok::Str(_) => return "a string".into(),
         Tok::Kw(k) => return format!("`{}`", format!("{k:?}").to_lowercase()),
         Tok::Reserved(w) => return format!("`{w}`"),
@@ -264,6 +265,13 @@ impl Parser {
                 self.expect(Tok::RBracket, "`]` in a list type like `[]i64`")?;
                 Ok(Type::List(Box::new(self.base_type()?)))
             }
+            Tok::Kw(Kw::Inbox) => {
+                self.bump();
+                self.expect(Tok::LBracket, "`[` in `inbox[T]`")?;
+                let t = self.parse_type()?;
+                self.expect(Tok::RBracket, "`]`")?;
+                Ok(Type::Inbox(Box::new(t)))
+            }
             Tok::Kw(Kw::Rn) => {
                 self.bump();
                 self.expect(Tok::LParen, "`(`")?;
@@ -310,6 +318,25 @@ impl Parser {
             Tok::Ident(_) => matches!(self.peek_at(1), Tok::Ident(_) | Tok::Pipe),
             Tok::LBracket => self.peek_at(1) == &Tok::RBracket,
             Tok::Kw(Kw::Rn) => true,
+            Tok::Kw(Kw::Inbox) => {
+                // `inbox[T] name = ...` declares; `inbox[T](...)` is a value.
+                let mut depth = 0;
+                let mut i = 1;
+                loop {
+                    match self.peek_at(i) {
+                        Tok::LBracket => depth += 1,
+                        Tok::RBracket => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return matches!(self.peek_at(i + 1), Tok::Ident(_));
+                            }
+                        }
+                        Tok::Eof | Tok::Newline => return false,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
             _ => false,
         }
     }
@@ -358,6 +385,11 @@ impl Parser {
             Tok::Kw(Kw::If) => return self.if_stmt(),
             Tok::Kw(Kw::Match) => return self.match_stmt(),
             Tok::Kw(Kw::Spawn) => return self.spawn_stmt(),
+            Tok::Kw(Kw::First) => return self.first_stmt(),
+            Tok::Kw(Kw::For) if self.peek_at(1) == &Tok::LBrace => {
+                self.bump();
+                StmtKind::Forever(self.block()?)
+            }
             Tok::Kw(Kw::For) => {
                 self.bump();
                 let var = self.ident("a loop variable")?;
@@ -418,11 +450,15 @@ impl Parser {
     fn spawn_stmt(&mut self) -> PResult<Stmt> {
         let line = self.line();
         self.bump(); // spawn
-        if let Tok::Reserved(w) = self.peek().clone() {
-            if w == "first" || w == "restart" {
-                return err(line, format!("`spawn {w}` is not supported yet"));
+        let first = self.eat(&Tok::Kw(Kw::First));
+        let restart = if self.peek() == &Tok::Kw(Kw::Restart) {
+            if first {
+                return err(line, "`spawn first` can't be combined with `restart`");
             }
-        }
+            Some(self.restart()?)
+        } else {
+            None
+        };
         let body = self.block()?;
         if body.is_empty() {
             return err(line, "a `spawn` block needs at least one line");
@@ -459,7 +495,80 @@ impl Parser {
         } else {
             None
         };
-        Ok(Stmt { kind: StmtKind::Spawn { lines, catch }, line })
+        Ok(Stmt { kind: StmtKind::Spawn { lines, catch, first, restart }, line })
+    }
+
+    /// `restart(policy, backoff: a..b, max: n)`
+    fn restart(&mut self) -> PResult<Restart> {
+        let line = self.bump().line; // restart
+        self.expect(Tok::LParen, "`(` after `restart`")?;
+        let pline = self.line();
+        let word = self.ident("a restart policy: `never`, `on-error` or `always`")?;
+        let policy = match word.as_str() {
+            "never" => Policy::Never,
+            "always" => Policy::Always,
+            "on" if self.peek() == &Tok::Minus => {
+                self.bump();
+                match self.peek().clone() {
+                    Tok::Ident(w) if w == "error" => {
+                        self.bump();
+                        Policy::OnError
+                    }
+                    _ => return err(pline, "unknown restart policy; use `never`, `on-error` or `always`"),
+                }
+            }
+            _ => return err(pline, format!("unknown restart policy `{word}`; use `never`, `on-error` or `always`")),
+        };
+        let mut backoff = None;
+        let mut max = None;
+        while self.eat(&Tok::Comma) {
+            let oline = self.line();
+            let name = self.ident("`backoff` or `max`")?;
+            self.expect(Tok::Colon, "`:`")?;
+            match name.as_str() {
+                "backoff" => {
+                    let lo = self.add()?;
+                    self.expect(Tok::DotDot, "`..` in a backoff range like `1s..30s`")?;
+                    let hi = self.add()?;
+                    backoff = Some((lo, hi));
+                }
+                "max" => max = Some(self.expr()?),
+                _ => return err(oline, format!("unknown restart option `{name}`; use `backoff` or `max`")),
+            }
+        }
+        self.expect(Tok::RParen, "`)`")?;
+        Ok(Restart { policy, backoff, max, line })
+    }
+
+    fn first_stmt(&mut self) -> PResult<Stmt> {
+        let line = self.line();
+        self.bump(); // first
+        self.expect(Tok::LBrace, "`{` after `first`")?;
+        let mut arms = Vec::new();
+        loop {
+            self.skip_separators();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let aline = self.line();
+            let bind = match (self.peek().clone(), self.peek_at(1)) {
+                (Tok::Ident(n), Tok::Assign) => {
+                    self.bump();
+                    self.bump();
+                    Some(n)
+                }
+                _ => None,
+            };
+            let wait = self.or()?;
+            self.expect(Tok::RArrow, "`->` after what to wait for")?;
+            let body = if self.peek() == &Tok::LBrace { self.block()? } else { vec![self.stmt()?] };
+            arms.push(FirstArm { bind, wait, body, line: aline, is_timer: false, bind_ty: Type::Unknown });
+            self.end_stmt()?;
+        }
+        if arms.is_empty() {
+            return err(line, "`first` needs at least one arm");
+        }
+        Ok(Stmt { kind: StmtKind::First(arms), line })
     }
 
     fn match_stmt(&mut self) -> PResult<Stmt> {
@@ -743,6 +852,28 @@ impl Parser {
             Tok::Int(v) => {
                 self.bump();
                 Ok(Expr::new(ExprKind::Int(v), line))
+            }
+            Tok::Duration(ns) => {
+                self.bump();
+                Ok(Expr::new(ExprKind::Duration(ns), line))
+            }
+            Tok::Kw(Kw::Inbox) => {
+                self.bump();
+                self.expect(Tok::LBracket, "`[` in `inbox[T](size: n)`")?;
+                let elem = self.parse_type()?;
+                self.expect(Tok::RBracket, "`]`")?;
+                self.expect(Tok::LParen, "`(size: n)`")?;
+                let sline = self.line();
+                match self.peek().clone() {
+                    Tok::Ident(n) if n == "size" && self.peek_at(1) == &Tok::Colon => {
+                        self.bump();
+                        self.bump();
+                    }
+                    _ => return err(sline, "an inbox needs a size: `inbox[T](size: 100)`"),
+                }
+                let size = self.expr()?;
+                self.expect(Tok::RParen, "`)`")?;
+                Ok(Expr::new(ExprKind::NewInbox { elem, size: Box::new(size) }, line))
             }
             Tok::Kw(Kw::True) => {
                 self.bump();

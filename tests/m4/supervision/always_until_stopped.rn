@@ -1,0 +1,41 @@
+# expect-output:
+# tick 1
+# tick 2
+# tick 3
+# driver done
+import std.io
+
+rn tick(inbox[i64] jobs, inbox[i64] acks) {
+    match jobs.recv() {
+        i64 v -> {
+            io.out("tick $v")
+            acks.send(v)
+        }
+        none -> sleep(1h)
+    }
+}
+
+rn service(inbox[i64] jobs, inbox[i64] acks) <- str {
+    spawn restart(always) {
+        tick(jobs, acks)
+    }
+    return "service ended"
+}
+
+rn driver(inbox[i64] jobs, inbox[i64] acks) <- str {
+    for i in 1..4 {
+        jobs.send(i)
+        acks.recv()
+    }
+    return "driver done"
+}
+
+rn main {
+    jobs = inbox[i64](size: 1)
+    acks = inbox[i64](size: 1)
+    spawn first {
+        r = service(jobs, acks)
+        r = driver(jobs, acks)
+    }
+    io.out(r)
+}

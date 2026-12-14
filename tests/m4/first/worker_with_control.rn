@@ -1,0 +1,58 @@
+# expect-output:
+# job 1
+# job 2
+# job 3
+# stopping after 3 jobs
+import std.io
+
+type Cmd = Stop | Ping
+
+rn worker(inbox[i64] jobs, inbox[Cmd] control) <- i64 {
+    mut done = 0
+    for {
+        first {
+            j = jobs.recv() -> {
+                match j {
+                    i64 n -> {
+                        io.out("job $n")
+                        done = done + 1
+                    }
+                    none -> return done
+                }
+            }
+            c = control.recv() -> {
+                match c {
+                    Cmd cmd -> {
+                        match cmd {
+                            Stop -> {
+                                io.out("stopping after $done jobs")
+                                return done
+                            }
+                            Ping -> io.out("pong")
+                        }
+                    }
+                    none -> return done
+                }
+            }
+        }
+    }
+}
+
+rn driver(inbox[i64] jobs, inbox[Cmd] control) {
+    for i in 1..4 {
+        jobs.send(i)
+    }
+    control.send(Stop)
+}
+
+rn main {
+    jobs = inbox[i64](size: 8)
+    control = inbox[Cmd](size: 1)
+    spawn {
+        driver(jobs, control)
+        n = worker(jobs, control)
+    }
+    if n != 3 {
+        io.out("wrong count $n")
+    }
+}

@@ -1,0 +1,39 @@
+# expect-output:
+# processed 1000 jobs, sum 500500
+import std.io
+
+rn produce(inbox[i64] out, i64 n) {
+    for i in 1..n + 1 {
+        out.send(i)
+    }
+    out.close()
+}
+
+type Tally {
+    i64 count
+    i64 sum
+}
+
+rn worker(inbox[i64] jobs) <- Tally {
+    mut count = 0
+    mut sum = 0
+    for j in jobs {
+        count = count + 1
+        sum = sum + j
+    }
+    return Tally(count: count, sum: sum)
+}
+
+rn main {
+    jobs = inbox[i64](size: 16)
+    spawn {
+        produce(jobs, 1000)
+        a = worker(jobs)
+        b = worker(jobs)
+        c = worker(jobs)
+        d = worker(jobs)
+    }
+    count = a.count + b.count + c.count + d.count
+    sum = a.sum + b.sum + c.sum + d.sum
+    io.out("processed $count jobs, sum $sum")
+}

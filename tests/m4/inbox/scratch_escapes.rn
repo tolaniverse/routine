@@ -1,0 +1,44 @@
+# expect-output:
+# joined: alpha-beta-gamma
+# stopped at stop after 3 words
+import std.io
+
+rn feed(inbox[str] out) {
+    for w in ["alpha", "beta", "gamma", "stop", "never"] {
+        out.send(w)
+    }
+    out.close()
+}
+
+## Values built while handling one message live in scratch memory;
+## these must survive into `joined` and the returned string.
+rn collect(inbox[str] input) <- str {
+    mut joined = ""
+    mut seen = 0
+    for w in input {
+        if w == "stop" {
+            io.out("joined: $joined")
+            return "stopped at $w after $seen words"
+        }
+        piece = "$w-"
+        if seen == 0 {
+            joined = w
+        } else {
+            joined = "$joined-$w"
+        }
+        if len(piece) < 0 {
+            io.out("impossible")
+        }
+        seen = seen + 1
+    }
+    return "inbox closed"
+}
+
+rn main {
+    words = inbox[str](size: 2)
+    spawn {
+        feed(words)
+        result = collect(words)
+    }
+    io.out(result)
+}

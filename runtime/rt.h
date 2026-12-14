@@ -2,6 +2,7 @@
 #ifndef ROUTINE_RT_H
 #define ROUTINE_RT_H
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -35,17 +36,27 @@ typedef struct {
     int64_t next_size;
 } rt_arena;
 
-/* One subroutine in a `spawn` block. Lives on the spawning routine's stack. */
+/* One subroutine in a `spawn` block. Lives on the spawning routine's stack.
+ * `run` returns 1 when the routine returned an error value. */
 typedef struct rt_group rt_group;
 typedef struct rt_task {
-    void (*run)(void *args);
+    int (*run)(void *args);
     void *args;
     rt_group *group;
     struct rt_task *prev, *next;
     int state;
+    atomic_int cancel;
     int crashed;
+    int errored;
     const char *crash_kind;
     int crash_line;
+    /* Supervision (decision 3). */
+    int policy;
+    int64_t max_restarts;
+    int64_t backoff_min, backoff_max;
+    int restarts;
+    /* `spawn` groups this task is currently waiting on (for cancellation). */
+    rt_group *groups;
     rt_arena arena;
 } rt_task;
 
@@ -53,19 +64,73 @@ struct rt_group {
     rt_task *tasks;
     int n;
     int remaining;
+    int first_mode;
+    int winner;
+    rt_task *owner;
+    rt_group *next_group;
 };
 
+enum { RT_NEVER = 0, RT_ON_ERROR = 1, RT_ALWAYS = 2 };
+
 void rt_group_init(rt_group *g, rt_task *tasks, int n);
+/* Supervision for task i; call before rt_spawn. */
+void rt_set_restart(rt_group *g, int i, int policy, int64_t max, int64_t backoff_min, int64_t backoff_max);
 /* Start task i of the group. */
-void rt_spawn(rt_group *g, int i, void (*run)(void *), void *args);
-/* Wait for every task (the closing brace of `spawn`). Helps run tasks meanwhile. */
+void rt_spawn(rt_group *g, int i, int (*run)(void *), void *args);
+/* Wait for every task (the closing brace of `spawn`). */
 void rt_wait(rt_group *g);
+/* `spawn first`: wait for the first success, stop the rest. Returns the
+ * winner's index, or -1 when every task failed. */
+int rt_wait_first(rt_group *g);
 /* Free the memory of every task in the group. */
 void rt_group_free(rt_group *g);
 /* The error value a `catch` sees for a crashed subroutine. */
 rt_error rt_crash_error(const char *kind, int line);
 
 rt_str rt_str_copy(rt_str s);
+rt_str rt_str_from_duration(int64_t ns);
+
+/* Arenas: swap the current one (returns the previous), free one. */
+rt_arena *rt_arena_swap(rt_arena *a);
+void rt_arena_free(rt_arena *a);
+
+/* Cancellation: a stopped subroutine unwinds at its next loop pass or wait. */
+extern _Thread_local atomic_int *rt_cancel_flag;
+_Noreturn void rt_cancelled(void);
+static inline int rt_is_cancelled(void) {
+    return rt_cancel_flag && atomic_load_explicit(rt_cancel_flag, memory_order_relaxed);
+}
+static inline void rt_check_cancel(void) {
+    if (rt_is_cancelled()) rt_cancelled();
+}
+
+/* Inboxes: bounded queues between routines. Each message carries its own
+ * arena, so it outlives the sender; the receiver copies it out. */
+typedef struct rt_msg {
+    struct rt_msg *next;
+    rt_arena arena;
+    void *val;
+} rt_msg;
+
+typedef struct rt_inbox {
+    int64_t cap, count;
+    rt_msg *head, *tail;
+    int closed;
+} rt_inbox;
+
+rt_inbox *rt_inbox_new(int64_t cap, int line);
+rt_msg *rt_msg_new(void);
+void rt_msg_free(rt_msg *m);
+/* Waits while the inbox is full. Crashes if it is closed. */
+void rt_inbox_send(rt_inbox *ib, rt_msg *m, int line);
+/* Waits for a message. NULL when the inbox is closed and empty. */
+rt_msg *rt_inbox_recv(rt_inbox *ib);
+void rt_inbox_close(rt_inbox *ib);
+/* `first { }`: waits until one inbox has a message (or is closed and empty)
+ * or the timeout passes. Returns the inbox index, or -1 on timeout.
+ * timeout_ns < 0 means no timeout. */
+int rt_first(rt_inbox **ibs, int n, int64_t timeout_ns, rt_msg **out);
+void rt_sleep(int64_t ns);
 static inline rt_error rt_error_copy(rt_error e) {
     return (rt_error){rt_str_copy(e.msg)};
 }

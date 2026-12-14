@@ -27,6 +27,10 @@ pub enum Type {
     List(Box<Type>),
     /// `rn(A, B) <- R`
     Func(Vec<Type>, Box<Type>),
+    /// `inbox[T]`
+    Inbox(Box<Type>),
+    /// `duration`
+    Duration,
     /// An integer literal (or arithmetic on literals) whose type isn't fixed yet.
     UntypedInt,
     /// Not checked yet.
@@ -51,6 +55,7 @@ impl Type {
             "str" => Type::Str,
             "void" => Type::Void,
             "error" => Type::ErrorVal,
+            "duration" => Type::Duration,
             _ => return None,
         })
     }
@@ -138,6 +143,8 @@ impl fmt::Display for Type {
             }
             Type::Named(n) => f.write_str(n),
             Type::List(t) => write!(f, "[]{t}"),
+            Type::Inbox(t) => write!(f, "inbox[{t}]"),
+            Type::Duration => f.write_str("duration"),
             Type::Func(ps, r) => {
                 let ps: Vec<String> = ps.iter().map(|p| p.to_string()).collect();
                 write!(f, "rn({})", ps.join(", "))?;
@@ -226,9 +233,13 @@ pub enum StmtKind {
     Return(Option<Expr>),
     If { cond: Expr, then: Block, els: Option<Block> },
     For { var: String, iter: Iter, body: Block, var_ty: Type },
+    /// `for { }`: loops until `return`.
+    Forever(Block),
+    /// `first { arms }`
+    First(Vec<FirstArm>),
     Match { subject: Expr, arms: Vec<Arm>, exhaustive: bool },
-    /// `spawn { lines } catch (e) { ... }`
-    Spawn { lines: Vec<SpawnLine>, catch: Option<SpawnCatch> },
+    /// `spawn [first | restart(...)] { lines } catch (e) { ... }`
+    Spawn { lines: Vec<SpawnLine>, catch: Option<SpawnCatch>, first: bool, restart: Option<Restart> },
 }
 
 /// One line of a `spawn` block: an optional result variable and a call.
@@ -241,6 +252,34 @@ pub struct SpawnLine {
     pub line: usize,
     /// Filled by the checker: the result type with `| error` removed.
     pub value_ty: Type,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Policy {
+    Never,
+    OnError,
+    Always,
+}
+
+/// `restart(on-error, backoff: 1s..30s, max: 5)`
+#[derive(Debug)]
+pub struct Restart {
+    pub policy: Policy,
+    pub backoff: Option<(Expr, Expr)>,
+    pub max: Option<Expr>,
+    pub line: usize,
+}
+
+/// One arm of `first { }`: `job = jobs.recv() -> action` or `after(5s) -> action`.
+#[derive(Debug)]
+pub struct FirstArm {
+    pub bind: Option<String>,
+    pub wait: Expr,
+    pub body: Block,
+    pub line: usize,
+    /// Filled by the checker.
+    pub is_timer: bool,
+    pub bind_ty: Type,
 }
 
 #[derive(Debug)]
@@ -360,6 +399,11 @@ pub enum Builtin {
     Len,
     IoOut,
     IoErr,
+    Sleep,
+    After,
+    InboxSend,
+    InboxRecv,
+    InboxClose,
 }
 
 /// What a call resolved to. Filled by the checker.
@@ -408,6 +452,9 @@ pub struct Closure {
 #[derive(Debug)]
 pub enum ExprKind {
     Int(u128),
+    Duration(i64),
+    /// `inbox[T](size: n)`
+    NewInbox { elem: Type, size: Box<Expr> },
     Bool(bool),
     Str(Vec<StrPiece>),
     Name(String),

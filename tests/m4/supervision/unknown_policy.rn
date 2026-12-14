@@ -1,0 +1,8 @@
+rn work {
+}
+
+rn main {
+    spawn restart(sometimes) {  # error: unknown restart policy `sometimes`
+        work()
+    }
+}

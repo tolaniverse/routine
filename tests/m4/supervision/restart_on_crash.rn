@@ -1,0 +1,27 @@
+# expect-output:
+# 100 / 10 = 10
+# 100 / 5 = 20
+# 100 / 2 = 50
+# expect-stderr: restart: crash: division by zero
+import std.io
+
+rn feed(inbox[i64] out) {
+    for v in [10, 5, 0, 2] {
+        out.send(v)
+    }
+    out.close()
+}
+
+rn worker(inbox[i64] jobs) {
+    for d in jobs {
+        io.out("100 / $d = ${100 / d}")
+    }
+}
+
+rn main {
+    jobs = inbox[i64](size: 8)
+    feed(jobs)
+    spawn restart(on-error, backoff: 1ms..10ms) {
+        worker(jobs)
+    }
+}

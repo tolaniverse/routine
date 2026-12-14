@@ -127,6 +127,8 @@ fn terminates(block: &Block) -> bool {
         Some(StmtKind::Return(_)) => true,
         Some(StmtKind::If { then, els: Some(els), .. }) => terminates(then) && terminates(els),
         Some(StmtKind::Match { arms, exhaustive: true, .. }) => arms.iter().all(|a| terminates(&a.body)),
+        Some(StmtKind::Forever(_)) => true,
+        Some(StmtKind::First(arms)) => arms.iter().all(|a| terminates(&a.body)),
         _ => false,
     }
 }
@@ -164,7 +166,7 @@ impl Checker {
             || self.unions.contains_key(name)
             || self.variants.contains_key(name)
             || Type::from_name(name).is_some()
-            || ["checked", "wrap", "len"].contains(&name)
+            || ["checked", "wrap", "len", "sleep", "after"].contains(&name)
     }
 
     // ---------- type declarations ----------
@@ -273,7 +275,7 @@ impl Checker {
                 }
                 self.valid_type(inner, line, allow_void)
             }
-            Type::List(el) => self.valid_type(el, line, false),
+            Type::List(el) | Type::Inbox(el) => self.valid_type(el, line, false),
             Type::Func(ps, r) => {
                 let mut ok = true;
                 for p in ps {
@@ -487,10 +489,10 @@ impl Checker {
                 let t = match iter {
                     Iter::Range(lo, hi) => self.range(lo, hi),
                     Iter::Expr(e) => match self.expr(e, None) {
-                        Type::List(el) => *el,
+                        Type::List(el) | Type::Inbox(el) => *el,
                         Type::Error => Type::Error,
                         t => {
-                            self.error(e.line, format!("can only loop over a range (`a..b`) or a list, found {t}"));
+                            self.error(e.line, format!("can only loop over a range (`a..b`), a list or an inbox, found {t}"));
                             Type::Error
                         }
                     },
@@ -504,13 +506,72 @@ impl Checker {
             StmtKind::Match { subject, arms, exhaustive } => {
                 *exhaustive = self.match_stmt(subject, arms, line);
             }
-            StmtKind::Spawn { lines, catch } => self.spawn_stmt(lines, catch),
+            StmtKind::Spawn { lines, catch, first, restart } => {
+                if let Some(r) = restart {
+                    self.restart(r);
+                }
+                self.spawn_stmt(lines, catch, *first)
+            }
+            StmtKind::Forever(body) => self.block(body),
+            StmtKind::First(arms) => self.first_stmt(arms),
         }
     }
 
     /// `spawn { ... }`: each line calls a routine in parallel. Results become
     /// visible only after the block, so lines can't use each other's results.
-    fn spawn_stmt(&mut self, lines: &mut [SpawnLine], catch: &mut Option<SpawnCatch>) {
+    fn restart(&mut self, r: &mut Restart) {
+        if let Some((lo, hi)) = &mut r.backoff {
+            self.expect_ty(lo, &Type::Duration);
+            self.expect_ty(hi, &Type::Duration);
+        }
+        if let Some(m) = &mut r.max {
+            self.expect_ty(m, &Type::I64);
+        }
+        if r.policy == Policy::Never && (r.backoff.is_some() || r.max.is_some()) {
+            self.error(r.line, "`restart(never)` takes no options");
+        }
+    }
+
+    /// `first { }`: wait on several inboxes and timers, run the first ready arm.
+    fn first_stmt(&mut self, arms: &mut [FirstArm]) {
+        let mut timers = 0;
+        for arm in arms.iter_mut() {
+            let t = self.expr(&mut arm.wait, None);
+            let kind = match &arm.wait.kind {
+                ExprKind::Method { res: CallRes::Builtin(Builtin::InboxRecv), .. } => Some(false),
+                ExprKind::Call { res: CallRes::Builtin(Builtin::After), .. } => Some(true),
+                _ => None,
+            };
+            match kind {
+                None => {
+                    if t != Type::Error {
+                        self.error(arm.line, "a `first` arm waits on `inbox.recv()` or `after(duration)`");
+                    }
+                }
+                Some(true) => {
+                    arm.is_timer = true;
+                    timers += 1;
+                    if arm.bind.is_some() {
+                        self.error(arm.line, "`after(...)` has no value to bind");
+                    }
+                }
+                Some(false) => arm.bind_ty = t.clone(),
+            }
+            self.scopes.push(Vec::new());
+            if let Some(b) = &arm.bind {
+                if !arm.is_timer {
+                    self.declare(b, t, false, arm.line);
+                }
+            }
+            self.block(&mut arm.body);
+            self.pop_scope();
+        }
+        if timers > 1 {
+            self.error(arms[0].line, "`first` can have only one `after(...)` arm");
+        }
+    }
+
+    fn spawn_stmt(&mut self, lines: &mut [SpawnLine], catch: &mut Option<SpawnCatch>, first: bool) {
         let mut can_fail_line: Option<usize> = None;
         let mut decls: Vec<(String, Type, usize)> = Vec::new();
         for sl in lines.iter_mut() {
@@ -552,11 +613,20 @@ impl Checker {
                     }
                     None => value.clone(),
                 };
-                if decls.iter().any(|(n, _, _)| n == name) {
-                    self.error(sl.line, format!("`{name}` is already declared"));
+                if let Some((_, t0, _)) = decls.iter().find(|(n, _, _)| n == name) {
+                    if !first {
+                        self.error(sl.line, format!("`{name}` is already declared"));
+                    } else if *t0 != var_ty && *t0 != Type::Error && var_ty != Type::Error {
+                        self.error(sl.line, format!("every line in `spawn first` must give the same type; expected {t0}, found {var_ty}"));
+                    }
                     continue;
                 }
                 decls.push((name.clone(), var_ty, sl.line));
+            }
+        }
+        if first {
+            if let Some(bad) = lines.iter().find(|l| l.target != lines[0].target) {
+                self.error(bad.line, "every line in `spawn first` must set the same variable (or none)");
             }
         }
 
@@ -849,13 +919,22 @@ impl Checker {
                 None => Type::UntypedInt,
             },
             ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Duration(_) => Type::Duration,
+            ExprKind::NewInbox { elem, size } => {
+                let elem = elem.clone();
+                self.expect_ty(size, &Type::I64);
+                if let ExprKind::Int(0) = size.kind {
+                    self.error(size.line, "an inbox needs room for at least 1 message");
+                }
+                if self.valid_type(&elem, line, false) { Type::Inbox(Box::new(elem)) } else { Type::Error }
+            }
             ExprKind::NoneLit => Type::NoneVal,
             ExprKind::Str(pieces) => {
                 for p in pieces.iter_mut() {
                     if let StrPiece::Expr(x) = p {
                         let t = self.expr(x, None);
                         match self.untyped_to_i64(x, t) {
-                            t if t.is_int() || matches!(t, Type::Bool | Type::Str | Type::ErrorVal | Type::Error) => {}
+                            t if t.is_int() || matches!(t, Type::Bool | Type::Str | Type::ErrorVal | Type::Duration | Type::Error) => {}
                             t if t.can_fail() => self.error(x.line, CAN_FAIL),
                             Type::Void => self.error(x.line, "this has no value to put in a string"),
                             t => self.error(x.line, format!("cannot put {t} in a string")),
@@ -1180,6 +1259,9 @@ impl Checker {
         self.settle(l, &t);
         self.settle(r, &t);
         let ordered = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+        if t == Type::Duration {
+            return Type::Bool;
+        }
         if ordered && !t.is_int() {
             self.error(line, format!("`{sym}` needs numbers, found {t}"));
         } else if !ordered && !(t.is_int() || t == Type::Bool || t == Type::Str) {
@@ -1283,6 +1365,14 @@ impl Checker {
                             return Type::Error;
                         }
                         return if checked { Type::maybe(t, true, false) } else { t };
+                    }
+                    "sleep" | "after" => {
+                        let b = if name == "sleep" { Builtin::Sleep } else { Builtin::After };
+                        *res = CallRes::Builtin(b);
+                        if let Some(a) = self.one_arg(&name, args, line) {
+                            self.expect_ty(a, &Type::Duration);
+                        }
+                        return Type::Void;
                     }
                     "len" => {
                         *res = CallRes::Builtin(Builtin::Len);
@@ -1416,6 +1506,31 @@ impl Checker {
                 self.expr(&mut a.value, None);
             }
             return Type::Error;
+        }
+        if let Type::Inbox(el) = &rt {
+            let el = (**el).clone();
+            match name {
+                "send" => {
+                    *res = CallRes::Builtin(Builtin::InboxSend);
+                    if let Some(a) = self.one_arg("send", args, line) {
+                        self.expect_ty(a, &el);
+                    }
+                    return Type::Void;
+                }
+                "recv" | "close" => {
+                    self.no_names(args, &format!("`{name}`"));
+                    if !args.is_empty() {
+                        self.error(line, format!("`{name}` takes no arguments"));
+                    }
+                    if name == "recv" {
+                        *res = CallRes::Builtin(Builtin::InboxRecv);
+                        return Type::maybe(el, false, true);
+                    }
+                    *res = CallRes::Builtin(Builtin::InboxClose);
+                    return Type::Void;
+                }
+                _ => {}
+            }
         }
         if let Type::List(el) = &rt {
             let el = (**el).clone();

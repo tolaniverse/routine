@@ -45,7 +45,7 @@ Keywords (so far): `mod`, `import`, `rn`, `spawn`, `restart`, `return`,
 `catch`, `if`, `else`, `for`, `in`, `error`, `inbox`, `mut`, `first`,
 `type`, `match`, `with`, `none`, `uses`.
 
-Built-ins (so far): `checked`, `wrap`, `after`, `store`.
+Built-ins (so far): `checked`, `wrap`, `len`, `error`, `sleep`, `after`. Planned: `store`.
 
 ## 2. Modules
 
@@ -184,13 +184,26 @@ spawn restart(on-error, backoff: 1s..30s) {
 ```
 
 - A parent supervises the subroutines it spawns.
-- Restart policies: `never` (default), `on-error`, `always`, with an optional
-  backoff range.
-- When restarts go past the limit, the parent fails and the failure goes up the
-  tree. The runtime supervises the top routine.
-- When a parent stops, its children are stopped first.
-- The runtime can print the live tree at any moment, with memory, uptime and
-  restart count for each routine.
+- Restart policies: `never` (default), `on-error`, `always`.
+- Options: `backoff: 1s..30s` (waits double after each failure, up to the
+  maximum) and `max: n` (restarts after failures; default 5).
+- `on-error` restarts after a crash or a returned error. `always` also
+  restarts after a normal return, without counting toward `max`.
+- When restarts go past `max`, the block fails with the last failure (to its
+  `catch`, or up the tree). The runtime supervises the top routine.
+- Each restart is reported on stderr: `restart: crash: <kind> (line N), restart 1 of 5`.
+- A restarted subroutine gets fresh memory and the same arguments.
+- When a parent stops, its whole subtree is stopped at once.
+- `spawn first` can't be combined with `restart`.
+- Not done yet: printing the live tree (memory, uptime, restarts) on demand.
+  `ROUTINE_DEBUG=1` reports every subroutine as it ends.
+
+### Stopping (cancellation)
+
+A stopped subroutine (a `spawn first` loser, or the subtree of one) unwinds at
+its next stop point: any wait (`recv`, `send` on a full inbox, `first`,
+`sleep`, the end of a `spawn` block) or a loop pass (checked every 1024
+passes). Straight-line code between stop points runs to the next one.
 
 ## 6. Inboxes
 
@@ -198,15 +211,32 @@ spawn restart(on-error, backoff: 1s..30s) {
 jobs = inbox[Job](size: 1000)
 
 jobs.send(Job(body))      # waits if the inbox is full
+jobs.close()              # no more sends
 
-for job in jobs {         # waits for the next message
+for job in jobs {         # waits for each message; ends when closed and empty
     process(job)
+}
+
+match jobs.recv() {       # one message: Job | none
+    Job j -> process(j)
+    none  -> io.out("closed")
 }
 ```
 
-- An inbox is a bounded, typed queue between routines.
-- `send` moves the value. The sender can't use it afterwards.
-- A full inbox makes `send` wait, which gives backpressure.
+- An inbox is a bounded, typed queue between routines; a size is required.
+- `send` copies the value into the inbox. **Changed from decision 5**: values
+  are immutable, so the sender keeping its own copy is safe, and the copy is
+  needed anyway because the sender's memory may be freed before the message
+  is read. There is no "use after send" error.
+- A full inbox makes `send` wait (backpressure). `send` on a closed inbox
+  crashes with `send on closed inbox`.
+- `recv()` returns `T | none`; `none` means closed and empty.
+- Any value can be sent, including routine values (closures).
+- In `for x in inbox`, each pass gets scratch memory that is cleared at the
+  end of the pass. Values assigned to outer variables, and values returned
+  from inside the loop, are copied out first. A long-running worker's memory
+  doesn't grow with the number of messages.
+- Inboxes themselves are never freed yet.
 
 ## 6a. Waiting
 
@@ -215,16 +245,19 @@ Three blocks, chosen by the job:
 | Block | Waits until | Use it for |
 |---|---|---|
 | `spawn { }` | **all** lines finish | Split work, then combine results |
-| `spawn first { }` | **one** subroutine finishes; the others are stopped | Mirrors, racing strategies, hedged requests |
+| `spawn first { }` | **one** subroutine succeeds; the others are stopped | Mirrors, racing strategies, hedged requests |
 | `first { }` | **one** inbox or timer is ready | Workers that also listen for control messages or timeouts |
 
 ```
 rn worker(inbox[Job] jobs, inbox[Cmd] control) {
     for {
         first {
-            job = jobs.recv()     -> process(job)
-            cmd = control.recv()  -> if cmd == Stop { return }
-            after(30s)            -> io.out("idle for 30s")
+            job = jobs.recv() -> match job {
+                Job j -> process(j)
+                none  -> return
+            }
+            cmd = control.recv() -> return
+            after(30s)           -> io.out("idle for 30s")
         }
     }
 }
@@ -232,18 +265,30 @@ rn worker(inbox[Job] jobs, inbox[Cmd] control) {
 spawn first {
     file = fetch("https://mirror-a/f.zip")
     file = fetch("https://mirror-b/f.zip")
+} catch (e) {
+    io.err("every mirror failed: $e")
+    return
 }
-# file holds the fastest result; the slower subroutine was stopped
+# file holds the fastest successful result; the slower subroutine was stopped
 ```
 
-- In `first { }`, each line is `wait -> action`. Only the action of the line
-  that became ready first runs; the other waits are cancelled.
-- In `spawn first { }`, every line must assign the same variable(s) with the
-  same type. If the first finisher returns an error, the rule is: the block
-  waits for the next finisher, and only fails when all have failed.
-- Stopped losers are stopped by their supervisor (the routine running the
-  block), so the tree stays clean.
-- `for { }` with no condition loops forever. `after(duration)` is a built-in timer.
+- In `first { }`, each arm is `[name =] inbox.recv() -> action` or
+  `after(duration) -> action`. A `recv` arm binds `T | none` (`none` when the
+  inbox is closed and empty). At most one `after` arm.
+- When several arms are ready, the first one in line order runs. Only one
+  arm's action runs.
+- In `spawn first { }`, every line must set the same variable (or none) with
+  the same type. The first line to **succeed** wins; failures are skipped.
+  When every line fails, the block fails with the first failure in line
+  order.
+- `for { }` with no condition loops until `return`.
+- `sleep(duration)` waits; it can be stopped.
+
+### Durations
+
+- Literals: `100ms`, `30s`, `5m`, `1h`. The type is `duration`.
+- Durations can be compared and put in strings (`"$d"` prints `90s`, `2m`, `1500ms`).
+- No duration arithmetic yet.
 
 ## 6b. Types
 

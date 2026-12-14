@@ -1,0 +1,24 @@
+# expect-output:
+# ready
+import std.io
+
+rn wait_forever(inbox[str] box) <- str {
+    for msg in box {
+        return msg
+    }
+    return "closed"
+}
+
+rn ready <- str {
+    sleep(10ms)
+    return "ready"
+}
+
+rn main {
+    box = inbox[str](size: 1)
+    spawn first {
+        r = wait_forever(box)
+        r = ready()
+    }
+    io.out(r)
+}
