@@ -78,3 +78,8 @@ Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtim
 | `src/doc.rs` | `routine doc` |
 | `src/testrun.rs` | `routine test` |
 | `runtime/` | Scheduler, per-routine memory, crashes, checked arithmetic, strings, I/O |
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option.
