@@ -393,8 +393,11 @@ pub enum StmtKind {
     Return(Option<Expr>),
     If { cond: Expr, then: Block, els: Option<Block> },
     For { var: String, iter: Iter, body: Block, var_ty: Type },
-    /// `for { }`: loops until `return`.
-    Forever(Block),
+    /// `for { }`: loops until `return` or `break`. The flag is set by the
+    /// checker when a `break` leaves this loop.
+    Forever(Block, bool),
+    Break,
+    Continue,
     /// `first { arms }`
     First(Vec<FirstArm>),
     Match { subject: Expr, arms: Vec<Arm>, exhaustive: bool },

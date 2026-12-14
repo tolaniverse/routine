@@ -48,6 +48,7 @@ See [tests/README.md](tests/README.md).
 | 4 | Inboxes, `first`, `spawn first`, supervision, durations, scratch memory | Done (35 tests) |
 | 5 | Capabilities, `fs`/`net`/`proc`/`env`, `routine doc` | Done (27 tests) |
 | 6 | Bit operators, string indexing/slicing/methods, list slices, parsing numbers, clean stack overflow | Done (34 tests) |
+| 7 | `break`/`continue`, comparing simple unions, `examples/logstats.rn` | Done (8 tests) |
 
 ## Runtime settings
 

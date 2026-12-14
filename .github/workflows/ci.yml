@@ -45,3 +45,5 @@ jobs:
         run: |
           cargo run --locked -- run examples/filesize.rn
           cargo run --locked -- doc examples/filesize.rn --run
+          cargo run --locked -- run examples/logstats.rn | tee out.txt
+          grep -q "debug 1, info 6, warn 3, error 2, unparsable 1" out.txt

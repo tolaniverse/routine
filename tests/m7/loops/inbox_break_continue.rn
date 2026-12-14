@@ -1,0 +1,39 @@
+# expect-output:
+# kept: a-b-d
+import std.io
+
+rn feed(inbox[str] out) {
+    for w in ["a", "", "b", "skip", "d", "end", "never"] {
+        out.send(w)
+    }
+    out.close()
+}
+
+## Skips blanks and "skip", stops at "end". Values built while handling a
+## message live in scratch memory and must survive `continue` and `break`.
+rn collect(inbox[str] input) <- str {
+    mut kept = ""
+    for w in input {
+        if w == "" or w == "skip" {
+            continue
+        }
+        if w == "end" {
+            break
+        }
+        if kept == "" {
+            kept = "$w"
+        } else {
+            kept = "$kept-$w"
+        }
+    }
+    return kept
+}
+
+rn main {
+    words = inbox[str](size: 2)
+    spawn {
+        feed(words)
+        r = collect(words)
+    }
+    io.out("kept: $r")
+}

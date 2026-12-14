@@ -1,0 +1,11 @@
+import std.io
+
+rn main {
+    for i in 0..3 {
+        f = rn() {
+            continue            # error: `continue` is only allowed inside a loop
+        }
+        f()
+        io.out("$i")
+    }
+}

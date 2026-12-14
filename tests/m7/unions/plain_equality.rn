@@ -1,0 +1,10 @@
+# expect-output:
+# true false true
+import std.io
+
+type Level = Debug | Info | Error
+
+rn main {
+    l = Error
+    io.out("${l == Error} ${l == Info} ${l != Debug}")
+}

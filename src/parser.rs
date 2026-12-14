@@ -463,9 +463,17 @@ impl Parser {
             Tok::Kw(Kw::Match) => return self.match_stmt(),
             Tok::Kw(Kw::Spawn) => return self.spawn_stmt(),
             Tok::Kw(Kw::First) => return self.first_stmt(),
+            Tok::Kw(Kw::Break) => {
+                self.bump();
+                StmtKind::Break
+            }
+            Tok::Kw(Kw::Continue) => {
+                self.bump();
+                StmtKind::Continue
+            }
             Tok::Kw(Kw::For) if self.peek_at(1) == &Tok::LBrace => {
                 self.bump();
-                StmtKind::Forever(self.block()?)
+                StmtKind::Forever(self.block()?, false)
             }
             Tok::Kw(Kw::For) => {
                 self.bump();

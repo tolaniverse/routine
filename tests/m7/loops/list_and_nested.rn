@@ -1,0 +1,19 @@
+# expect-output:
+# a:1 a:2 b:1 b:2
+import std.io
+
+rn main {
+    mut out = ""
+    for w in ["a", "b", "stop", "c"] {
+        if w == "stop" {
+            break
+        }
+        for i in 1..10 {
+            if i == 3 {
+                break
+            }
+            out = "$out $w:$i"
+        }
+    }
+    io.out(out.trim())
+}

@@ -1,0 +1,8 @@
+import std.io
+
+type Cmd = Stop | Pause(i64 secs)
+
+rn main {
+    c = Pause(1)
+    io.out("${c == Stop}")      # error: only unions whose cases have no fields can be compared
+}

@@ -70,5 +70,6 @@ stderr contains the text.
 | `m4/` | Inboxes, `first { }`, `spawn first { }`, supervision |
 | `m5/` | Capabilities, standard library |
 | `m6/` | Bits, strings, slices, stack overflow |
+| `m7/` | Loop control, comparing unions |
 
 When you find a bug, add a test file for it before it gets fixed.

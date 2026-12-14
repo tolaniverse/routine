@@ -113,7 +113,8 @@ fn walk_stmt(s: &Stmt, f: &mut Facts) {
             }
             walk_block(body, f);
         }
-        StmtKind::Forever(b) => walk_block(b, f),
+        StmtKind::Forever(b, _) => walk_block(b, f),
+        StmtKind::Break | StmtKind::Continue => {}
         StmtKind::First(arms) => {
             for a in arms {
                 walk_expr(&a.wait, f);

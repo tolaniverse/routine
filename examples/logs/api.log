@@ -1,0 +1,5 @@
+2026-12-14T10:00:01 INFO api: started on :8080
+2026-12-14T10:00:02 INFO api: GET /users 200 12ms
+2026-12-14T10:00:03 WARN api: slow query 840ms
+2026-12-14T10:00:04 ERROR api: db timeout after 5000ms
+2026-12-14T10:00:05 INFO api: GET /users 200 9ms

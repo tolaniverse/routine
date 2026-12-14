@@ -66,6 +66,8 @@ struct Checker {
     scopes: Vec<Vec<Var>>,
     closures: Vec<ClosureCtx>,
     caps: Vec<CapCtx>,
+    /// Enclosing loops of the current routine/closure: has a `break` left it?
+    loops: Vec<bool>,
     ret: Type,
     diags: Vec<Diagnostic>,
 }
@@ -80,6 +82,7 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
         scopes: Vec::new(),
         closures: Vec::new(),
         caps: Vec::new(),
+        loops: Vec::new(),
         ret: Type::Void,
         diags: Vec::new(),
     };
@@ -141,7 +144,7 @@ fn terminates(block: &Block) -> bool {
         Some(StmtKind::Return(_)) => true,
         Some(StmtKind::If { then, els: Some(els), .. }) => terminates(then) && terminates(els),
         Some(StmtKind::Match { arms, exhaustive: true, .. }) => arms.iter().all(|a| terminates(&a.body)),
-        Some(StmtKind::Forever(_)) => true,
+        Some(StmtKind::Forever(_, breaks)) => !breaks,
         Some(StmtKind::First(arms)) => arms.iter().all(|a| terminates(&a.body)),
         _ => false,
     }
@@ -387,6 +390,7 @@ impl Checker {
             });
         }
         self.scopes = vec![params];
+        self.loops.clear();
         self.block(&mut r.body);
         self.scopes.clear();
 
@@ -565,7 +569,9 @@ impl Checker {
                 *var_ty = t.clone();
                 self.scopes.push(Vec::new());
                 self.declare(var, t, false, line);
+                self.loops.push(false);
                 self.block(body);
+                self.loops.pop();
                 self.pop_scope();
             }
             StmtKind::Match { subject, arms, exhaustive } => {
@@ -577,7 +583,20 @@ impl Checker {
                 }
                 self.spawn_stmt(lines, catch, *first)
             }
-            StmtKind::Forever(body) => self.block(body),
+            StmtKind::Forever(body, breaks) => {
+                self.loops.push(false);
+                self.block(body);
+                *breaks = self.loops.pop().unwrap_or(false);
+            }
+            StmtKind::Break => match self.loops.last_mut() {
+                Some(b) => *b = true,
+                None => self.error(line, "`break` is only allowed inside a loop"),
+            },
+            StmtKind::Continue => {
+                if self.loops.is_empty() {
+                    self.error(line, "`continue` is only allowed inside a loop");
+                }
+            }
             StmtKind::First(arms) => self.first_stmt(arms),
         }
     }
@@ -1383,7 +1402,18 @@ impl Checker {
         if ordered && !t.is_int() {
             self.error(line, format!("`{sym}` needs numbers, found {t}"));
         } else if !ordered && !(t.is_int() || t == Type::Bool || t == Type::Str) {
-            self.error(line, format!("`{sym}` cannot compare {t}"));
+            let plain_union = match &t {
+                Type::Named(u) => self.unions.get(u).is_some_and(|vs| vs.iter().all(|v| v.fields.is_empty())),
+                _ => false,
+            };
+            if !plain_union {
+                let hint = if matches!(&t, Type::Named(u) if self.unions.contains_key(u)) {
+                    "; only unions whose cases have no fields can be compared, use `match`"
+                } else {
+                    ""
+                };
+                self.error(line, format!("`{sym}` cannot compare {t}{hint}"));
+            }
         }
         Type::Bool
     }
@@ -1880,6 +1910,7 @@ impl Checker {
         self.scopes.push(params_scope);
         self.closures.push(ClosureCtx { base, captures: Vec::new() });
         let saved_ret = std::mem::replace(&mut self.ret, declared_ret.clone().unwrap_or(Type::Unknown));
+        let saved_loops = std::mem::take(&mut self.loops);
 
         let ret = match &mut c.body {
             ClosureBody::Expr(e) => match &declared_ret {
@@ -1913,6 +1944,7 @@ impl Checker {
         };
 
         self.ret = saved_ret;
+        self.loops = saved_loops;
         let ctx = self.closures.pop().expect("closure");
         self.scopes.pop();
         c.captures = ctx.captures;

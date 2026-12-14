@@ -467,6 +467,18 @@ subroutine or a per-message scratch area.
 contained inside a subroutine like any other crash. Each thread has an 8 MB
 stack (`main` uses the system limit).
 
+## 7c. Loop control and comparing unions
+
+- `break` leaves the innermost loop; `continue` starts its next pass. Both
+  work in every loop (`for x in ...`, ranges, inboxes, `for { }`) and stop
+  at closure boundaries. In an inbox loop the message's scratch memory is
+  freed on both.
+- A `for { }` that contains a `break` no longer counts as "never ends", so a
+  routine still needs a `return` after it.
+- `==` and `!=` work on unions whose cases carry no fields (enum-like):
+  `if e.level == Error`. Unions with fields still need `match`.
+- Not done yet: `match` on strings and numbers (`match word { "INFO" -> ... }`).
+
 ## 8. Memory
 
 - Each routine owns a memory region, which is freed all at once when it ends.

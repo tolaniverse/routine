@@ -1,0 +1,126 @@
+mod main
+
+import std.io
+import std.fs
+
+## Log statistics: a feeder sends log file names to a pool of parsers;
+## each parser counts lines per level, and main merges the counts.
+##
+## Line format: `<timestamp> <LEVEL> <service>: <message>`
+
+type Level = Debug | Info | Warn | Error
+
+type Entry {
+    Level level
+    str service
+    str message
+}
+
+type Counts {
+    i64 debug = 0
+    i64 info = 0
+    i64 warn = 0
+    i64 error = 0
+    i64 bad = 0
+}
+
+## Parses one line. Malformed lines are errors, not crashes.
+rn parse(str line) <- Entry | error {
+    parts = line.split(" ")
+    if len(parts) < 4 {
+        return error("too few fields: $line")
+    }
+    level = match_level(parts[1])?
+    service = parts[2]
+    if not service.ends_with(":") {
+        return error("no service in: $line")
+    }
+    at = line.find(": ")
+    match at {
+        i64 i -> return Entry(level: level, service: service[..len(service) - 1], message: line[i + 2..])
+        none  -> return error("no message in: $line")
+    }
+}
+
+rn match_level(str word) <- Level | error {
+    if word == "DEBUG" {
+        return Debug
+    }
+    if word == "INFO" {
+        return Info
+    }
+    if word == "WARN" {
+        return Warn
+    }
+    if word == "ERROR" {
+        return Error
+    }
+    return error("unknown level $word")
+}
+
+rn add(Counts c, Level l) <- Counts {
+    match l {
+        Debug -> return c with (debug: c.debug + 1)
+        Info  -> return c with (info: c.info + 1)
+        Warn  -> return c with (warn: c.warn + 1)
+        Error -> return c with (error: c.error + 1)
+    }
+}
+
+rn merge(Counts a, Counts b) <- Counts {
+    return Counts(
+        debug: a.debug + b.debug,
+        info: a.info + b.info,
+        warn: a.warn + b.warn,
+        error: a.error + b.error,
+        bad: a.bad + b.bad,
+    )
+}
+
+## Sends every `.log` file in the folder to the parsers.
+rn feed(inbox[str] files) <- void | error uses fs.read("examples/logs") {
+    for name in fs.list("examples/logs")? {
+        if name.ends_with(".log") {
+            files.send("examples/logs/$name")
+        }
+    }
+    files.close()
+}
+
+## Parses each file it is given. Prints every ERROR line as it goes.
+rn parser(inbox[str] files) <- Counts uses fs.read("examples/logs") {
+    mut counts = Counts()
+    for path in files {
+        text = fs.read(path) catch -> ""
+        for line in text.split("\n") {
+            if len(line.trim()) == 0 {
+                continue
+            }
+            match parse(line) {
+                Entry e -> {
+                    counts = counts.add(e.level)
+                    if e.level == Error {
+                        io.out("  ${e.service}: ${e.message}")
+                    }
+                }
+                error _ -> counts = counts with (bad: counts.bad + 1)
+            }
+        }
+    }
+    return counts
+}
+
+rn main <- void | error {
+    files = inbox[str](size: 8)
+    io.out("errors:")
+    spawn restart(on-error, max: 3) {
+        feed(files)
+        a = parser(files)
+        b = parser(files)
+    } catch (e) {
+        io.err("log stats failed: $e")
+        return
+    }
+    t = merge(a, b)
+    io.out("debug ${t.debug}, info ${t.info}, warn ${t.warn}, error ${t.error}, unparsable ${t.bad}")
+}

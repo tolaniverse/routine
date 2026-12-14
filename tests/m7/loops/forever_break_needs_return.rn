@@ -1,0 +1,13 @@
+rn find(i64 limit) <- i64 {     # error: `find` can end without returning i64
+    mut n = 0
+    for {
+        n = n + 1
+        if n > limit {
+            break
+        }
+    }
+}
+
+rn main {
+    x = find(3)
+}

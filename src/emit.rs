@@ -181,6 +181,8 @@ struct Emitter<'a> {
     /// C names of the capability tables of the routines/closures being emitted.
     cap_stack: Vec<String>,
     cap_defs: String,
+    /// Enclosing loops: (break label, continue label, inbox loop's (outer arena, scratch)).
+    loops: Vec<(String, String, Option<(String, String)>)>,
 }
 
 impl<'a> Emitter<'a> {
@@ -435,18 +437,35 @@ impl<'a> Emitter<'a> {
                 let ret = self.rets.last().cloned().unwrap_or(Type::Void);
                 self.emit_return(&a, &ret);
             }
-            StmtKind::Forever(body) => {
+            StmtKind::Forever(body, _) => {
+                let (brk, cont) = (self.fresh("brk"), self.fresh("cont"));
                 self.line("{");
                 self.indent += 1;
                 let cc = self.cancel_counter();
                 self.line("for (;;) {");
                 self.indent += 1;
                 self.cancel_check(&cc);
+                self.loops.push((brk.clone(), cont.clone(), None));
                 self.block(body);
+                self.loops.pop();
+                self.line(&format!("{cont}: ;"));
                 self.indent -= 1;
                 self.line("}");
                 self.indent -= 1;
                 self.line("}");
+                self.line(&format!("{brk}: ;"));
+            }
+            StmtKind::Break => {
+                let (brk, _, inbox) = self.loops.last().cloned().expect("checked: inside a loop");
+                if let Some((outer, scr)) = inbox {
+                    self.line(&format!("rt_arena_swap({outer});"));
+                    self.line(&format!("rt_arena_free(&{scr});"));
+                }
+                self.line(&format!("goto {brk};"));
+            }
+            StmtKind::Continue => {
+                let (_, cont, _) = self.loops.last().cloned().expect("checked: inside a loop");
+                self.line(&format!("goto {cont};"));
             }
             StmtKind::First(arms) => self.first_stmt(arms),
             StmtKind::If { cond, then, els } => {
@@ -461,6 +480,7 @@ impl<'a> Emitter<'a> {
             }
             StmtKind::For { var, iter, body, var_ty } => {
                 let c = self.ct(var_ty);
+                let (brk, cont) = (self.fresh("brk"), self.fresh("cont"));
                 match iter {
                     Iter::Range(lo, hi) => {
                         let a = self.expr(lo);
@@ -500,14 +520,18 @@ impl<'a> Emitter<'a> {
                         self.line(&format!("{c} v_{var} = {v};"));
                         self.line(&format!("rt_msg_free({m});"));
                         self.scratch.push((outer.clone(), format!("&{scr}")));
+                        self.loops.push((brk.clone(), cont.clone(), Some((outer.clone(), scr.clone()))));
                         self.block(body);
+                        self.loops.pop();
                         self.scratch.pop();
+                        self.line(&format!("{cont}: ;"));
                         self.line(&format!("rt_arena_swap({outer});"));
                         self.line(&format!("rt_arena_free(&{scr});"));
                         self.indent -= 1;
                         self.line("}");
                         self.indent -= 1;
                         self.line("}");
+                        self.line(&format!("{brk}: ;"));
                         return;
                     }
                     Iter::Expr(list) => {
@@ -526,11 +550,15 @@ impl<'a> Emitter<'a> {
                         self.line(&format!("{c} v_{var} = {arr}.ptr[{k}];"));
                     }
                 }
+                self.loops.push((brk.clone(), cont.clone(), None));
                 self.block(body);
+                self.loops.pop();
+                self.line(&format!("{cont}: ;"));
                 for _ in 0..3 {
                     self.indent -= 1;
                     self.line("}");
                 }
+                self.line(&format!("{brk}: ;"));
             }
             StmtKind::Match { subject, arms, .. } => self.match_stmt(subject, arms),
             StmtKind::Spawn { lines, catch, first, restart } => {
@@ -1220,6 +1248,7 @@ impl<'a> Emitter<'a> {
         let saved_mode = std::mem::take(&mut self.mode);
         let saved_scratch = std::mem::take(&mut self.scratch);
         let saved_depth = std::mem::take(&mut self.var_depth);
+        let saved_loops = std::mem::take(&mut self.loops);
         self.rets.push(ret.clone());
         let table = self.cap_table(&c.caps);
         self.cap_stack.push(table);
@@ -1273,6 +1302,7 @@ impl<'a> Emitter<'a> {
         self.mode = saved_mode;
         self.scratch = saved_scratch;
         self.var_depth = saved_depth;
+        self.loops = saved_loops;
         self.rets.pop();
         self.cap_stack.pop();
         self.lifted.push_str(&env_def);
@@ -1405,6 +1435,8 @@ impl<'a> Emitter<'a> {
                 let value = if l.ty == Type::Str {
                     let eq = format!("rt_str_eq({a}, {b})");
                     if *op == BinOp::Eq { eq } else { format!("!{eq}") }
+                } else if matches!(l.ty, Type::Named(_)) {
+                    format!("({a}.tag {} {b}.tag)", op.symbol())
                 } else {
                     format!("({a} {} {b})", op.symbol())
                 };

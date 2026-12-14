@@ -1,0 +1,6 @@
+2026-12-14T10:00:01 INFO worker: picked job 17
+2026-12-14T10:00:02 ERROR worker: job 17 failed: disk full
+this line is garbage
+2026-12-14T10:00:03 INFO worker: picked job 18
+
+2026-12-14T10:00:04 DEBUG worker: heartbeat
