@@ -1,0 +1,327 @@
+//! Source text -> tokens. Newlines end statements, except inside `(...)` and `[...]`.
+
+use crate::compiler::Diagnostic;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tok {
+    Ident(String),
+    Int(u128),
+    Str(Vec<StrPart>),
+    Kw(Kw),
+    /// A word reserved for a later milestone (`spawn`, `match`, ...).
+    Reserved(String),
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Comma,
+    Dot,
+    DotDot,
+    Semi,
+    Newline,
+    Assign,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Plus,
+    Minus,
+    Star,
+    StarStar,
+    Slash,
+    Percent,
+    LArrow,
+    RArrow,
+    Eof,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kw {
+    Mod,
+    Import,
+    Rn,
+    Return,
+    If,
+    Else,
+    For,
+    In,
+    Mut,
+    And,
+    Or,
+    Not,
+    True,
+    False,
+}
+
+/// A piece of a string literal: plain text, `$name`, or `${code}`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StrPart {
+    Lit(String),
+    Var(String),
+    Code(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Token {
+    pub tok: Tok,
+    pub line: usize,
+}
+
+const RESERVED: &[&str] = &[
+    "spawn", "restart", "catch", "first", "type", "match", "with", "none", "uses", "error",
+    "inbox", "break", "continue",
+];
+
+fn keyword(word: &str) -> Option<Kw> {
+    Some(match word {
+        "mod" => Kw::Mod,
+        "import" => Kw::Import,
+        "rn" => Kw::Rn,
+        "return" => Kw::Return,
+        "if" => Kw::If,
+        "else" => Kw::Else,
+        "for" => Kw::For,
+        "in" => Kw::In,
+        "mut" => Kw::Mut,
+        "and" => Kw::And,
+        "or" => Kw::Or,
+        "not" => Kw::Not,
+        "true" => Kw::True,
+        "false" => Kw::False,
+        _ => return None,
+    })
+}
+
+fn err(line: usize, message: impl Into<String>) -> Diagnostic {
+    Diagnostic { line, message: message.into() }
+}
+
+fn is_ident_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_'
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
+    let c: Vec<char> = src.chars().collect();
+    let mut out: Vec<Token> = Vec::new();
+    let mut i = 0;
+    let mut line = 1;
+    let mut depth: i32 = 0;
+
+    let push = |out: &mut Vec<Token>, tok: Tok, line: usize| out.push(Token { tok, line });
+
+    while i < c.len() {
+        let ch = c[i];
+        let next = c.get(i + 1).copied();
+        match ch {
+            '\n' => {
+                let last_is_sep = matches!(out.last(), None | Some(Token { tok: Tok::Newline, .. }));
+                if depth == 0 && !last_is_sep {
+                    push(&mut out, Tok::Newline, line);
+                }
+                line += 1;
+                i += 1;
+            }
+            ' ' | '\t' | '\r' => i += 1,
+            '#' => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '"' => {
+                let (parts, end) = lex_string(&c, i + 1, line)?;
+                push(&mut out, Tok::Str(parts), line);
+                i = end;
+            }
+            '0'..='9' => {
+                let mut value: u128 = 0;
+                while i < c.len() && (c[i].is_ascii_digit() || c[i] == '_') {
+                    if c[i] != '_' {
+                        value = value * 10 + c[i].to_digit(10).unwrap() as u128;
+                        if value > u64::MAX as u128 {
+                            return Err(err(line, "number is too large"));
+                        }
+                    }
+                    i += 1;
+                }
+                if i + 1 < c.len() && c[i] == '.' && c[i + 1].is_ascii_digit() {
+                    return Err(err(line, "decimal numbers are not supported yet"));
+                }
+                if i < c.len() && is_ident_start(c[i]) {
+                    return Err(err(line, "a name cannot start with a digit"));
+                }
+                push(&mut out, Tok::Int(value), line);
+            }
+            c0 if is_ident_start(c0) => {
+                let start = i;
+                while i < c.len() && is_ident_char(c[i]) {
+                    i += 1;
+                }
+                let word: String = c[start..i].iter().collect();
+                let tok = if let Some(kw) = keyword(&word) {
+                    Tok::Kw(kw)
+                } else if RESERVED.contains(&word.as_str()) {
+                    Tok::Reserved(word)
+                } else {
+                    Tok::Ident(word)
+                };
+                push(&mut out, tok, line);
+            }
+            _ => {
+                let (tok, len) = match (ch, next) {
+                    (':', Some(':')) => return Err(err(line, "use `.` instead of `::`")),
+                    ('&', Some('&')) => return Err(err(line, "use `and` instead of `&&`")),
+                    ('|', Some('|')) => return Err(err(line, "use `or` instead of `||`")),
+                    ('!', Some('=')) => (Tok::Ne, 2),
+                    ('!', _) => return Err(err(line, "use `not` instead of `!`")),
+                    ('=', Some('=')) => (Tok::Eq, 2),
+                    ('<', Some('=')) => (Tok::Le, 2),
+                    ('<', Some('-')) => (Tok::LArrow, 2),
+                    ('>', Some('=')) => (Tok::Ge, 2),
+                    ('-', Some('>')) => (Tok::RArrow, 2),
+                    ('*', Some('*')) => (Tok::StarStar, 2),
+                    ('.', Some('.')) => (Tok::DotDot, 2),
+                    ('=', _) => (Tok::Assign, 1),
+                    ('<', _) => (Tok::Lt, 1),
+                    ('>', _) => (Tok::Gt, 1),
+                    ('+', _) => (Tok::Plus, 1),
+                    ('-', _) => (Tok::Minus, 1),
+                    ('*', _) => (Tok::Star, 1),
+                    ('/', _) => (Tok::Slash, 1),
+                    ('%', _) => (Tok::Percent, 1),
+                    ('.', _) => (Tok::Dot, 1),
+                    (',', _) => (Tok::Comma, 1),
+                    (';', _) => (Tok::Semi, 1),
+                    ('{', _) => (Tok::LBrace, 1),
+                    ('}', _) => (Tok::RBrace, 1),
+                    ('(', _) => {
+                        depth += 1;
+                        (Tok::LParen, 1)
+                    }
+                    (')', _) => {
+                        depth -= 1;
+                        (Tok::RParen, 1)
+                    }
+                    ('[', _) => {
+                        depth += 1;
+                        (Tok::LBracket, 1)
+                    }
+                    (']', _) => {
+                        depth -= 1;
+                        (Tok::RBracket, 1)
+                    }
+                    _ => return Err(err(line, format!("unexpected character `{ch}`"))),
+                };
+                push(&mut out, tok, line);
+                i += len;
+            }
+        }
+    }
+    push(&mut out, Tok::Newline, line);
+    push(&mut out, Tok::Eof, line);
+    Ok(out)
+}
+
+/// Lex a string body starting just after the opening quote.
+/// Returns the parts and the index just after the closing quote.
+fn lex_string(c: &[char], start: usize, line: usize) -> Result<(Vec<StrPart>, usize), Diagnostic> {
+    let mut parts = Vec::new();
+    let mut lit = String::new();
+    let mut i = start;
+    loop {
+        if i >= c.len() || c[i] == '\n' {
+            return Err(err(line, "unterminated string"));
+        }
+        match c[i] {
+            '"' => {
+                i += 1;
+                break;
+            }
+            '\\' => {
+                let e = c.get(i + 1).copied().unwrap_or(' ');
+                lit.push(match e {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    '0' => '\0',
+                    '"' => '"',
+                    '\\' => '\\',
+                    '$' => '$',
+                    _ => return Err(err(line, format!("unknown escape `\\{e}`"))),
+                });
+                i += 2;
+            }
+            '$' if c.get(i + 1) == Some(&'{') => {
+                if !lit.is_empty() {
+                    parts.push(StrPart::Lit(std::mem::take(&mut lit)));
+                }
+                let begin = i + 2;
+                let mut j = begin;
+                let mut depth = 1;
+                let mut in_str = false;
+                while j < c.len() && c[j] != '\n' {
+                    let ch = c[j];
+                    if in_str {
+                        if ch == '\\' {
+                            j += 2;
+                            continue;
+                        }
+                        if ch == '"' {
+                            in_str = false;
+                        }
+                    } else {
+                        match ch {
+                            '"' => in_str = true,
+                            '{' => depth += 1,
+                            '}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    j += 1;
+                }
+                if j >= c.len() || c[j] != '}' {
+                    return Err(err(line, "unclosed `${` in string"));
+                }
+                let code: String = c[begin..j].iter().collect();
+                if code.trim().is_empty() {
+                    return Err(err(line, "empty `${}` in string"));
+                }
+                parts.push(StrPart::Code(code));
+                i = j + 1;
+            }
+            '$' if c.get(i + 1).is_some_and(|&n| is_ident_start(n)) => {
+                if !lit.is_empty() {
+                    parts.push(StrPart::Lit(std::mem::take(&mut lit)));
+                }
+                let begin = i + 1;
+                let mut j = begin;
+                while j < c.len() && is_ident_char(c[j]) {
+                    j += 1;
+                }
+                parts.push(StrPart::Var(c[begin..j].iter().collect()));
+                i = j;
+            }
+            '$' => return Err(err(line, "use `\\$` for a literal dollar sign")),
+            ch => {
+                lit.push(ch);
+                i += 1;
+            }
+        }
+    }
+    if !lit.is_empty() || parts.is_empty() {
+        parts.push(StrPart::Lit(lit));
+    }
+    Ok((parts, i))
+}

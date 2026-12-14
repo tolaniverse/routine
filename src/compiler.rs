@@ -47,11 +47,13 @@ impl fmt::Display for BuildFailure {
 }
 
 /// Translate Routine source into C source.
-pub fn compile_to_c(_source: &str) -> Result<String, Vec<Diagnostic>> {
-    Err(vec![Diagnostic {
-        line: 0,
-        message: "compiler not implemented yet".into(),
-    }])
+pub fn compile_to_c(source: &str) -> Result<String, Vec<Diagnostic>> {
+    let mut program = crate::parser::parse(source).map_err(|d| vec![d])?;
+    let diags = crate::check::check(&mut program);
+    if !diags.is_empty() {
+        return Err(diags);
+    }
+    Ok(crate::emit::emit(&program))
 }
 
 /// Compile `file` into a native binary inside `out_dir`. Returns the binary path.
@@ -72,8 +74,9 @@ pub fn build(file: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
         .map_err(|e| BuildFailure::Tool(format!("cannot write {}: {e}", c_path.display())))?;
 
     let runtime_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
-    let mut cc = Command::new(std::env::var("ROUTINE_CC").unwrap_or_else(|_| "clang".into()));
-    cc.arg("-O2").arg("-std=c11").arg("-I").arg(&runtime_dir);
+    // `cc` is the system C compiler (Apple clang on macOS). Override with ROUTINE_CC.
+    let mut cc = Command::new(std::env::var("ROUTINE_CC").unwrap_or_else(|_| "cc".into()));
+    cc.arg("-O2").arg("-std=c11").arg("-w").arg("-I").arg(&runtime_dir);
     cc.arg(&c_path);
     if let Ok(entries) = std::fs::read_dir(&runtime_dir) {
         let mut runtime_sources: Vec<PathBuf> = entries
@@ -90,7 +93,8 @@ pub fn build(file: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
         .map_err(|e| BuildFailure::Tool(format!("cannot run C compiler: {e}")))?;
     if !out.status.success() {
         return Err(BuildFailure::Tool(format!(
-            "C compiler failed (this is a bug in the Routine compiler):\n{}",
+            "C compiler failed (this is a bug in the Routine compiler):\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         )));
     }

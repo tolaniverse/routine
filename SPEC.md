@@ -31,6 +31,7 @@ Working name: **Routine**. Source files: `.rn` (proposed).
 | 10 | Types | Small set: numbers, `bool`, `str`, lists, maps, structs, unions. `\|` means "one of these" for errors, optional values (`\| none`) and enums. No null, no classes. |
 | 11 | Capabilities | Routines declare what they can touch with `uses` (`fs`, `net`, `proc`, `env`). Calls may narrow capabilities but never widen them. No `uses` means pure. |
 | 12 | Toolchain | Compiler in Rust, emitting C. Runtime in C. Binaries built with clang (or `zig cc` for cross-compiling). |
+| 13 | Inline routines | `rn(i64 n) -> n * 2` makes an inline routine. Routines are values with types like `rn(i64) <- i64`. Closures copy what they capture; capturing `mut` is an error. |
 
 ## 1. Lexical rules
 
@@ -78,6 +79,58 @@ rn name(type param, type a, type b) <- return_type {
 - Parameters are immutable.
 - Calling a routine directly (`f(x)`) runs it inline, in the caller's memory.
   Plain recursion is an ordinary call.
+
+### Rules fixed by the milestone 1 tests
+
+1. Whole-number literals with no type default to `i64`.
+2. No shadowing: a name already visible (outer block or parameter) cannot be
+   declared again. Sibling blocks may reuse a name.
+3. A `mut` variable that is never changed is a compile error.
+4. No automatic number conversions: `i8 + i32` is an error; write `i32(a) + b`.
+   A conversion that doesn't fit crashes with `overflow`.
+5. A literal that doesn't fit its type is a compile error: `i8 a = 300`.
+6. Integer division truncates toward zero: `-7 / 2` is `-3`, `-7 % 3` is `-1`.
+7. `**` binds tighter than `*` and unary `-`, and is right-associative:
+   `2 ** 3 ** 2` is `512`, `-2 ** 2` is `-4`.
+8. Logic uses words: `and`, `or`, `not`.
+9. `if` only accepts `bool`.
+10. `a..b` includes `a` and excludes `b`.
+11. `io.out` and `io.err` take a `str` and add a newline.
+12. String escapes: `\n`, `\t`, `\r`, `\0`, `\"`, `\\`, `\$`.
+13. A routine with no parameters may omit `()` in its definition; calls always
+    use `()`.
+14. Parameters are exempt from the unused-variable rule. Names starting with
+    `_` are exempt too.
+
+## 3a. Inline routines and closures
+
+```
+doubled = nums.map(rn(n) -> n * 2)              # one expression, types inferred
+scale   = rn(i64 n) -> n * factor               # closure: copies factor
+check   = rn(str s) <- bool {                   # block form
+    return len(s.trim()) > 0
+}
+
+rn apply(rn(i64) <- i64 f, i64 x) <- i64 {      # routine type as a parameter
+    return f(x)
+}
+```
+
+| Thing | Syntax |
+|---|---|
+| Routine type | `rn(i64) <- i64` |
+| Inline, one expression | `rn(i64 n) -> expr` |
+| Inline, block | `rn(i64 n) <- i64 { ... }` |
+
+- `<-` always introduces a **type**; `->` always means "produces this".
+- Parameter types may be left out when the context fixes them.
+- A closure **copies** captured values when it is created. Capturing a `mut`
+  variable is a compile error.
+- Closures are ordinary immutable values: they can be passed to `spawn` and
+  sent through inboxes.
+- A routine type carries capabilities: `rn() <- []u8 | error uses net`. A
+  routine type without `uses` accepts only pure routines.
+- No `inline` keyword: the compiler inlines small routines itself.
 
 ## 4. Subroutines and `spawn` blocks
 
@@ -321,7 +374,7 @@ match pages.get(req.path) {              # get returns Page | none
         return Response(200, p)
     }
 }
-counts.update("hits", rn(i64 n) <- n + 1) # atomic read-change-write
+counts.update("hits", rn(i64 n) -> n + 1) # atomic read-change-write
 ```
 
 - A miss is `none`, not an error: a miss is normal.

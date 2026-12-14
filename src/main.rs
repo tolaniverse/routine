@@ -1,4 +1,9 @@
+mod ast;
+mod check;
 mod compiler;
+mod emit;
+mod lexer;
+mod parser;
 mod testrun;
 
 use std::path::Path;
@@ -44,8 +49,10 @@ fn build_or_run(cmd: &str, file: &Path) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     match std::process::Command::new(&binary).status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(_) => ExitCode::FAILURE,
+        Ok(status) => match status.code() {
+            Some(code) => ExitCode::from(code.clamp(0, 255) as u8),
+            None => ExitCode::FAILURE, // killed by a signal
+        },
         Err(e) => {
             eprintln!("could not run {}: {e}", binary.display());
             ExitCode::FAILURE

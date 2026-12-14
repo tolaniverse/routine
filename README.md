@@ -40,9 +40,17 @@ The full design is in [SPEC.md](SPEC.md).
 Pre-alpha. The compiler is being built milestone by milestone, test-first.
 See [tests/README.md](tests/README.md).
 
+| Milestone | Scope | Status |
+|---|---|---|
+| 1 | Variables, `mut`, integers, strings, `if`, `for`, routines | Done (41/41 tests) |
+| 2 | Errors, overflow helpers, structs, unions, `match`, closures | Next |
+| 3 | `spawn { }`, per-routine memory | |
+| 4 | Inboxes, `first`, supervision | |
+| 5 | Capabilities, `routine doc` | |
+
 ## Building
 
-Needs Rust (1.85+) and clang.
+Needs Rust (1.85+) and a C compiler (`cc`; override with `ROUTINE_CC`).
 
 ```
 cargo build
@@ -50,4 +58,13 @@ cargo run -- test           # run the language tests
 cargo run -- run hello.rn   # compile and run a program
 ```
 
-Compiler: Rust. Output: C, built with clang. Runtime: C (`runtime/`).
+Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtime/`).
+
+| Path | Role |
+|---|---|
+| `src/lexer.rs` | Text to tokens |
+| `src/parser.rs` | Tokens to syntax tree |
+| `src/check.rs` | Types, `mut`, unused variables, returns |
+| `src/emit.rs` | Syntax tree to C |
+| `src/testrun.rs` | `routine test` |
+| `runtime/` | Checked arithmetic, strings, I/O |
