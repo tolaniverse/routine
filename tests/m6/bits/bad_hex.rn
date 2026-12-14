@@ -1,0 +1,3 @@
+rn main {
+    x = 0xZZ                # error: expected hex digits after `0x`
+}

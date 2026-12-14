@@ -1,0 +1,7 @@
+# expect-crash: not a character boundary
+import std.io
+
+rn main {
+    s = "héllo"
+    io.out(s[0..2])
+}

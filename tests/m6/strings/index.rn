@@ -1,0 +1,8 @@
+# expect-output:
+# 104 111 5
+import std.io
+
+rn main {
+    s = "hello"
+    io.out("${s[0]} ${s[4]} ${len(s)}")
+}

@@ -13,6 +13,8 @@
 #include <sys/wait.h>
 #include <pthread.h>
 #include <setjmp.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +32,7 @@ extern char **environ;
  * crash prints `crash: <kind> (line N)` and exits with code 101.
  * ------------------------------------------------------------------------- */
 
-static _Thread_local jmp_buf *cur_jmp;
+static _Thread_local sigjmp_buf *cur_jmp;
 static _Thread_local const char *crash_kind;
 static _Thread_local int crash_line;
 
@@ -38,16 +40,18 @@ _Noreturn void rt_crash(const char *kind, int line) {
     if (cur_jmp) {
         crash_kind = kind;
         crash_line = line;
-        longjmp(*cur_jmp, 1);
+        siglongjmp(*cur_jmp, 1);
     }
     fflush(stdout);
-    fprintf(stderr, "crash: %s (line %d)\n", kind, line);
+    if (line > 0) fprintf(stderr, "crash: %s (line %d)\n", kind, line);
+    else fprintf(stderr, "crash: %s\n", kind);
     exit(101);
 }
 
 rt_error rt_crash_error(const char *kind, int line) {
     char buf[160];
-    int n = snprintf(buf, sizeof buf, "crash: %s (line %d)", kind, line);
+    int n = line > 0 ? snprintf(buf, sizeof buf, "crash: %s (line %d)", kind, line)
+                     : snprintf(buf, sizeof buf, "crash: %s", kind);
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
     char *p = rt_alloc(n);
     memcpy(p, buf, (size_t)n);
@@ -281,12 +285,13 @@ void rt_sleep(int64_t ns) {
 }
 
 static int run_once(rt_task *t) {
-    jmp_buf jb;
-    jmp_buf *saved_jmp = cur_jmp;
+    sigjmp_buf jb;
+    sigjmp_buf *saved_jmp = cur_jmp;
     cur_jmp = &jb;
     t->crashed = 0;
     t->errored = 0;
-    if (setjmp(jb) == 0) {
+    /* Save the signal mask: a stack-overflow crash jumps here from a signal handler. */
+    if (sigsetjmp(jb, 1) == 0) {
         t->errored = t->run(t->args);
     } else {
         t->crashed = 1;
@@ -386,8 +391,11 @@ static void run_task(rt_task *t) {
     if (cancelled_siblings) wake_inbox_waiters();
 }
 
+static void stack_guard_thread(size_t size);
+
 static void *worker(void *unused) {
     (void)unused;
+    stack_guard_thread(8u << 20);
     pthread_mutex_lock(&lock);
     for (;;) {
         while (!head) {
@@ -694,6 +702,10 @@ void rt_init(int argc, char **argv) {
     prog_argc = argc;
     prog_argv = argv;
     cur_arena = &root_arena;
+    struct rlimit rl;
+    size_t main_stack = 8u << 20;
+    if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) main_stack = (size_t)rl.rlim_cur;
+    stack_guard_thread(main_stack);
     profile_start();
     debug_tasks = getenv("ROUTINE_DEBUG") != NULL;
 }
@@ -1293,4 +1305,169 @@ rt_strs rt_env_args(void) {
     rt_str *arr = rt_alloc(n * (int64_t)sizeof(rt_str));
     for (int64_t i = 0; i < n; i++) arr[i] = copy_out(prog_argv[i + 1], (int64_t)strlen(prog_argv[i + 1]));
     return (rt_strs){arr, n};
+}
+
+/* ---------------------------------------------------------------------------
+ * Strings
+ * ------------------------------------------------------------------------- */
+
+int64_t rt_str_find(rt_str s, rt_str sub) {
+    if (sub.len == 0) return 0;
+    for (int64_t i = 0; i + sub.len <= s.len; i++) {
+        if (memcmp(s.ptr + i, sub.ptr, (size_t)sub.len) == 0) return i;
+    }
+    return -1;
+}
+
+bool rt_str_starts_with(rt_str s, rt_str p) {
+    return p.len <= s.len && memcmp(s.ptr, p.ptr, (size_t)p.len) == 0;
+}
+
+bool rt_str_ends_with(rt_str s, rt_str p) {
+    return p.len <= s.len && memcmp(s.ptr + s.len - p.len, p.ptr, (size_t)p.len) == 0;
+}
+
+static int is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+
+rt_str rt_str_trim(rt_str s) {
+    int64_t a = 0, b = s.len;
+    while (a < b && is_space(s.ptr[a])) a++;
+    while (b > a && is_space(s.ptr[b - 1])) b--;
+    return (rt_str){s.ptr + a, b - a};
+}
+
+/* The parts point into `s` (no copying). */
+rt_strs rt_str_split(rt_str s, rt_str sep, int line) {
+    if (sep.len == 0) rt_crash("empty separator", line);
+    int64_t n = 1;
+    for (int64_t i = 0; i + sep.len <= s.len;) {
+        if (memcmp(s.ptr + i, sep.ptr, (size_t)sep.len) == 0) {
+            n++;
+            i += sep.len;
+        } else {
+            i++;
+        }
+    }
+    rt_str *parts = rt_alloc(n * (int64_t)sizeof(rt_str));
+    int64_t k = 0, start = 0;
+    for (int64_t i = 0; i + sep.len <= s.len;) {
+        if (memcmp(s.ptr + i, sep.ptr, (size_t)sep.len) == 0) {
+            parts[k++] = (rt_str){s.ptr + start, i - start};
+            i += sep.len;
+            start = i;
+        } else {
+            i++;
+        }
+    }
+    parts[k++] = (rt_str){s.ptr + start, s.len - start};
+    return (rt_strs){parts, k};
+}
+
+static rt_error quoted_error(const char *before, rt_str s, const char *after) {
+    char buf[200];
+    int64_t shown = s.len > 64 ? 64 : s.len;
+    int n = snprintf(buf, sizeof buf, "%s\"%.*s%s\"%s", before, (int)shown, s.ptr, s.len > 64 ? "..." : "", after);
+    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
+    return (rt_error){copy_out(buf, n)};
+}
+
+int rt_parse_int(rt_str s, __int128 lo, __int128 hi, const char *type, __int128 *out, rt_error *err) {
+    rt_str t = rt_str_trim(s);
+    int64_t i = 0;
+    int neg = 0;
+    if (i < t.len && (t.ptr[i] == '-' || t.ptr[i] == '+')) neg = t.ptr[i++] == '-';
+    if (i >= t.len) {
+        *err = quoted_error("not a number: ", s, "");
+        return 1;
+    }
+    __int128 v = 0;
+    int big = 0;
+    for (; i < t.len; i++) {
+        char c = t.ptr[i];
+        if (c == '_') continue;
+        if (c < '0' || c > '9') {
+            *err = quoted_error("not a number: ", s, "");
+            return 1;
+        }
+        if (v > ((__int128)1 << 100)) big = 1;
+        else v = v * 10 + (c - '0');
+    }
+    if (neg) v = -v;
+    if (big || v < lo || v > hi) {
+        char buf[200];
+        int n = snprintf(buf, sizeof buf, "%.*s does not fit in %s", (int)(t.len > 64 ? 64 : t.len), t.ptr, type);
+        if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
+        *err = (rt_error){copy_out(buf, n)};
+        return 1;
+    }
+    *out = v;
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * Stack overflow
+ *
+ * Every thread gets a small alternate signal stack. A SIGSEGV/SIGBUS whose
+ * address lies just below the thread's stack is a stack overflow: inside a
+ * subroutine it becomes an ordinary contained crash (via siglongjmp back to
+ * the task runner); at the top level the program prints
+ * `crash: stack overflow` and exits with code 101. Any other fault is a
+ * runtime bug and is reported as such.
+ * ------------------------------------------------------------------------- */
+
+static _Thread_local char *stack_hi;  /* highest address of this thread's stack (approx.) */
+static _Thread_local size_t stack_len; /* its size */
+
+static void say(const char *msg) {
+    ssize_t r = write(2, msg, strlen(msg));
+    (void)r;
+}
+
+static void on_fault(int sig, siginfo_t *info, void *ctx) {
+    (void)ctx;
+    char *addr = info->si_addr;
+    /* The guard region sits below the stack; allow some slack either side. */
+    int overflow = stack_hi && addr <= stack_hi && addr + stack_len + (1u << 20) >= stack_hi;
+    if (overflow && cur_jmp) {
+        crash_kind = "stack overflow";
+        crash_line = 0;
+        siglongjmp(*cur_jmp, 1);
+    }
+    if (overflow) {
+        say("crash: stack overflow\n");
+        _exit(101);
+    }
+    say(sig == SIGBUS ? "crash: bus error (a bug in the Routine runtime)\n"
+                      : "crash: memory fault (a bug in the Routine runtime)\n");
+    _exit(101);
+}
+
+static pthread_once_t fault_once = PTHREAD_ONCE_INIT;
+
+static void install_fault_handler(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_fault;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+}
+
+static void stack_guard_thread(size_t size) {
+    char here;
+    stack_hi = &here;
+    stack_len = size;
+    size_t alt_size = 64 * 1024;
+    void *alt = malloc(alt_size); /* lives as long as the thread */
+    if (alt) {
+        stack_t ss;
+        memset(&ss, 0, sizeof ss);
+        ss.ss_sp = alt;
+        ss.ss_size = alt_size;
+        sigaltstack(&ss, NULL);
+    }
+    pthread_once(&fault_once, install_fault_handler);
 }

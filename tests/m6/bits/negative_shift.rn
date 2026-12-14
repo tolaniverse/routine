@@ -1,0 +1,8 @@
+# expect-crash: shift out of range
+import std.io
+
+rn main {
+    u8 x = 1
+    n = -1
+    io.out("${x >> n}")
+}

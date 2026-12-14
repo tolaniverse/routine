@@ -1,0 +1,6 @@
+import std.io
+
+rn main {
+    x = ~true               # error: `~` needs an integer, found bool
+    io.out("$x")
+}

@@ -1,0 +1,17 @@
+# expect-output:
+# caught: crash: stack overflow
+# still running
+import std.io
+
+rn down(i64 n) <- i64 {
+    return down(n + 1) + 1
+}
+
+rn main {
+    spawn {
+        down(0)
+    } catch (e) {
+        io.out("caught: $e")
+    }
+    io.out("still running")
+}

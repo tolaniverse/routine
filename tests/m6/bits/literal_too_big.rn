@@ -1,0 +1,6 @@
+import std.io
+
+rn main {
+    u8 a = 0x1FF            # error: 511 does not fit in u8
+    io.out("$a")
+}

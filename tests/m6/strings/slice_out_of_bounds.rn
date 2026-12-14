@@ -1,0 +1,8 @@
+# expect-crash: slice out of bounds
+import std.io
+
+rn main {
+    s = "hello"
+    n = 9
+    io.out(s[2..n])
+}

@@ -1,0 +1,28 @@
+# expect-output:
+# 3: a|b|c
+# [padded]
+# true false
+# true true
+# found at 6
+# missing
+# 1: no separator
+import std.io
+
+rn main {
+    parts = "a,b,c".split(",")
+    io.out("${len(parts)}: ${parts[0]}|${parts[1]}|${parts[2]}")
+    io.out("[${"  padded \n".trim()}]")
+    s = "hello world"
+    io.out("${s.contains("lo w")} ${s.contains("xyz")}")
+    io.out("${s.starts_with("hell")} ${s.ends_with("rld")}")
+    match s.find("world") {
+        i64 i -> io.out("found at $i")
+        none  -> io.out("missing")
+    }
+    match s.find("zzz") {
+        i64 i -> io.out("found at $i")
+        none  -> io.out("missing")
+    }
+    one = "no separator".split(",")
+    io.out("${len(one)}: ${one[0]}")
+}

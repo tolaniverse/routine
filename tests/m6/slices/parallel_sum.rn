@@ -1,0 +1,28 @@
+# expect-output:
+# 500500
+import std.io
+
+## The spec's example: split a list in halves and sum them in parallel.
+rn sum([]i64 xs) <- i64 {
+    if len(xs) < 100 {
+        mut total = 0
+        for x in xs {
+            total = total + x
+        }
+        return total
+    }
+    half = len(xs) / 2
+    spawn {
+        l = sum(xs[..half])
+        r = sum(xs[half..])
+    }
+    return l + r
+}
+
+rn main {
+    mut []i64 xs = []
+    for i in 1..1001 {
+        xs = xs.push(i)
+    }
+    io.out("${sum(xs)}")
+}

@@ -1,0 +1,8 @@
+# expect-crash: empty separator
+import std.io
+
+rn main {
+    sep = ""
+    p = "abc".split(sep)
+    io.out("${len(p)}")
+}

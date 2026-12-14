@@ -215,6 +215,12 @@ fn walk_expr(e: &Expr, f: &mut Facts) {
             ClosureBody::Block(b) => walk_block(b, f),
         },
         ExprKind::NewInbox { size, .. } => walk_expr(size, f),
+        ExprKind::Slice(b, lo, hi) => {
+            walk_expr(b, f);
+            for x in [lo, hi].into_iter().flatten() {
+                walk_expr(x, f);
+            }
+        }
         _ => {}
     }
 }

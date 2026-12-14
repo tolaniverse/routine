@@ -1,0 +1,7 @@
+import std.io
+
+rn main {
+    s = "abc"
+    c = s["x"]              # error: an index must be an integer, found str
+    io.out("$c")
+}

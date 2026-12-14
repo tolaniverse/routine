@@ -1,0 +1,8 @@
+# expect-crash: index out of bounds
+import std.io
+
+rn main {
+    s = "hi"
+    i = 2
+    io.out("${s[i]}")
+}

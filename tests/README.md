@@ -68,6 +68,7 @@ stderr contains the text.
 | `m2/` | Errors, overflow, structs, unions, `match` |
 | `m3/` | `spawn { }`, per-routine memory |
 | `m4/` | Inboxes, `first { }`, `spawn first { }`, supervision |
-| `m5/` | Capabilities, `routine doc` |
+| `m5/` | Capabilities, standard library |
+| `m6/` | Bits, strings, slices, stack overflow |
 
 When you find a bug, add a test file for it before it gets fixed.

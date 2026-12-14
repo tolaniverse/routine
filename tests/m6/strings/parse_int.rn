@@ -1,0 +1,16 @@
+# expect-output:
+# 42 -7 255
+# bad: not a number: "4x2"
+import std.io
+
+rn main <- void | error {
+    a = i64("42")?
+    b = i32(" -7 ")?
+    c = u8("255")?
+    io.out("$a $b $c")
+    x = i64("4x2") catch (e) {
+        io.out("bad: $e")
+        return
+    }
+    io.out("$x")
+}

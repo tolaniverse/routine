@@ -1,0 +1,7 @@
+import std.io
+
+rn main {
+    n = 5
+    m = n[0..1]             # error: can only slice lists and str, found i64
+    io.out("$m")
+}

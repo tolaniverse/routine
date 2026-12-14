@@ -1081,12 +1081,47 @@ impl Checker {
                 self.expect_bool(x, "`not`");
                 Type::Bool
             }
+            ExprKind::Unary(UnOp::BitNot, x) => {
+                let t = self.expr(x, int_want.as_ref());
+                match t {
+                    Type::UntypedInt | Type::Error => t,
+                    t if t.is_int() => t,
+                    t => {
+                        self.error(line, format!("`~` needs an integer, found {t}"));
+                        Type::Error
+                    }
+                }
+            }
             ExprKind::Binary(op, l, r) => {
                 let op = *op;
                 if op == BinOp::And || op == BinOp::Or {
                     self.expect_bool(l, &format!("`{}`", op.symbol()));
                     self.expect_bool(r, &format!("`{}`", op.symbol()));
                     Type::Bool
+                } else if op == BinOp::Shl || op == BinOp::Shr {
+                    // The shift amount may be any integer type; the result has the left type.
+                    let lt = self.expr(l, int_want.as_ref());
+                    let rt = self.expr(r, None);
+                    let rt = self.untyped_to_i64(r, rt);
+                    let sym = op.symbol();
+                    for t in [&lt, &rt] {
+                        if !(t.is_int() || *t == Type::UntypedInt || *t == Type::Error) {
+                            self.error(line, format!("`{sym}` needs integers, found {t}"));
+                        }
+                    }
+                    if lt.is_int() || lt == Type::UntypedInt { lt } else { Type::Error }
+                } else if op.is_bits() {
+                    let lt = self.expr(l, int_want.as_ref());
+                    let rhint = if lt.is_int() { Some(lt.clone()) } else { int_want.clone() };
+                    let rt = self.expr(r, rhint.as_ref());
+                    let sym = op.symbol();
+                    if lt == Type::Bool || rt == Type::Bool {
+                        let word = if op == BinOp::BitAnd { "and" } else { "or" };
+                        self.error(line, format!("`{sym}` needs integers, found bool; use `{word}`"));
+                        Type::Error
+                    } else {
+                        self.unify_numbers(op, l, &lt, r, &rt, line)
+                    }
                 } else if op.is_arith() {
                     let lt = self.expr(l, int_want.as_ref());
                     let rhint = if lt.is_int() { Some(lt.clone()) } else { int_want.clone() };
@@ -1134,9 +1169,27 @@ impl Checker {
                 }
                 match lt {
                     Type::List(el) => *el,
+                    Type::Str => Type::U8,
                     Type::Error => Type::Error,
                     t => {
-                        self.error(line, format!("can only index lists, found {t}"));
+                        self.error(line, format!("can only index lists and str, found {t}"));
+                        Type::Error
+                    }
+                }
+            }
+            ExprKind::Slice(base, lo, hi) => {
+                let bt = self.expr(base, None);
+                for b in [lo, hi].into_iter().flatten() {
+                    let t = self.expr(b, None);
+                    let t = self.untyped_to_i64(b, t);
+                    if !t.is_int() && t != Type::Error {
+                        self.error(b.line, format!("slice bounds must be integers, found {t}"));
+                    }
+                }
+                match bt {
+                    Type::List(_) | Type::Str | Type::Error => bt,
+                    t => {
+                        self.error(line, format!("can only slice lists and str, found {t}"));
                         Type::Error
                     }
                 }
@@ -1521,6 +1574,8 @@ impl Checker {
         let Some(arg) = self.one_arg(&to.to_string(), args, line) else { return to };
         let from = self.expr(arg, Some(&to));
         match from {
+            // Parsing text: `i64("42")` gives `i64 | error`.
+            Type::Str => return Type::maybe(to, true, false),
             Type::UntypedInt => self.settle(arg, &to),
             Type::Error => {}
             t if t.can_fail() => self.error(line, CAN_FAIL),
@@ -1608,8 +1663,32 @@ impl Checker {
                 _ => {}
             }
         }
+        if rt == Type::Str {
+            let op = match name {
+                "split" => Some((StrOp::Split, 1, Type::List(Box::new(Type::Str)))),
+                "trim" => Some((StrOp::Trim, 0, Type::Str)),
+                "contains" => Some((StrOp::Contains, 1, Type::Bool)),
+                "starts_with" => Some((StrOp::StartsWith, 1, Type::Bool)),
+                "ends_with" => Some((StrOp::EndsWith, 1, Type::Bool)),
+                "find" => Some((StrOp::Find, 1, Type::maybe(Type::I64, false, true))),
+                _ => None,
+            };
+            if let Some((op, n, ret)) = op {
+                *res = CallRes::Builtin(Builtin::Str(op));
+                let params = vec![Type::Str; n];
+                self.check_args(&format!("`{name}`"), &params, args, line);
+                return ret;
+            }
+        }
         if let Type::List(el) = &rt {
             let el = (**el).clone();
+            if name == "push" {
+                *res = CallRes::Builtin(Builtin::ListPush);
+                if let Some(a) = self.one_arg("push", args, line) {
+                    self.expect_ty(a, &el);
+                }
+                return rt.clone();
+            }
             if name == "map" {
                 *res = CallRes::ListMap;
                 let Some(f) = self.one_arg("map", args, line) else { return Type::Error };

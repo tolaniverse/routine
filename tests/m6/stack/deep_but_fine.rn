@@ -1,0 +1,14 @@
+# expect-output:
+# 50000
+import std.io
+
+rn depth(i64 n) <- i64 {
+    if n == 0 {
+        return 0
+    }
+    return depth(n - 1) + 1
+}
+
+rn main {
+    io.out("${depth(50000)}")
+}

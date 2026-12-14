@@ -1,0 +1,36 @@
+# expect-output:
+# 11 words, longest: concurrency
+import std.io
+
+## Counts words separated by spaces and newlines.
+rn count(str text) <- i64 {
+    mut words = 0
+    mut in_word = false
+    for i in 0..len(text) {
+        c = text[i]
+        if c == 32 or c == 10 {
+            in_word = false
+        } else if not in_word {
+            in_word = true
+            words = words + 1
+        }
+    }
+    return words
+}
+
+rn longest(str text) <- str {
+    mut best = ""
+    for line in text.split("\n") {
+        for w in line.split(" ") {
+            if len(w) > len(best) {
+                best = w
+            }
+        }
+    }
+    return best
+}
+
+rn main {
+    text = "routines are small\nand concurrency\n  is built in   to the language"
+    io.out("${count(text)} words, longest: ${longest(text)}")
+}

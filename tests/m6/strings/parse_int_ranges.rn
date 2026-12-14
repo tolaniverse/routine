@@ -1,0 +1,31 @@
+# expect-output:
+# bad: 300 does not fit in u8
+# bad: -1 does not fit in u8
+# bad: not a number: ""
+# 9223372036854775807
+# bad: 9223372036854775808 does not fit in i64
+import std.io
+
+rn try_u8(str s) {
+    n = u8(s) catch (e) {
+        io.out("bad: $e")
+        return
+    }
+    io.out("$n")
+}
+
+rn try_i64(str s) {
+    n = i64(s) catch (e) {
+        io.out("bad: $e")
+        return
+    }
+    io.out("$n")
+}
+
+rn main {
+    try_u8("300")
+    try_u8("-1")
+    try_u8("")
+    try_i64("9223372036854775807")
+    try_i64("9223372036854775808")
+}

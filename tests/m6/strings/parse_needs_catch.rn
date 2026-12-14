@@ -1,0 +1,6 @@
+import std.io
+
+rn main {
+    n = i64("5")
+    io.out("$n")            # error: this can fail
+}

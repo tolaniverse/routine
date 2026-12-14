@@ -60,6 +60,11 @@ fn describe(t: &Tok) -> String {
         Tok::StarStar => "**",
         Tok::Slash => "/",
         Tok::Percent => "%",
+        Tok::Amp => "&",
+        Tok::Caret => "^",
+        Tok::Tilde => "~",
+        Tok::Shl => "<<",
+        Tok::Shr => ">>",
         Tok::LArrow => "<-",
         Tok::RArrow => "->",
     };
@@ -766,7 +771,7 @@ impl Parser {
     }
 
     fn compare(&mut self) -> PResult<Expr> {
-        let left = self.add()?;
+        let left = self.bit_or()?;
         let op = match self.peek() {
             Tok::Eq => BinOp::Eq,
             Tok::Ne => BinOp::Ne,
@@ -777,11 +782,29 @@ impl Parser {
             _ => return Ok(left),
         };
         let line = self.bump().line;
-        let right = self.add()?;
+        let right = self.bit_or()?;
         if matches!(self.peek(), Tok::Eq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge) {
             return err(self.line(), "comparisons can't be chained; use `and`");
         }
         Ok(Expr::new(ExprKind::Binary(op, Box::new(left), Box::new(right)), line))
+    }
+
+    // Bit operators sit between comparison and `+`: `a & mask == 0` compares
+    // the masked value, and `1 + 2 << 3` shifts the sum (as in Rust and Go).
+    fn bit_or(&mut self) -> PResult<Expr> {
+        self.binary_left(Self::bit_xor, &[(Tok::Pipe, BinOp::BitOr)])
+    }
+
+    fn bit_xor(&mut self) -> PResult<Expr> {
+        self.binary_left(Self::bit_and, &[(Tok::Caret, BinOp::BitXor)])
+    }
+
+    fn bit_and(&mut self) -> PResult<Expr> {
+        self.binary_left(Self::shift, &[(Tok::Amp, BinOp::BitAnd)])
+    }
+
+    fn shift(&mut self) -> PResult<Expr> {
+        self.binary_left(Self::add, &[(Tok::Shl, BinOp::Shl), (Tok::Shr, BinOp::Shr)])
     }
 
     fn add(&mut self) -> PResult<Expr> {
@@ -796,6 +819,11 @@ impl Parser {
     }
 
     fn unary(&mut self) -> PResult<Expr> {
+        if self.peek() == &Tok::Tilde {
+            let line = self.bump().line;
+            let inner = self.unary()?;
+            return Ok(Expr::new(ExprKind::Unary(UnOp::BitNot, Box::new(inner)), line));
+        }
         if self.peek() == &Tok::Minus {
             let line = self.bump().line;
             let inner = self.unary()?;
@@ -866,9 +894,16 @@ impl Parser {
                 }
                 Tok::LBracket => {
                     self.bump();
-                    let idx = self.expr()?;
-                    self.expect(Tok::RBracket, "`]`")?;
-                    e = Expr::new(ExprKind::Index(Box::new(e), Box::new(idx)), line);
+                    let lo = if self.peek() == &Tok::DotDot { None } else { Some(self.expr()?) };
+                    if self.eat(&Tok::DotDot) {
+                        let hi = if self.peek() == &Tok::RBracket { None } else { Some(Box::new(self.expr()?)) };
+                        self.expect(Tok::RBracket, "`]`")?;
+                        e = Expr::new(ExprKind::Slice(Box::new(e), lo.map(Box::new), hi), line);
+                    } else {
+                        self.expect(Tok::RBracket, "`]`")?;
+                        let idx = lo.expect("index");
+                        e = Expr::new(ExprKind::Index(Box::new(e), Box::new(idx)), line);
+                    }
                 }
                 Tok::Question => {
                     self.bump();

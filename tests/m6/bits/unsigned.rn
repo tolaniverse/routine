@@ -1,0 +1,12 @@
+# expect-output:
+# 15 15 57005 144
+import std.io
+
+rn main {
+    u8 a = 0xF0
+    b = ~a
+    c = a >> 4
+    u32 h = 0xDEADBEEF
+    u8 big = 200
+    io.out("$b $c ${h >> 16} ${big << 1}")
+}

@@ -1,0 +1,8 @@
+import std.io
+
+rn main {
+    u8 a = 1
+    u16 b = 2
+    c = a & b               # error: mismatched types u8 and u16
+    io.out("$c")
+}

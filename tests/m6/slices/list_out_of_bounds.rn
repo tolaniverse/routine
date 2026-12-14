@@ -1,0 +1,8 @@
+# expect-crash: slice out of bounds
+import std.io
+
+rn main {
+    xs = [1, 2, 3]
+    n = 4
+    io.out("${len(xs[1..n])}")
+}

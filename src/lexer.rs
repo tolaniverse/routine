@@ -39,6 +39,11 @@ pub enum Tok {
     StarStar,
     Slash,
     Percent,
+    Amp,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
     LArrow,
     RArrow,
     Eof,
@@ -165,6 +170,31 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                 push(&mut out, Tok::Str(parts), line);
                 i = end;
             }
+            '0' if matches!(next, Some('x') | Some('X') | Some('b') | Some('B')) => {
+                let (radix, name) = if matches!(next, Some('x') | Some('X')) { (16, "hex") } else { (2, "binary") };
+                i += 2;
+                let mut value: u128 = 0;
+                let mut digits = 0;
+                while i < c.len() && (c[i].is_ascii_alphanumeric() || c[i] == '_') {
+                    if c[i] != '_' {
+                        let Some(d) = c[i].to_digit(radix) else {
+                            let prefix = if radix == 16 { "0x" } else { "0b" };
+                            return Err(err(line, format!("expected {name} digits after `{prefix}`")));
+                        };
+                        value = value * radix as u128 + d as u128;
+                        if value > u64::MAX as u128 {
+                            return Err(err(line, "number is too large"));
+                        }
+                        digits += 1;
+                    }
+                    i += 1;
+                }
+                if digits == 0 {
+                    let prefix = if radix == 16 { "0x" } else { "0b" };
+                    return Err(err(line, format!("expected {name} digits after `{prefix}`")));
+                }
+                push(&mut out, Tok::Int(value), line);
+            }
             '0'..='9' => {
                 let mut value: u128 = 0;
                 while i < c.len() && (c[i].is_ascii_digit() || c[i] == '_') {
@@ -220,10 +250,15 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                 let (tok, len) = match (ch, next) {
                     (':', Some(':')) => return Err(err(line, "use `.` instead of `::`")),
                     ('&', Some('&')) => return Err(err(line, "use `and` instead of `&&`")),
+                    ('&', _) => (Tok::Amp, 1),
+                    ('^', _) => (Tok::Caret, 1),
+                    ('~', _) => (Tok::Tilde, 1),
                     ('|', Some('|')) => return Err(err(line, "use `or` instead of `||`")),
                     ('!', Some('=')) => (Tok::Ne, 2),
                     ('!', _) => return Err(err(line, "use `not` instead of `!`")),
                     ('=', Some('=')) => (Tok::Eq, 2),
+                    ('<', Some('<')) => (Tok::Shl, 2),
+                    ('>', Some('>')) => (Tok::Shr, 2),
                     ('<', Some('=')) => (Tok::Le, 2),
                     ('<', Some('-')) => (Tok::LArrow, 2),
                     ('>', Some('=')) => (Tok::Ge, 2),

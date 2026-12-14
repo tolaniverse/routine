@@ -498,6 +498,7 @@ impl Expr {
 pub enum UnOp {
     Neg,
     Not,
+    BitNot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -516,6 +517,11 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 impl BinOp {
@@ -535,7 +541,16 @@ impl BinOp {
             BinOp::Ge => ">=",
             BinOp::And => "and",
             BinOp::Or => "or",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
         }
+    }
+
+    pub fn is_bits(self) -> bool {
+        matches!(self, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
     }
 
     pub fn is_arith(self) -> bool {
@@ -565,6 +580,18 @@ pub enum Builtin {
     InboxRecv,
     InboxClose,
     Std(StdFn),
+    Str(StrOp),
+    ListPush,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StrOp {
+    Split,
+    Trim,
+    Contains,
+    StartsWith,
+    EndsWith,
+    Find,
 }
 
 /// Standard-library operations that need a capability.
@@ -644,6 +671,8 @@ pub enum ExprKind {
     Method { recv: Box<Expr>, name: String, args: Vec<Arg>, res: CallRes },
     Field(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
+    /// `xs[a..b]`, `s[..b]`, `s[a..]`
+    Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>),
     List(Vec<Expr>),
     Try(Box<Expr>),
     Catch { value: Box<Expr>, bind: Option<String>, handler: Handler },

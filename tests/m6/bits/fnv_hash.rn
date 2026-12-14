@@ -1,0 +1,17 @@
+# expect-output:
+# 3486672993
+import std.io
+
+## FNV-1a, the hash from the spec.
+rn hash([]u8 data) <- u32 {
+    mut u32 h = 2166136261
+    for b in data {
+        h = wrap((h ^ u32(b)) * 16777619)
+    }
+    return h
+}
+
+rn main {
+    []u8 bytes = [104, 105, 33]
+    io.out("${hash(bytes)}")
+}

@@ -1,0 +1,8 @@
+# expect-output:
+# 4: [][a][][b]
+import std.io
+
+rn main {
+    p = ",a,,b".split(",")
+    io.out("${len(p)}: [${p[0]}][${p[1]}][${p[2]}][${p[3]}]")
+}

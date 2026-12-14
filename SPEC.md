@@ -422,6 +422,51 @@ rn hash([]u8 data) <- u32 {
   parentheses, not to routines called from there.
 - The compiler removes overflow checks where it can prove the result fits.
 
+## 7b. Bits, strings and slices
+
+**Bit operators** (on integers of the same type):
+
+| Operator | Meaning |
+|---|---|
+| `a & b`, `a \| b`, `a ^ b` | and, or, xor |
+| `~a` | flip every bit |
+| `a << n`, `a >> n` | shift; `n` may be any integer type |
+
+- Logic stays as words (`and`, `or`, `not`), so the symbols mean bits only.
+  `true & false` is an error that suggests `and`.
+- Precedence, high to low: `**`, unary `-` `~`, `* / %`, `+ -`, `<< >>`,
+  `&`, `^`, `|`, comparisons, `not`, `and`, `or`. So `a & mask == 0`
+  compares the masked value, and `1 + 2 << 3` is `24` (as in Rust and Go).
+- Shifts drop the bits that fall off; that is not overflow. A shift amount
+  below 0 or at least the type's width crashes with `shift out of range`.
+  `>>` on signed types keeps the sign.
+- Literals: `0xFF`, `0b1010`, with `_` allowed anywhere: `1_000_000`.
+
+**Strings** are UTF-8 bytes:
+
+- `s[i]` is the byte at `i`, as `u8`. Out of range crashes.
+- `s[a..b]`, `s[a..]`, `s[..b]`, `s[..]` are substrings by byte position.
+  Bad bounds crash with `slice out of bounds`; cutting a multi-byte
+  character crashes with `not a character boundary`.
+- Methods: `split(str) <- []str`, `trim() <- str`, `contains(str) <- bool`,
+  `starts_with(str)`, `ends_with(str)`, `find(str) <- i64 | none`.
+  `split` keeps empty parts; an empty separator crashes.
+- `i64("42")` (any integer type) parses text and gives `i64 | error`.
+  Surrounding spaces are allowed. Errors read `not a number: "4x2"` or
+  `300 does not fit in u8`.
+
+**Lists:** `xs[a..b]` (same forms as strings) and `xs.push(x)`, which returns
+a new list one item longer (it copies; building a list of n items this way
+costs O(n²)).
+
+Slices share memory with what they came from; that is safe because values
+can't change, and they are copied like any other value when they leave a
+subroutine or a per-message scratch area.
+
+**Stack overflow:** unbounded recursion crashes with `crash: stack overflow`,
+contained inside a subroutine like any other crash. Each thread has an 8 MB
+stack (`main` uses the system limit).
+
 ## 8. Memory
 
 - Each routine owns a memory region, which is freed all at once when it ends.

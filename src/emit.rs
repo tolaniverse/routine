@@ -90,6 +90,11 @@ fn mangle(t: &Type) -> String {
     }
 }
 
+/// A C `__int128` constant (written so that i64::MIN doesn't overflow in C).
+fn i128_lit(v: i128) -> String {
+    if v < 0 { format!("(-(__int128){}ULL)", (-v) as u128) } else { format!("((__int128){v}ULL)") }
+}
+
 /// A C literal of integer type `t`.
 fn c_int(v: i128, t: &Type) -> String {
     if t.is_signed() {
@@ -1352,6 +1357,23 @@ impl<'a> Emitter<'a> {
                 let a = self.expr(x);
                 self.temp(&Type::Bool, format!("!{a}"))
             }
+            ExprKind::Unary(UnOp::BitNot, x) => {
+                let a = self.expr(x);
+                let c = self.ct(&ty);
+                self.temp(&ty, format!("({c})~{a}"))
+            }
+            ExprKind::Binary(op @ (BinOp::Shl | BinOp::Shr), l, r) => {
+                let a = self.expr(l);
+                let b = self.expr(r);
+                let f = if *op == BinOp::Shl { "shl" } else { "shr" };
+                self.temp(&ty, format!("rt_{f}_{}({a}, (int64_t){b}, {line})", ty.int_name()))
+            }
+            ExprKind::Binary(op @ (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor), l, r) => {
+                let a = self.expr(l);
+                let b = self.expr(r);
+                let c = self.ct(&ty);
+                self.temp(&ty, format!("({c})({a} {} {b})", op.symbol()))
+            }
             ExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r) => {
                 let a = self.expr(l);
                 let t = self.temp(&Type::Bool, a);
@@ -1408,6 +1430,39 @@ impl<'a> Emitter<'a> {
                     CallRes::Builtin(Builtin::Std(f)) => {
                         let atoms: Vec<String> = args.iter().map(|a| self.expr(&a.value)).collect();
                         self.std_call(*f, &atoms, &ty, line)
+                    }
+                    CallRes::Builtin(Builtin::Str(op)) => {
+                        let s = self.expr(recv);
+                        let a: Vec<String> = args.iter().map(|x| self.expr(&x.value)).collect();
+                        match op {
+                            StrOp::Split => {
+                                let lc = self.ct(&ty);
+                                let o = self.fresh("o");
+                                self.line(&format!("rt_strs {o} = rt_str_split({s}, {}, {line});", a[0]));
+                                self.temp(&ty, format!("({lc}){{{o}.ptr, {o}.len}}"))
+                            }
+                            StrOp::Trim => self.temp(&ty, format!("rt_str_trim({s})")),
+                            StrOp::Contains => self.temp(&ty, format!("(rt_str_find({s}, {}) >= 0)", a[0])),
+                            StrOp::StartsWith => self.temp(&ty, format!("rt_str_starts_with({s}, {})", a[0])),
+                            StrOp::EndsWith => self.temp(&ty, format!("rt_str_ends_with({s}, {})", a[0])),
+                            StrOp::Find => {
+                                let i = self.fresh("i");
+                                let rc = self.ct(&ty);
+                                self.line(&format!("int64_t {i} = rt_str_find({s}, {});", a[0]));
+                                self.temp(&ty, format!("({rc}){{.tag = {i} < 0 ? 2 : 0, .val = {i}}}"))
+                            }
+                        }
+                    }
+                    CallRes::Builtin(Builtin::ListPush) => {
+                        let l = self.expr(recv);
+                        let x = self.expr(&args[0].value);
+                        let Type::List(el) = &ty else { unreachable!() };
+                        let (lc, ec) = (self.ct(&ty), self.ct(el));
+                        let (src, p) = (self.temp(&ty, l), self.fresh("p"));
+                        self.line(&format!("{ec} *{p} = rt_alloc(({src}.len + 1) * (int64_t)sizeof({ec}));"));
+                        self.line(&format!("if ({src}.len) memcpy({p}, {src}.ptr, (size_t){src}.len * sizeof({ec}));"));
+                        self.line(&format!("{p}[{src}.len] = {x};"));
+                        self.temp(&ty, format!("({lc}){{{p}, {src}.len + 1}}"))
                     }
                     CallRes::Builtin(Builtin::InboxClose) => {
                         let ib = self.expr(recv);
@@ -1468,7 +1523,34 @@ impl<'a> Emitter<'a> {
             ExprKind::Index(list, idx) => {
                 let a = self.expr(list);
                 let i = self.expr(idx);
-                self.temp(&ty, format!("{a}.ptr[rt_index((int64_t){i}, {a}.len, {line})]"))
+                let c = self.ct(&ty);
+                self.temp(&ty, format!("({c}){a}.ptr[rt_index((int64_t){i}, {a}.len, {line})]"))
+            }
+            ExprKind::Slice(base, lo, hi) => {
+                let a = self.expr(base);
+                let a = self.temp(&ty, a);
+                let lo = match lo {
+                    Some(x) => {
+                        let v = self.expr(x);
+                        format!("(int64_t){v}")
+                    }
+                    None => "0".to_string(),
+                };
+                let hi = match hi {
+                    Some(x) => {
+                        let v = self.expr(x);
+                        format!("(int64_t){v}")
+                    }
+                    None => format!("{a}.len"),
+                };
+                let (l, h) = (self.fresh("lo"), self.fresh("hi"));
+                self.line(&format!("int64_t {l} = {lo}, {h} = {hi};"));
+                self.line(&format!("rt_slice_check({l}, {h}, {a}.len, {line});"));
+                if ty == Type::Str {
+                    self.line(&format!("rt_str_boundaries({a}, {l}, {h}, {line});"));
+                }
+                let c = self.ct(&ty);
+                self.temp(&ty, format!("({c}){{{a}.ptr + {l}, {h} - {l}}}"))
             }
             ExprKind::List(items) => {
                 let Type::List(el) = &ty else { unreachable!() };
@@ -1590,6 +1672,19 @@ impl<'a> Emitter<'a> {
             CallRes::Convert => {
                 let from = concrete(&args[0].value.ty);
                 let a = self.expr(&args[0].value);
+                if from == Type::Str {
+                    let Type::Maybe { inner, .. } = &ty else { unreachable!() };
+                    let (lo, hi) = inner.range();
+                    let (v, e, f) = (self.fresh("v"), self.fresh("e"), self.fresh("f"));
+                    let (rc, ic) = (self.ct(&ty), self.ct(inner));
+                    self.line(&format!("__int128 {v} = 0; rt_error {e} = {{{{0}}}};"));
+                    self.line(&format!(
+                        "int {f} = rt_parse_int({a}, {}, {}, \"{inner}\", &{v}, &{e});",
+                        i128_lit(lo),
+                        i128_lit(hi)
+                    ));
+                    return self.temp(&ty, format!("({rc}){{.tag = {f}, .val = ({ic}){v}, .err = {e}}}"));
+                }
                 self.convert(a, &from, &ty, line)
             }
             CallRes::Struct(name) => {

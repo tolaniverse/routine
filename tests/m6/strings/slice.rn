@@ -1,0 +1,16 @@
+# expect-output:
+# hello
+# world
+# he
+# hello world
+# []
+import std.io
+
+rn main {
+    s = "hello world"
+    io.out(s[0..5])
+    io.out(s[6..])
+    io.out(s[..2])
+    io.out(s[..])
+    io.out("[${s[3..3]}]")
+}

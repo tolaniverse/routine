@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef struct {
     const char *ptr;
@@ -170,6 +171,15 @@ int rt_proc_run(rt_str cmd, rt_strs args, rt_str *out, rt_error *err, const rt_c
 /* Returns 1 when the variable is set. */
 int rt_env_get(rt_str name, rt_str *out, const rt_caps *caps, int line);
 rt_strs rt_env_args(void);
+
+/* Strings. */
+rt_strs rt_str_split(rt_str s, rt_str sep, int line);
+rt_str rt_str_trim(rt_str s);
+int64_t rt_str_find(rt_str s, rt_str sub); /* -1 when missing */
+bool rt_str_starts_with(rt_str s, rt_str p);
+bool rt_str_ends_with(rt_str s, rt_str p);
+/* `i64("42")`: 1 on error (filling *err). */
+int rt_parse_int(rt_str s, __int128 lo, __int128 hi, const char *type, __int128 *out, rt_error *err);
 static inline rt_error rt_error_copy(rt_error e) {
     return (rt_error){rt_str_copy(e.msg)};
 }
@@ -197,6 +207,16 @@ bool rt_str_eq(rt_str a, rt_str b);
 rt_error rt_arith_error(int code);
 /* An error returned from `main`: prints `error: <msg>` to stderr. */
 void rt_report_error(rt_error e);
+
+static inline void rt_slice_check(int64_t lo, int64_t hi, int64_t len, int line) {
+    if (lo < 0 || hi > len || lo > hi) rt_crash("slice out of bounds", line);
+}
+/* Crash unless both ends of s[lo..hi] fall on UTF-8 character boundaries. */
+static inline void rt_str_boundaries(rt_str s, int64_t lo, int64_t hi, int line) {
+    if ((lo < s.len && ((unsigned char)s.ptr[lo] & 0xC0) == 0x80) ||
+        (hi < s.len && ((unsigned char)s.ptr[hi] & 0xC0) == 0x80))
+        rt_crash("not a character boundary", line);
+}
 
 static inline int64_t rt_index(int64_t i, int64_t len, int line) {
     if (i < 0 || i >= len) rt_crash("index out of bounds", line);
@@ -310,6 +330,14 @@ static inline int rt_negative(int64_t v) {
             if (b > 0) a = rt_cmul_##N(a, a, f);                                        \
         }                                                                               \
         return r;                                                                       \
+    }                                                                                   \
+    static inline T rt_shl_##N(T a, int64_t n, int line) {                              \
+        if (n < 0 || n >= (int64_t)(sizeof(T) * 8)) rt_crash("shift out of range", line); \
+        return (T)((uint64_t)a << n);                                                   \
+    }                                                                                   \
+    static inline T rt_shr_##N(T a, int64_t n, int line) {                              \
+        if (n < 0 || n >= (int64_t)(sizeof(T) * 8)) rt_crash("shift out of range", line); \
+        return (T)(a >> n);                                                             \
     }                                                                                   \
     static inline T rt_wadd_##N(T a, T b, int line) {                                   \
         (void)line;                                                                     \

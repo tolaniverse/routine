@@ -1,0 +1,7 @@
+# expect-output:
+# 24 true 3 true
+import std.io
+
+rn main {
+    io.out("${1 + 2 << 3} ${6 & 3 == 2} ${1 | 2 ^ 3 & 4} ${0xF0 | 0x0F == 0xFF}")
+}
