@@ -172,6 +172,24 @@ static long dequeued; /* tasks taken off the pending list, ever */
 static pthread_once_t workers_once = PTHREAD_ONCE_INIT;
 
 static _Thread_local rt_task *cur_task;
+static rt_task *registry; /* every task not yet finished; guarded by `lock` */
+static atomic_int tree_requested;
+static int64_t program_started;
+static void print_tree(void);
+
+static void reg_add(rt_task *t) {
+    t->reg_prev = NULL;
+    t->reg_next = registry;
+    if (registry) registry->reg_prev = t;
+    registry = t;
+}
+
+static void reg_remove(rt_task *t) {
+    if (t->reg_prev) t->reg_prev->reg_next = t->reg_next;
+    else if (registry == t) registry = t->reg_next;
+    if (t->reg_next) t->reg_next->reg_prev = t->reg_prev;
+    t->reg_prev = t->reg_next = NULL;
+}
 static int debug_tasks; /* ROUTINE_DEBUG: report every subroutine ending */
 _Thread_local atomic_int *rt_cancel_flag;
 
@@ -315,6 +333,9 @@ static void profile_record(rt_task *t, int64_t ns);
 
 static void run_task(rt_task *t) {
     int64_t started = now_ns();
+    pthread_mutex_lock(&lock);
+    t->started_ns = started;
+    pthread_mutex_unlock(&lock);
     rt_arena *saved_arena = cur_arena;
     rt_task *saved_task = cur_task;
     atomic_int *saved_flag = rt_cancel_flag;
@@ -377,6 +398,7 @@ static void run_task(rt_task *t) {
     int cancelled_siblings = 0;
     pthread_mutex_lock(&lock);
     t->state = DONE;
+    reg_remove(t);
     rt_group *g = t->group;
     g->remaining--;
     if (g->first_mode && g->winner < 0 && !t->crashed && !t->errored) {
@@ -423,6 +445,7 @@ static void *monitor(void *unused) {
     for (;;) {
         struct timespec ts = {0, 10 * 1000 * 1000};
         nanosleep(&ts, NULL);
+        if (atomic_exchange(&tree_requested, 0)) print_tree();
         pthread_mutex_lock(&lock);
         if (head && idle == 0 && dequeued == seen && threads < MAX_THREADS) start_worker();
         seen = dequeued;
@@ -440,12 +463,6 @@ static void start_workers(void) {
     cores = (int)n;
     for (long i = 1; i < n; i++) start_worker();
     pthread_mutex_unlock(&lock);
-    pthread_t th;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_create(&th, &attr, monitor, NULL);
-    pthread_attr_destroy(&attr);
 }
 
 void rt_group_init(rt_group *g, rt_task *tasks, int n) {
@@ -487,6 +504,7 @@ void rt_spawn(rt_group *g, int i, int (*run)(void *), void *args) {
     t->args = args;
     t->group = g;
     pthread_mutex_lock(&lock);
+    reg_add(t);
     if (pending >= MAX_PENDING) {
         t->state = RUNNING;
         pthread_mutex_unlock(&lock);
@@ -694,6 +712,12 @@ void rt_inbox_close(rt_inbox *ib) {
  * Start-up, I/O, strings, errors
  * ------------------------------------------------------------------------- */
 
+static void *monitor(void *unused);
+static void on_tree_signal(int sig) {
+    (void)sig;
+    atomic_store(&tree_requested, 1);
+}
+
 static int prog_argc;
 static char **prog_argv;
 static void profile_start(void);
@@ -702,6 +726,22 @@ void rt_init(int argc, char **argv) {
     prog_argc = argc;
     prog_argv = argv;
     cur_arena = &root_arena;
+    program_started = now_ns();
+    {
+        /* SIGUSR1 prints the live supervision tree (see print_tree). */
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_tree_signal;
+        sa.sa_flags = SA_RESTART;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGUSR1, &sa, NULL);
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_create(&th, &attr, monitor, NULL);
+        pthread_attr_destroy(&attr);
+    }
     struct rlimit rl;
     size_t main_stack = 8u << 20;
     if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) main_stack = (size_t)rl.rlim_cur;
@@ -1470,4 +1510,78 @@ static void stack_guard_thread(size_t size) {
         sigaltstack(&ss, NULL);
     }
     pthread_once(&fault_once, install_fault_handler);
+}
+
+/* ---------------------------------------------------------------------------
+ * Live supervision tree: `kill -USR1 <pid>` prints every running routine with
+ * its memory, uptime and restarts to stderr. Printed by the monitor thread,
+ * never from the signal handler.
+ * ------------------------------------------------------------------------- */
+
+typedef struct {
+    const rt_task *self, *parent;
+    const char *name;
+    int64_t started, live;
+    int restarts;
+} tree_row;
+
+static void fmt_size(char *buf, size_t n, int64_t b) {
+    if (b >= 1048576) snprintf(buf, n, "%.1f MB", (double)b / 1048576.0);
+    else if (b >= 1024) snprintf(buf, n, "%.1f KB", (double)b / 1024.0);
+    else snprintf(buf, n, "%lld B", (long long)b);
+}
+
+static void print_rows(FILE *f, tree_row *rows, int n, const rt_task *parent, const char *prefix, int64_t now, int depth) {
+    int count = 0;
+    for (int i = 0; i < n; i++) count += rows[i].parent == parent;
+    int seen = 0;
+    for (int i = 0; i < n && depth < 64; i++) {
+        if (rows[i].parent != parent) continue;
+        int last = ++seen == count;
+        char mem[32];
+        fmt_size(mem, sizeof mem, rows[i].live);
+        fprintf(f, "%s%s%s", prefix, last ? "└── " : "├── ", rows[i].name);
+        if (rows[i].started) fprintf(f, "  mem %s  up %.2fs", mem, (double)(now - rows[i].started) / 1e9);
+        else fprintf(f, "  (waiting to start)");
+        if (rows[i].restarts) fprintf(f, "  restarts %d", rows[i].restarts);
+        fputc('\n', f);
+        char next[512];
+        snprintf(next, sizeof next, "%s%s", prefix, last ? "    " : "│   ");
+        print_rows(f, rows, n, rows[i].self, next, now, depth + 1);
+    }
+}
+
+static void print_tree(void) {
+    pthread_mutex_lock(&lock);
+    int n = 0;
+    for (rt_task *t = registry; t; t = t->reg_next) n++;
+    tree_row *rows = calloc((size_t)n + 1, sizeof *rows);
+    if (!rows) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
+    int i = 0;
+    pthread_mutex_lock(&mem_lock);
+    for (rt_task *t = registry; t; t = t->reg_next, i++) {
+        rows[i] = (tree_row){t, t->group ? t->group->owner : NULL, t->name ? t->name : "<closure>",
+                             t->started_ns, t->live_bytes, atomic_load(&t->restarts)};
+    }
+    int64_t main_mem = main_live;
+    pthread_mutex_unlock(&mem_lock);
+    pthread_mutex_unlock(&lock);
+    /* A parent that already left the registry: show the child under main. */
+    for (i = 0; i < n; i++) {
+        int found = rows[i].parent == NULL;
+        for (int j = 0; j < n && !found; j++) found = rows[j].self == rows[i].parent;
+        if (!found) rows[i].parent = NULL;
+    }
+    int64_t now = now_ns();
+    char mem[32];
+    fmt_size(mem, sizeof mem, main_mem);
+    flockfile(stderr);
+    fprintf(stderr, "routine tree (pid %d, %d routine%s running):\n", (int)getpid(), n + 1, n ? "s" : "");
+    fprintf(stderr, "main  mem %s  up %.2fs\n", mem, (double)(now - program_started) / 1e9);
+    print_rows(stderr, rows, n, NULL, "", now, 0);
+    funlockfile(stderr);
+    free(rows);
 }

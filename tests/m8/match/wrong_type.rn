@@ -1,0 +1,9 @@
+import std.io
+
+rn main {
+    n = 3
+    match n {
+        "three" -> io.out("3")      # error: expected i64, found str
+        _       -> io.out("other")
+    }
+}

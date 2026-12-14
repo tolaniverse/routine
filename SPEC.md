@@ -195,8 +195,10 @@ spawn restart(on-error, backoff: 1s..30s) {
 - A restarted subroutine gets fresh memory and the same arguments.
 - When a parent stops, its whole subtree is stopped at once.
 - `spawn first` can't be combined with `restart`.
-- Not done yet: printing the live tree (memory, uptime, restarts) on demand.
-  `ROUTINE_DEBUG=1` reports every subroutine as it ends.
+- `kill -USR1 <pid>` makes a running program print its live supervision
+  tree to stderr: every running routine, nested under its parent, with its
+  memory, time since it first started, and restarts. `ROUTINE_DEBUG=1`
+  reports every subroutine as it ends.
 
 ### Stopping (cancellation)
 
@@ -477,7 +479,22 @@ stack (`main` uses the system limit).
   routine still needs a `return` after it.
 - `==` and `!=` work on unions whose cases carry no fields (enum-like):
   `if e.level == Error`. Unions with fields still need `match`.
-- Not done yet: `match` on strings and numbers (`match word { "INFO" -> ... }`).
+- `match` works on strings and integers with literal arms; `|` joins
+  alternatives, and a `_` arm is required (the set of values is open):
+
+```
+match word {
+    "WARN" | "WARNING" -> return Warn
+    "ERROR"            -> return Error
+    _                  -> return error("unknown level $word")
+}
+```
+
+- Character literals: `'a'` is the byte value 97 (an integer literal), so
+  `s[i] == 'a'` and `match s[i] { 'a' | 'e' -> ... }` work. Escapes: `\n`,
+  `\t`, `\r`, `\0`, `\\`, `\'`. Characters outside ASCII are an error (they
+  are more than one byte; use a string).
+
 
 ## 8. Memory
 

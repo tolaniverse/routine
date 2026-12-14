@@ -1,0 +1,20 @@
+# expect-output:
+# info
+# warn
+# warn
+# unknown: TRACE
+import std.io
+
+rn level(str word) <- str {
+    match word {
+        "INFO"              -> return "info"
+        "WARN" | "WARNING"  -> return "warn"
+        _                   -> return "unknown: $word"
+    }
+}
+
+rn main {
+    for w in ["INFO", "WARN", "WARNING", "TRACE"] {
+        io.out(level(w))
+    }
+}

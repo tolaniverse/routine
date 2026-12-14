@@ -59,7 +59,10 @@ typedef struct rt_task {
     int policy;
     int64_t max_restarts;
     int64_t backoff_min, backoff_max;
-    int restarts;
+    atomic_int restarts;
+    /* Live-tree registry (all tasks not yet finished) and start time. */
+    struct rt_task *reg_prev, *reg_next;
+    int64_t started_ns;
     /* `spawn` groups this task is currently waiting on (for cancellation). */
     rt_group *groups;
     /* Routine name, for profiling and `routine doc`. */

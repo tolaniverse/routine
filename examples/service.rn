@@ -1,0 +1,41 @@
+mod main
+
+import std.io
+
+## A tiny long-running service for trying the live tree:
+##   routine run examples/service.rn &   then   kill -USR1 <pid>
+## It runs for `seconds` (first argument, default 2), then stops cleanly.
+
+rn ticker(inbox[i64] jobs, i64 n) {
+    for i in 0..n {
+        jobs.send(i)
+        sleep(10ms)
+    }
+    jobs.close()
+}
+
+## Crashes on every 50th job; its supervisor restarts it.
+rn worker(inbox[i64] jobs) {
+    for j in jobs {
+        if j % 50 == 49 {
+            x = 100 / (j - j)
+            io.out("never $x")
+        }
+    }
+}
+
+rn pool(inbox[i64] jobs) {
+    spawn restart(on-error, max: 100) {
+        worker(jobs)
+        worker(jobs)
+    }
+}
+
+rn main {
+    jobs = inbox[i64](size: 4)
+    spawn {
+        ticker(jobs, 500)
+        pool(jobs)
+    }
+    io.out("done")
+}

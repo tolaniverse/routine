@@ -1,0 +1,8 @@
+import std.io
+
+rn main {
+    w = "x"
+    match w {               # error: `match` on str needs a `_` arm
+        "a" -> io.out("a")
+    }
+}

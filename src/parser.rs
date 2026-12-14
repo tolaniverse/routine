@@ -677,8 +677,45 @@ impl Parser {
         Ok(Stmt { kind: StmtKind::Match { subject, arms, exhaustive: false }, line })
     }
 
+    /// One literal in a pattern: a plain string or an integer (maybe negative).
+    fn lit_pattern(&mut self) -> PResult<Expr> {
+        let line = self.line();
+        match self.peek().clone() {
+            Tok::Str(parts) => {
+                self.bump();
+                match parts.as_slice() {
+                    [StrPart::Lit(_)] => Ok(Expr::new(ExprKind::Str(string_pieces(parts, line)?), line)),
+                    _ => err(line, "a pattern string can't contain `$`"),
+                }
+            }
+            Tok::Int(v) => {
+                self.bump();
+                Ok(Expr::new(ExprKind::Int(v), line))
+            }
+            Tok::Minus => {
+                self.bump();
+                match self.peek().clone() {
+                    Tok::Int(v) => {
+                        self.bump();
+                        let inner = Expr::new(ExprKind::Int(v), line);
+                        Ok(Expr::new(ExprKind::Unary(UnOp::Neg, Box::new(inner)), line))
+                    }
+                    other => err(line, format!("expected a number after `-`, found {}", describe(&other))),
+                }
+            }
+            other => err(line, format!("expected a string or number, found {}", describe(&other))),
+        }
+    }
+
     fn pattern(&mut self) -> PResult<Pattern> {
         let line = self.line();
+        if matches!(self.peek(), Tok::Str(_) | Tok::Int(_) | Tok::Minus) {
+            let mut lits = vec![self.lit_pattern()?];
+            while self.eat(&Tok::Pipe) {
+                lits.push(self.lit_pattern()?);
+            }
+            return Ok(Pattern::Lit(lits));
+        }
         match self.peek().clone() {
             Tok::Kw(Kw::None) => {
                 self.bump();

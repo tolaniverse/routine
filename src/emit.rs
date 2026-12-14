@@ -1077,6 +1077,16 @@ impl<'a> Emitter<'a> {
             let opener = if i == 0 { "" } else { "} else " };
             match &arm.pat {
                 Pattern::Wild => self.line(&format!("{opener}{{")),
+                Pattern::Lit(lits) => {
+                    let conds: Vec<String> = lits
+                        .iter()
+                        .map(|l| {
+                            let v = self.expr_inner(l);
+                            if subject.ty == Type::Str { format!("rt_str_eq({s}, {v})") } else { format!("{s} == {v}") }
+                        })
+                        .collect();
+                    self.line(&format!("{opener}if ({}) {{", conds.join(" || ")));
+                }
                 _ => self.line(&format!("{opener}if ({s}.tag == {}) {{", arm.tag)),
             }
             self.indent += 1;

@@ -480,6 +480,8 @@ pub enum Pattern {
     None,
     /// `error e`
     Error(String),
+    /// `"INFO" | "info"`, `0`, `-1`, `'a'`: literal values (str or integer)
+    Lit(Vec<Expr>),
 }
 
 #[derive(Debug)]

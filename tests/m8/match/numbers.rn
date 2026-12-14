@@ -1,0 +1,28 @@
+# expect-output:
+# ok
+# client error
+# server error
+# minus one
+# other
+import std.io
+
+rn status(i64 code) <- str {
+    match code {
+        200 | 201 | 204 -> return "ok"
+        400 | 404       -> return "client error"
+        500             -> return "server error"
+        -1              -> return "minus one"
+        _               -> return "other"
+    }
+}
+
+rn main {
+    u8 small = 7
+    match small {
+        7 -> {}
+        _ -> io.out("wrong")
+    }
+    for c in [204, 404, 500, -1, 302] {
+        io.out(status(c))
+    }
+}

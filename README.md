@@ -49,6 +49,7 @@ See [tests/README.md](tests/README.md).
 | 5 | Capabilities, `fs`/`net`/`proc`/`env`, `routine doc` | Done (27 tests) |
 | 6 | Bit operators, string indexing/slicing/methods, list slices, parsing numbers, clean stack overflow | Done (34 tests) |
 | 7 | `break`/`continue`, comparing simple unions, `examples/logstats.rn` | Done (8 tests) |
+| 8 | `match` on strings and numbers, character literals, live tree (`kill -USR1`) | Done (8 tests) |
 
 ## Runtime settings
 
@@ -57,6 +58,7 @@ See [tests/README.md](tests/README.md).
 | `ROUTINE_THREADS=N` | Threads to use (default: one per core) |
 | `ROUTINE_DEBUG=1` | Report every subroutine as it ends |
 | `ROUTINE_PROFILE=file` | Write per-routine time and memory to `file` at exit |
+| `kill -USR1 <pid>` | Print the live supervision tree to stderr |
 
 ## Building
 

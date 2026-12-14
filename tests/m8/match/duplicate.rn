@@ -1,0 +1,10 @@
+import std.io
+
+rn main {
+    n = 3
+    match n {
+        1 | 2 -> io.out("low")
+        2     -> io.out("two")      # error: 2 is already covered
+        _     -> io.out("other")
+    }
+}

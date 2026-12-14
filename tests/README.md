@@ -71,5 +71,6 @@ stderr contains the text.
 | `m5/` | Capabilities, standard library |
 | `m6/` | Bits, strings, slices, stack overflow |
 | `m7/` | Loop control, comparing unions |
+| `m8/` | `match` on literals, character literals |
 
 When you find a bug, add a test file for it before it gets fixed.

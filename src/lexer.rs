@@ -169,6 +169,32 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                     i += 1;
                 }
             }
+            '\'' => {
+                // A character literal is the value of one byte: 'a' is 97.
+                let (value, len) = match (c.get(i + 1).copied(), c.get(i + 2).copied(), c.get(i + 3).copied()) {
+                    (Some('\\'), Some(e), Some('\'')) => {
+                        let v = match e {
+                            'n' => b'\n',
+                            't' => b'\t',
+                            'r' => b'\r',
+                            '0' => 0,
+                            '\\' => b'\\',
+                            '\'' => b'\'',
+                            _ => return Err(err(line, format!("unknown escape `\\{e}`"))),
+                        };
+                        (v, 4)
+                    }
+                    (Some(ch), Some('\''), _) if ch != '\'' && ch != '\n' => {
+                        if !ch.is_ascii() {
+                            return Err(err(line, format!("'{ch}' is more than one byte; use a string")));
+                        }
+                        (ch as u8, 3)
+                    }
+                    _ => return Err(err(line, "a character literal is one character in single quotes, like 'a'")),
+                };
+                push(&mut out, Tok::Int(value as u128), line);
+                i += len;
+            }
             '"' => {
                 let (parts, end) = lex_string(&c, i + 1, line)?;
                 push(&mut out, Tok::Str(parts), line);

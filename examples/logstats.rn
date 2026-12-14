@@ -43,19 +43,13 @@ rn parse(str line) <- Entry | error {
 }
 
 rn match_level(str word) <- Level | error {
-    if word == "DEBUG" {
-        return Debug
+    match word {
+        "DEBUG" -> return Debug
+        "INFO"  -> return Info
+        "WARN"  -> return Warn
+        "ERROR" -> return Error
+        _       -> return error("unknown level $word")
     }
-    if word == "INFO" {
-        return Info
-    }
-    if word == "WARN" {
-        return Warn
-    }
-    if word == "ERROR" {
-        return Error
-    }
-    return error("unknown level $word")
 }
 
 rn add(Counts c, Level l) <- Counts {

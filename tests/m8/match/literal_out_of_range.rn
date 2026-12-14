@@ -1,0 +1,9 @@
+import std.io
+
+rn main {
+    u8 b = 1
+    match b {
+        300 -> io.out("big")        # error: 300 does not fit in u8
+        _   -> io.out("other")
+    }
+}

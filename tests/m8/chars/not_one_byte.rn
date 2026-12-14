@@ -1,0 +1,3 @@
+rn main {
+    c = 'é'                 # error: 'é' is more than one byte; use a string
+}

@@ -761,8 +761,56 @@ impl Checker {
     }
 
     /// Returns whether the match covers every case.
+    /// `match` on a string or integer: literal arms, and a required `_` arm.
+    fn lit_match(&mut self, st: &Type, arms: &mut [Arm], line: usize) -> bool {
+        let mut seen: Vec<String> = Vec::new();
+        let mut wild = false;
+        for arm in arms.iter_mut() {
+            if wild {
+                self.error(arm.line, "this case is already covered");
+            }
+            match &mut arm.pat {
+                Pattern::Wild => wild = true,
+                Pattern::Lit(lits) => {
+                    for l in lits.iter_mut() {
+                        self.expect_ty(l, st);
+                        let key = match &l.kind {
+                            ExprKind::Str(p) => match p.as_slice() {
+                                [StrPiece::Lit(s)] => format!("{s:?}"),
+                                _ => String::new(),
+                            },
+                            ExprKind::Int(v) => v.to_string(),
+                            ExprKind::Unary(_, x) => match x.kind {
+                                ExprKind::Int(v) => format!("-{v}"),
+                                _ => String::new(),
+                            },
+                            _ => String::new(),
+                        };
+                        if seen.contains(&key) {
+                            self.error(arm.line, format!("{key} is already covered"));
+                        }
+                        seen.push(key);
+                    }
+                }
+                _ => self.error(arm.line, format!("this pattern can't match {st}")),
+            }
+            self.scopes.push(Vec::new());
+            self.block(&mut arm.body);
+            self.pop_scope();
+        }
+        if !wild {
+            self.error(line, format!("`match` on {st} needs a `_` arm for the other values"));
+            return false;
+        }
+        true
+    }
+
     fn match_stmt(&mut self, subject: &mut Expr, arms: &mut [Arm], line: usize) -> bool {
         let st = self.expr(subject, None);
+        let st = self.untyped_to_i64(subject, st);
+        if st == Type::Str || st.is_int() {
+            return self.lit_match(&st, arms, line);
+        }
         // Each case: (name shown in errors, tag, binding types).
         let cases: Vec<(String, u32, Vec<Type>)> = match &st {
             Type::Error => {

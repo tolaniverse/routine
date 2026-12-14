@@ -47,3 +47,16 @@ jobs:
           cargo run --locked -- doc examples/filesize.rn --run
           cargo run --locked -- run examples/logstats.rn | tee out.txt
           grep -q "debug 1, info 6, warn 3, error 2, unparsable 1" out.txt
+
+      - name: Live tree (kill -USR1)
+        run: |
+          cargo run --locked -- build examples/service.rn
+          ./build/examples_service > out.txt 2> err.txt &
+          pid=$!
+          sleep 2
+          kill -USR1 $pid
+          wait $pid
+          cat err.txt | grep -v '^restart:'
+          grep -q "routine tree" err.txt
+          grep -q "worker" err.txt
+          grep -q "done" out.txt
