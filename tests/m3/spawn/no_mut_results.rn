@@ -1,0 +1,12 @@
+import std.io
+
+rn add(i64 a, i64 b) <- i64 {
+    return a + b
+}
+
+rn main {
+    spawn {
+        mut a = add(1, 2)   # error: spawn results can't be `mut`
+    }
+    io.out("$a")
+}

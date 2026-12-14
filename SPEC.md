@@ -149,8 +149,30 @@ spawn {
 - Variables assigned in the block can be read after the block.
 - Spawned recursion is allowed. Code should switch to plain loops below a
   size cutoff, because a spawn costs much more than a call.
-- The runtime caps live subroutines per tree. When the cap is reached,
-  `spawn` waits for a free slot (backpressure). It does not fail.
+- The runtime caps pending subroutines (4096). When the cap is reached, the
+  spawning routine runs the new subroutine itself, still isolated with its
+  own memory (backpressure). `spawn` never fails for lack of room.
+
+### Rules fixed by the milestone 3 tests
+
+1. Each line is `name = call`, `type name = call`, or a bare `call`, where the
+   call is a routine, a routine value, or a method-style routine call.
+2. Results are visible only after the block; lines can't use each other's
+   results. Results can't be `mut`.
+3. All arguments are evaluated in the parent, in order, before any
+   subroutine starts.
+4. If any line can return an error, the block needs `catch`. The error seen
+   is the first failure in line order.
+5. A crash inside a subroutine stays inside it. With `catch`, it arrives as
+   an error whose text is `crash: <kind> (line N)`. Without `catch`, the
+   parent crashes the same way (the failure goes up the tree).
+6. When the block has result variables, its `catch` block must end with
+   `return`.
+7. Results are deep-copied into the parent's memory at the closing brace;
+   then each subroutine's memory is freed.
+8. Plain calls share the caller's memory. Memory of `main` (and of anything
+   it calls directly) lives until the program ends.
+9. `ROUTINE_THREADS=N` sets the number of threads; the default is one per core.
 
 ## 5. Supervision
 

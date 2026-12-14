@@ -1,0 +1,20 @@
+# expect-output:
+# 512 bytes
+import std.io
+
+type Job {
+    str id
+    i64 size
+}
+
+rn describe(Job j) <- str {
+    return "${j.size} bytes"
+}
+
+rn main {
+    job = Job(id: "a", size: 512)
+    spawn {
+        d = job.describe()
+    }
+    io.out(d)
+}

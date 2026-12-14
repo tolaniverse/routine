@@ -357,6 +357,7 @@ impl Parser {
             }
             Tok::Kw(Kw::If) => return self.if_stmt(),
             Tok::Kw(Kw::Match) => return self.match_stmt(),
+            Tok::Kw(Kw::Spawn) => return self.spawn_stmt(),
             Tok::Kw(Kw::For) => {
                 self.bump();
                 let var = self.ident("a loop variable")?;
@@ -412,6 +413,53 @@ impl Parser {
             None
         };
         Ok(Stmt { kind: StmtKind::If { cond, then, els }, line })
+    }
+
+    fn spawn_stmt(&mut self) -> PResult<Stmt> {
+        let line = self.line();
+        self.bump(); // spawn
+        if let Tok::Reserved(w) = self.peek().clone() {
+            if w == "first" || w == "restart" {
+                return err(line, format!("`spawn {w}` is not supported yet"));
+            }
+        }
+        let body = self.block()?;
+        if body.is_empty() {
+            return err(line, "a `spawn` block needs at least one line");
+        }
+        let mut lines = Vec::new();
+        for st in body {
+            let sl = match st.kind {
+                StmtKind::AssignOrLet { name, value, .. } => {
+                    SpawnLine { target: Some(name), declared: None, mutable: false, call: value, line: st.line, value_ty: Type::Unknown }
+                }
+                StmtKind::Let { name, mutable, ty, value } => {
+                    SpawnLine { target: Some(name), declared: ty, mutable, call: value, line: st.line, value_ty: Type::Unknown }
+                }
+                StmtKind::Expr(call) => {
+                    SpawnLine { target: None, declared: None, mutable: false, call, line: st.line, value_ty: Type::Unknown }
+                }
+                _ => return err(st.line, "each line in `spawn` must call a routine"),
+            };
+            lines.push(sl);
+        }
+        let catch = if self.peek() == &Tok::Kw(Kw::Catch) {
+            let cline = self.bump().line;
+            let bind = if self.eat(&Tok::LParen) {
+                let b = self.ident("an error name")?;
+                self.expect(Tok::RParen, "`)`")?;
+                Some(b)
+            } else {
+                None
+            };
+            if self.peek() != &Tok::LBrace {
+                return err(self.line(), "expected `{` after `catch` on a `spawn` block");
+            }
+            Some(SpawnCatch { bind, body: self.block()?, line: cline })
+        } else {
+            None
+        };
+        Ok(Stmt { kind: StmtKind::Spawn { lines, catch }, line })
     }
 
     fn match_stmt(&mut self) -> PResult<Stmt> {

@@ -1,0 +1,18 @@
+# expect-output:
+# failed: first
+import std.io
+
+rn fail(str why) <- i64 | error {
+    return error(why)
+}
+
+rn main {
+    spawn {
+        a = fail("first")
+        b = fail("second")
+    } catch (e) {
+        io.out("failed: $e")
+        return
+    }
+    io.out("${a + b}")
+}

@@ -1,0 +1,13 @@
+# expect-output:
+# 30 40
+import std.io
+
+rn main {
+    k = 10
+    times = rn(i64 n) -> n * k
+    spawn {
+        a = times(3)
+        b = times(4)
+    }
+    io.out("$a $b")
+}

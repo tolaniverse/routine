@@ -18,11 +18,61 @@ typedef struct {
     rt_str msg;
 } rt_error;
 
-/* A routine value: function pointer plus captured environment (or NULL). */
+/* A routine value: function pointer, captured environment (or NULL), and a
+ * function that deep-copies the environment into the current arena (or NULL). */
 typedef struct {
     void (*fn)(void);
     void *env;
+    void *(*copy)(void *env);
 } rt_fn;
+
+/* Per-routine memory (decision 5): a chain of chunks, freed all at once. */
+typedef struct rt_chunk rt_chunk;
+typedef struct {
+    rt_chunk *chunks;
+    char *ptr;
+    int64_t left;
+    int64_t next_size;
+} rt_arena;
+
+/* One subroutine in a `spawn` block. Lives on the spawning routine's stack. */
+typedef struct rt_group rt_group;
+typedef struct rt_task {
+    void (*run)(void *args);
+    void *args;
+    rt_group *group;
+    struct rt_task *prev, *next;
+    int state;
+    int crashed;
+    const char *crash_kind;
+    int crash_line;
+    rt_arena arena;
+} rt_task;
+
+struct rt_group {
+    rt_task *tasks;
+    int n;
+    int remaining;
+};
+
+void rt_group_init(rt_group *g, rt_task *tasks, int n);
+/* Start task i of the group. */
+void rt_spawn(rt_group *g, int i, void (*run)(void *), void *args);
+/* Wait for every task (the closing brace of `spawn`). Helps run tasks meanwhile. */
+void rt_wait(rt_group *g);
+/* Free the memory of every task in the group. */
+void rt_group_free(rt_group *g);
+/* The error value a `catch` sees for a crashed subroutine. */
+rt_error rt_crash_error(const char *kind, int line);
+
+rt_str rt_str_copy(rt_str s);
+static inline rt_error rt_error_copy(rt_error e) {
+    return (rt_error){rt_str_copy(e.msg)};
+}
+static inline rt_fn rt_fn_copy(rt_fn f) {
+    if (f.copy) f.env = f.copy(f.env);
+    return f;
+}
 
 /* Crashes print `crash: <kind> (line N)` to stderr and exit with code 101. */
 _Noreturn void rt_crash(const char *kind, int line);

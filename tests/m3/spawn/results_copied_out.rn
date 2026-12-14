@@ -1,0 +1,45 @@
+# expect-output:
+# job-7 has 3 parts: a7, b7, c7
+# Big(job-7)
+import std.io
+
+type Report {
+    str name
+    []str parts
+}
+
+type Size = Small | Big(str label)
+
+rn build(i64 n) <- Report {
+    return Report(name: "job-$n", parts: ["a$n", "b$n", "c$n"])
+}
+
+rn classify(i64 n) <- Size {
+    if n > 5 {
+        return Big("job-$n")
+    }
+    return Small
+}
+
+rn churn {
+    mut s = ""
+    for i in 0..2000 {
+        s = "$s$i"
+    }
+    if len(s) == 0 {
+        io.out("impossible")
+    }
+}
+
+rn main {
+    spawn {
+        r = build(7)
+        k = classify(7)
+    }
+    churn()
+    io.out("${r.name} has ${len(r.parts)} parts: ${r.parts[0]}, ${r.parts[1]}, ${r.parts[2]}")
+    match k {
+        Big(l) -> io.out("Big($l)")
+        Small  -> io.out("Small")
+    }
+}

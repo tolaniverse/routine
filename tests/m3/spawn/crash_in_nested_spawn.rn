@@ -1,0 +1,24 @@
+# expect-output:
+# caught: crash: division by zero (line 6)
+import std.io
+
+rn divide(i64 a, i64 b) <- i64 {
+    return a / b
+}
+
+rn middle(i64 b) <- i64 {
+    spawn {
+        x = divide(10, b)
+    }
+    return x
+}
+
+rn main {
+    spawn {
+        r = middle(0)
+    } catch (e) {
+        io.out("caught: $e")
+        return
+    }
+    io.out("$r")
+}

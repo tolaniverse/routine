@@ -1,0 +1,15 @@
+import std.io
+
+rn parse(str s) <- i64 | error {
+    if s == "" {
+        return error("empty")
+    }
+    return 1
+}
+
+rn main {
+    spawn {
+        a = parse("1")      # error: add `catch` to the `spawn` block
+    }
+    io.out("$a")
+}

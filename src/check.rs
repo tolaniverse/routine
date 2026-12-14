@@ -504,6 +504,83 @@ impl Checker {
             StmtKind::Match { subject, arms, exhaustive } => {
                 *exhaustive = self.match_stmt(subject, arms, line);
             }
+            StmtKind::Spawn { lines, catch } => self.spawn_stmt(lines, catch),
+        }
+    }
+
+    /// `spawn { ... }`: each line calls a routine in parallel. Results become
+    /// visible only after the block, so lines can't use each other's results.
+    fn spawn_stmt(&mut self, lines: &mut [SpawnLine], catch: &mut Option<SpawnCatch>) {
+        let mut can_fail_line: Option<usize> = None;
+        let mut decls: Vec<(String, Type, usize)> = Vec::new();
+        for sl in lines.iter_mut() {
+            let t = self.expr(&mut sl.call, None);
+            let is_call = match &sl.call.kind {
+                ExprKind::Call { res, .. } => matches!(res, CallRes::Routine(_) | CallRes::Closure),
+                ExprKind::Method { res, .. } => matches!(res, CallRes::Routine(_)),
+                _ => false,
+            };
+            if !is_call {
+                if t != Type::Error {
+                    self.error(sl.line, "each line in `spawn` must call a routine");
+                }
+                sl.value_ty = Type::Error;
+                continue;
+            }
+            let value = match &t {
+                Type::Maybe { inner, err: true, none } => {
+                    can_fail_line.get_or_insert(sl.line);
+                    Type::maybe((**inner).clone(), false, *none)
+                }
+                t => t.clone(),
+            };
+            sl.value_ty = value.clone();
+            if let Some(name) = &sl.target {
+                if sl.mutable {
+                    self.error(sl.line, "spawn results can't be `mut`");
+                }
+                if value == Type::Void {
+                    self.error(sl.line, "this routine returns nothing");
+                    continue;
+                }
+                let var_ty = match &sl.declared {
+                    Some(d) => {
+                        if self.valid_type(d, sl.line, false) && !fits_into(&value, d) && value != Type::Error {
+                            self.mismatch(sl.line, d, &value);
+                        }
+                        d.clone()
+                    }
+                    None => value.clone(),
+                };
+                if decls.iter().any(|(n, _, _)| n == name) {
+                    self.error(sl.line, format!("`{name}` is already declared"));
+                    continue;
+                }
+                decls.push((name.clone(), var_ty, sl.line));
+            }
+        }
+
+        match catch {
+            Some(c) => {
+                self.scopes.push(Vec::new());
+                if let Some(b) = &c.bind {
+                    self.declare(b, Type::ErrorVal, false, c.line);
+                }
+                self.block(&mut c.body);
+                self.pop_scope();
+                if !decls.is_empty() && !terminates(&c.body) {
+                    self.error(c.line, "this `catch` block must end with `return`, because the spawn results are missing");
+                }
+            }
+            None => {
+                if let Some(l) = can_fail_line {
+                    self.error(l, "this can fail; add `catch` to the `spawn` block");
+                }
+            }
+        }
+
+        for (name, t, l) in decls {
+            self.declare(&name, t, false, l);
         }
     }
 

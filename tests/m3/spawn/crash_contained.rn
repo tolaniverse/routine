@@ -1,0 +1,20 @@
+# expect-output:
+# caught: crash: overflow (line 7)
+# still running
+import std.io
+
+rn boom(i8 x) {
+    y = x * 100
+    if y > 0 {
+        io.out("never")
+    }
+}
+
+rn main {
+    spawn {
+        boom(100)
+    } catch (e) {
+        io.out("caught: $e")
+    }
+    io.out("still running")
+}

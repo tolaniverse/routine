@@ -76,7 +76,7 @@ pub fn build(file: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
     let runtime_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
     // `cc` is the system C compiler (Apple clang on macOS). Override with ROUTINE_CC.
     let mut cc = Command::new(std::env::var("ROUTINE_CC").unwrap_or_else(|_| "cc".into()));
-    cc.arg("-O2").arg("-std=c11").arg("-w").arg("-I").arg(&runtime_dir);
+    cc.arg("-O2").arg("-std=c11").arg("-pthread").arg("-w").arg("-I").arg(&runtime_dir);
     cc.arg(&c_path);
     if let Ok(entries) = std::fs::read_dir(&runtime_dir) {
         let mut runtime_sources: Vec<PathBuf> = entries

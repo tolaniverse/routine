@@ -1,0 +1,13 @@
+import std.io
+
+rn add(i64 a, i64 b) <- i64 {
+    return a + b
+}
+
+rn main {
+    spawn {
+        a = add(1, 2)
+        b = add(a, 1)       # error: `a` is not declared
+    }
+    io.out("$b")
+}

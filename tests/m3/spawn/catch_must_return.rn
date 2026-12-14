@@ -1,0 +1,14 @@
+import std.io
+
+rn add(i64 a, i64 b) <- i64 {
+    return a + b
+}
+
+rn main {
+    spawn {
+        a = add(1, 2)
+    } catch (e) {           # error: this `catch` block must end with `return`
+        io.out("$e")
+    }
+    io.out("$a")
+}

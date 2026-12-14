@@ -1,0 +1,30 @@
+# expect-output:
+# found 1
+# missing
+import std.io
+
+rn find(str want) <- i64 | error | none {
+    if want == "" {
+        return error("empty")
+    }
+    if want == "b" {
+        return 1
+    }
+    return none
+}
+
+rn main {
+    spawn {
+        x = find("b")
+        y = find("z")
+    } catch (e) {
+        io.out("failed: $e")
+        return
+    }
+    for r in [x, y] {
+        match r {
+            i64 i -> io.out("found $i")
+            none  -> io.out("missing")
+        }
+    }
+}

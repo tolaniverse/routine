@@ -1,0 +1,21 @@
+# expect-output:
+# failed: empty input
+import std.io
+
+rn parse(str s) <- i64 | error {
+    if s == "" {
+        return error("empty input")
+    }
+    return 1
+}
+
+rn main {
+    spawn {
+        a = parse("1")
+        b = parse("")
+    } catch (e) {
+        io.out("failed: $e")
+        return
+    }
+    io.out("${a + b}")
+}

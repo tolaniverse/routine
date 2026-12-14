@@ -1,0 +1,17 @@
+# expect-output:
+# 5
+import std.io
+
+rn add(i64 a, i64 b) <- i64 {
+    return a + b
+}
+
+rn main {
+    spawn {
+        i64 | none a = add(2, 3)
+    }
+    match a {
+        i64 v -> io.out("$v")
+        none  -> io.out("none")
+    }
+}

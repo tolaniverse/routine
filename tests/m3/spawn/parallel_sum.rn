@@ -1,0 +1,24 @@
+# expect-output:
+# 499999500000
+import std.io
+
+## Sums lo..hi by splitting the range across subroutines.
+rn sum(i64 lo, i64 hi) <- i64 {
+    if hi - lo <= 10000 {
+        mut total = 0
+        for i in lo..hi {
+            total = total + i
+        }
+        return total
+    }
+    mid = lo + (hi - lo) / 2
+    spawn {
+        l = sum(lo, mid)
+        r = sum(mid, hi)
+    }
+    return l + r
+}
+
+rn main {
+    io.out("${sum(0, 1000000)}")
+}

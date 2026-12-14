@@ -1,0 +1,15 @@
+# expect-crash: index out of bounds
+import std.io
+
+rn pick(i64 i) <- i64 {
+    xs = [1, 2, 3]
+    return xs[i]
+}
+
+rn main {
+    spawn {
+        a = pick(1)
+        b = pick(7)
+    }
+    io.out("${a + b}")
+}

@@ -1,0 +1,15 @@
+# expect-output:
+# hello, ada!
+import std.io
+
+rn make_greeter(str greeting) <- rn(str) <- str {
+    g = "$greeting, "
+    return rn(str who) -> "$g$who!"
+}
+
+rn main {
+    spawn {
+        greet = make_greeter("hello")
+    }
+    io.out(greet("ada"))
+}

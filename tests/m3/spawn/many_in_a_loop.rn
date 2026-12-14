@@ -1,0 +1,19 @@
+# expect-output:
+# 1000
+import std.io
+
+rn square(i64 n) <- i64 {
+    return n * n
+}
+
+rn main {
+    mut total = 0
+    for i in 0..1000 {
+        spawn {
+            a = square(i)
+            b = square(1000 - i)
+        }
+        total = total + a - b + 1000 * (1000 - 2 * i) + 1000
+    }
+    io.out("${total / 1000}")
+}

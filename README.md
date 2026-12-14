@@ -44,8 +44,8 @@ See [tests/README.md](tests/README.md).
 |---|---|---|
 | 1 | Variables, `mut`, integers, strings, `if`, `for`, routines | Done (41 tests) |
 | 2 | Errors, `checked`/`wrap`, structs, unions, `match`, `\| none`, lists, closures | Done (56 tests) |
-| 3 | `spawn { }`, per-routine memory | Next |
-| 4 | Inboxes, `first`, supervision | |
+| 3 | `spawn { }`, scheduler on all cores, per-routine memory, contained crashes | Done (24 tests) |
+| 4 | Inboxes, `first`, supervision | Next |
 | 5 | Capabilities, `routine doc` | |
 
 ## Building
@@ -67,4 +67,4 @@ Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtim
 | `src/check.rs` | Types, `mut`, unused variables, returns |
 | `src/emit.rs` | Syntax tree to C |
 | `src/testrun.rs` | `routine test` |
-| `runtime/` | Checked arithmetic, strings, I/O |
+| `runtime/` | Scheduler, per-routine memory, crashes, checked arithmetic, strings, I/O |

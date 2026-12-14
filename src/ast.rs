@@ -227,6 +227,27 @@ pub enum StmtKind {
     If { cond: Expr, then: Block, els: Option<Block> },
     For { var: String, iter: Iter, body: Block, var_ty: Type },
     Match { subject: Expr, arms: Vec<Arm>, exhaustive: bool },
+    /// `spawn { lines } catch (e) { ... }`
+    Spawn { lines: Vec<SpawnLine>, catch: Option<SpawnCatch> },
+}
+
+/// One line of a `spawn` block: an optional result variable and a call.
+#[derive(Debug)]
+pub struct SpawnLine {
+    pub target: Option<String>,
+    pub declared: Option<Type>,
+    pub mutable: bool,
+    pub call: Expr,
+    pub line: usize,
+    /// Filled by the checker: the result type with `| error` removed.
+    pub value_ty: Type,
+}
+
+#[derive(Debug)]
+pub struct SpawnCatch {
+    pub bind: Option<String>,
+    pub body: Block,
+    pub line: usize,
 }
 
 #[derive(Debug)]

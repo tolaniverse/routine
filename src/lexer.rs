@@ -63,6 +63,7 @@ pub enum Kw {
     With,
     None,
     Catch,
+    Spawn,
 }
 
 /// A piece of a string literal: plain text, `$name`, or `${code}`.
@@ -79,7 +80,7 @@ pub struct Token {
     pub line: usize,
 }
 
-const RESERVED: &[&str] = &["spawn", "restart", "first", "uses", "inbox", "break", "continue"];
+const RESERVED: &[&str] = &["restart", "first", "uses", "inbox", "break", "continue"];
 
 fn keyword(word: &str) -> Option<Kw> {
     Some(match word {
@@ -102,6 +103,7 @@ fn keyword(word: &str) -> Option<Kw> {
         "with" => Kw::With,
         "none" => Kw::None,
         "catch" => Kw::Catch,
+        "spawn" => Kw::Spawn,
         _ => return None,
     })
 }

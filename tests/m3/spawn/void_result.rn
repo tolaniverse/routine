@@ -1,0 +1,11 @@
+import std.io
+
+rn log(str s) {
+    io.out(s)
+}
+
+rn main {
+    spawn {
+        a = log("x")        # error: this routine returns nothing
+    }
+}

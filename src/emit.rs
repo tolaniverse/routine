@@ -44,6 +44,9 @@ pub fn emit(prog: &Program) -> String {
     c.push_str(&em.defs);
     c.push_str(&em.helpers);
     c.push('\n');
+    c.push_str(&em.copy_protos);
+    c.push('\n');
+    c.push_str(&em.copy_defs);
     c.push_str(&protos);
     c.push('\n');
     c.push_str(&em.wrappers);
@@ -158,6 +161,9 @@ struct Emitter<'a> {
     wrappers: String,
     wrapper_done: HashSet<String>,
     lifted: String,
+    copy_protos: String,
+    copy_defs: String,
+    copy_done: HashSet<String>,
 }
 
 impl<'a> Emitter<'a> {
@@ -400,7 +406,276 @@ impl<'a> Emitter<'a> {
                 self.line("}");
             }
             StmtKind::Match { subject, arms, .. } => self.match_stmt(subject, arms),
+            StmtKind::Spawn { lines, catch } => self.spawn_stmt(lines, catch.as_ref()),
         }
+    }
+
+    // ---------- copying values out of a subroutine's memory ----------
+
+    /// A C expression that deep-copies `atom` (of type `t`) into the current arena.
+    fn copy_value(&mut self, t: &Type, atom: &str) -> String {
+        let t = concrete(t);
+        match &t {
+            Type::Str => format!("rt_str_copy({atom})"),
+            Type::ErrorVal => format!("rt_error_copy({atom})"),
+            Type::Func(..) => format!("rt_fn_copy({atom})"),
+            Type::Named(_) | Type::List(_) | Type::Maybe { .. } => {
+                let f = self.copy_fn(&t);
+                format!("{f}({atom})")
+            }
+            _ => atom.to_string(),
+        }
+    }
+
+    fn copy_fn(&mut self, t: &Type) -> String {
+        let name = format!("rt_copy_{}", mangle(t));
+        if !self.copy_done.insert(name.clone()) {
+            return name;
+        }
+        let c = self.ct(t);
+        writeln!(self.copy_protos, "static {c} {name}({c} v);").unwrap();
+        let mut body = String::new();
+        match t {
+            Type::List(el) => {
+                let ec = self.ct(el);
+                let item = self.copy_value(el, "v.ptr[i]");
+                write!(
+                    body,
+                    "    {c} r;\n    r.len = v.len;\n    r.ptr = rt_alloc(v.len * (int64_t)sizeof({ec}));\n    for (int64_t i = 0; i < v.len; i++) r.ptr[i] = {item};\n    return r;\n"
+                )
+                .unwrap();
+            }
+            Type::Maybe { inner, .. } => {
+                body.push_str(&format!("    {c} r = v;\n"));
+                if **inner != Type::Void {
+                    let val = self.copy_value(inner, "v.val");
+                    writeln!(body, "    if (v.tag == 0) r.val = {val};").unwrap();
+                }
+                body.push_str("    if (v.tag == 1) r.err = rt_error_copy(v.err);\n    return r;\n");
+            }
+            Type::Named(n) => {
+                body.push_str(&format!("    {c} r = v;\n"));
+                let decl = self.decls[n.as_str()];
+                match &decl.kind {
+                    TypeDeclKind::Struct(fields) => {
+                        for f in fields {
+                            let v = self.copy_value(&f.ty, &format!("v.f_{}", f.name));
+                            writeln!(body, "    r.f_{} = {v};", f.name).unwrap();
+                        }
+                    }
+                    TypeDeclKind::Union(variants) => {
+                        body.push_str("    switch (v.tag) {\n");
+                        for (tag, var) in variants.iter().enumerate() {
+                            if var.fields.is_empty() {
+                                continue;
+                            }
+                            writeln!(body, "    case {tag}:").unwrap();
+                            for p in &var.fields {
+                                let src = format!("v.as.v_{}.f_{}", var.name, p.name);
+                                let v = self.copy_value(&p.ty, &src);
+                                writeln!(body, "        r.as.v_{}.f_{} = {v};", var.name, p.name).unwrap();
+                            }
+                            body.push_str("        break;\n");
+                        }
+                        body.push_str("    }\n");
+                    }
+                }
+                body.push_str("    return r;\n");
+            }
+            _ => unreachable!("no copy function needed for {t}"),
+        }
+        write!(self.copy_defs, "static {c} {name}({c} v) {{\n{body}}}\n\n").unwrap();
+        name
+    }
+
+    // ---------- spawn ----------
+
+    fn spawn_stmt(&mut self, lines: &[SpawnLine], catch: Option<&SpawnCatch>) {
+        // Result variables live after the block.
+        for sl in lines {
+            if let Some(name) = &sl.target {
+                let t = sl.declared.clone().unwrap_or_else(|| sl.value_ty.clone());
+                let c = self.ct(&t);
+                self.line(&format!("{c} v_{name};"));
+            }
+        }
+        self.line("{");
+        self.indent += 1;
+
+        // 1. Evaluate every argument first, in order, in the parent, so a crash
+        //    here can't leave some subroutines already started.
+        struct Prepared {
+            id: String,
+            args_var: String,
+            ret: Type,
+        }
+        let mut prepared = Vec::new();
+        for sl in lines {
+            let id = self.fresh("sp").trim_start_matches('_').to_string();
+            let ret = concrete(&sl.call.ty);
+            let mut fields: Vec<(String, Type, String)> = Vec::new(); // (field, type, atom)
+            let call_expr: String;
+            match &sl.call.kind {
+                ExprKind::Call { callee, args, res } => {
+                    let mut atoms = Vec::new();
+                    if *res == CallRes::Closure {
+                        let f = self.expr(callee);
+                        fields.push(("f".into(), concrete(&callee.ty), f));
+                    }
+                    for (i, a) in args.iter().enumerate() {
+                        let at = self.expr(&a.value);
+                        let ty = a.value.coerce.clone().unwrap_or_else(|| concrete(&a.value.ty));
+                        fields.push((format!("a{i}"), ty, at));
+                        atoms.push(format!("s->a{i}"));
+                    }
+                    call_expr = match res {
+                        CallRes::Routine(name) => format!("rn_{name}({})", atoms.join(", ")),
+                        _ => {
+                            let Type::Func(ps, r) = concrete(&callee.ty) else { unreachable!() };
+                            let rc = self.ct(&r);
+                            let mut sig = format!("{rc} (*)(void *");
+                            for p in &ps {
+                                let pc = self.ct(p);
+                                write!(sig, ", {pc}").unwrap();
+                            }
+                            sig.push(')');
+                            let mut all = vec!["s->f.env".to_string()];
+                            all.extend(atoms);
+                            format!("(({sig})s->f.fn)({})", all.join(", "))
+                        }
+                    };
+                }
+                ExprKind::Method { recv, args, res: CallRes::Routine(name), .. } => {
+                    let r = self.expr(recv);
+                    fields.push(("a0".into(), concrete(&recv.ty), r));
+                    let mut atoms = vec!["s->a0".to_string()];
+                    for (i, a) in args.iter().enumerate() {
+                        let at = self.expr(&a.value);
+                        let ty = a.value.coerce.clone().unwrap_or_else(|| concrete(&a.value.ty));
+                        fields.push((format!("a{}", i + 1), ty, at));
+                        atoms.push(format!("s->a{}", i + 1));
+                    }
+                    call_expr = format!("rn_{name}({})", atoms.join(", "));
+                }
+                _ => unreachable!("checker only allows routine calls in spawn"),
+            }
+
+            // The argument block and the trampoline that runs inside the subroutine.
+            let mut def = format!("struct {id} {{\n");
+            for (f, t, _) in &fields {
+                let c = self.ct(t);
+                writeln!(def, "    {c} {f};").unwrap();
+            }
+            if ret != Type::Void {
+                let c = self.ct(&ret);
+                writeln!(def, "    {c} result;").unwrap();
+            }
+            if fields.is_empty() && ret == Type::Void {
+                def.push_str("    char _unused;\n");
+            }
+            def.push_str("};\n");
+            let assign = if ret == Type::Void { String::new() } else { "s->result = ".to_string() };
+            writeln!(def, "static void {id}_run(void *p) {{\n    struct {id} *s = p;\n    {assign}{call_expr};\n}}\n").unwrap();
+            self.lifted.push_str(&def);
+
+            let args_var = format!("_{id}");
+            self.line(&format!("struct {id} *{args_var} = rt_alloc(sizeof *{args_var});"));
+            for (f, _, atom) in &fields {
+                self.line(&format!("{args_var}->{f} = {atom};"));
+            }
+            prepared.push(Prepared { id, args_var, ret });
+        }
+
+        // 2. Start them all, then wait at the closing brace.
+        let n = lines.len();
+        let (tasks, group) = (self.fresh("tasks"), self.fresh("group"));
+        self.line(&format!("rt_task {tasks}[{n}];"));
+        self.line(&format!("rt_group {group};"));
+        self.line(&format!("rt_group_init(&{group}, {tasks}, {n});"));
+        for (i, p) in prepared.iter().enumerate() {
+            self.line(&format!("rt_spawn(&{group}, {i}, {}_run, {});", p.id, p.args_var));
+        }
+        self.line(&format!("rt_wait(&{group});"));
+
+        // 3. Find the first failure, in line order.
+        let (failed, ferr, fkind, fline) = (self.fresh("failed"), self.fresh("ferr"), self.fresh("fkind"), self.fresh("fline"));
+        self.line(&format!("int {failed} = 0;"));
+        self.line(&format!("rt_error {ferr} = {{{{NULL, 0}}}};"));
+        self.line(&format!("const char *{fkind} = NULL;"));
+        self.line(&format!("int {fline} = 0;"));
+        for (i, p) in prepared.iter().enumerate() {
+            self.line(&format!("if (!{failed} && {tasks}[{i}].crashed) {{"));
+            self.indent += 1;
+            self.line(&format!("{failed} = 1;"));
+            self.line(&format!("{fkind} = {tasks}[{i}].crash_kind;"));
+            self.line(&format!("{fline} = {tasks}[{i}].crash_line;"));
+            self.line(&format!("{ferr} = rt_crash_error({fkind}, {fline});"));
+            self.indent -= 1;
+            self.line("}");
+            if p.ret.can_fail() {
+                self.line(&format!("if (!{failed} && !{tasks}[{i}].crashed && {}->result.tag == 1) {{", p.args_var));
+                self.indent += 1;
+                self.line(&format!("{failed} = 1;"));
+                self.line(&format!("{ferr} = rt_error_copy({}->result.err);", p.args_var));
+                self.indent -= 1;
+                self.line("}");
+            }
+        }
+
+        // 4. On success, copy each result out of the subroutine's memory.
+        self.line(&format!("if (!{failed}) {{"));
+        self.indent += 1;
+        for (sl, p) in lines.iter().zip(&prepared) {
+            let Some(name) = &sl.target else { continue };
+            let raw = format!("{}->result", p.args_var);
+            let value_ty = concrete(&sl.value_ty);
+            let value = match &p.ret {
+                Type::Maybe { inner, err: true, none } => {
+                    if *none {
+                        let c = self.ct(&value_ty);
+                        format!("({c}){{.tag = {raw}.tag, .val = {raw}.val}}")
+                    } else {
+                        let _ = inner;
+                        format!("{raw}.val")
+                    }
+                }
+                _ => raw,
+            };
+            let copied = self.copy_value(&value_ty, &value);
+            let target_ty = sl.declared.clone().unwrap_or_else(|| value_ty.clone());
+            let final_value = if concrete(&target_ty) != value_ty {
+                let tmp = self.temp(&value_ty, copied);
+                self.widen(tmp, &value_ty, &target_ty)
+            } else {
+                copied
+            };
+            self.line(&format!("v_{name} = {final_value};"));
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.line(&format!("rt_group_free(&{group});"));
+
+        // 5. Handle a failure: the `catch` block, or pass the crash up the tree.
+        self.line(&format!("if ({failed}) {{"));
+        self.indent += 1;
+        match catch {
+            Some(c) => {
+                if let Some(b) = &c.bind {
+                    self.line(&format!("rt_error v_{b} = {ferr};"));
+                } else {
+                    self.line(&format!("(void){ferr};"));
+                }
+                self.block(&c.body);
+            }
+            None => {
+                self.line(&format!("(void){ferr};"));
+                self.line(&format!("rt_crash({fkind}, {fline});"));
+            }
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
     }
 
     fn match_stmt(&mut self, subject: &Expr, arms: &[Arm]) {
@@ -567,7 +842,7 @@ impl<'a> Emitter<'a> {
             let body = if ret == Type::Void { format!("{call};") } else { format!("return {call};") };
             writeln!(self.wrappers, "static {rc} {wrapper}({ps}) {{ (void)env_; {body} }}\n").unwrap();
         }
-        format!("((rt_fn){{(void (*)(void)){wrapper}, NULL}})")
+        format!("((rt_fn){{(void (*)(void)){wrapper}, NULL, NULL}})")
     }
 
     fn closure(&mut self, c: &Closure) -> String {
@@ -632,14 +907,26 @@ impl<'a> Emitter<'a> {
         self.lifted.push_str(&text);
 
         if c.captures.is_empty() {
-            return format!("((rt_fn){{(void (*)(void)){fname}, NULL}})");
+            return format!("((rt_fn){{(void (*)(void)){fname}, NULL, NULL}})");
         }
+        // Deep copy of the environment, used when a closure leaves a subroutine.
+        let mut copy = format!("static void *{fname}_copy(void *p) {{\n    struct {fname}_env *from = p;\n    struct {fname}_env *to = rt_alloc(sizeof *to);\n");
+        for (n, t) in &c.captures {
+            let v = self.copy_value(t, &format!("from->{n}"));
+            writeln!(copy, "    to->{n} = {v};").unwrap();
+        }
+        copy.push_str("    return to;\n}\n\n");
+        self.lifted.push_str(&copy);
+
         let env = self.fresh("env");
         self.line(&format!("struct {fname}_env *{env} = rt_alloc(sizeof *{env});"));
         for (n, _) in &c.captures {
             self.line(&format!("{env}->{n} = v_{n};"));
         }
-        self.temp(&Type::Func(vec![], Box::new(Type::Void)), format!("(rt_fn){{(void (*)(void)){fname}, {env}}}"))
+        self.temp(
+            &Type::Func(vec![], Box::new(Type::Void)),
+            format!("(rt_fn){{(void (*)(void)){fname}, {env}, {fname}_copy}}"),
+        )
     }
 
     fn struct_fields(&self, name: &str) -> &'a [Field] {

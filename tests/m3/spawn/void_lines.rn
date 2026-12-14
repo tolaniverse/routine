@@ -1,0 +1,21 @@
+# expect-output:
+# done
+import std.io
+
+rn work(i64 n) {
+    mut x = 0
+    for i in 0..n {
+        x = x + i
+    }
+    if x < 0 {
+        io.out("impossible")
+    }
+}
+
+rn main {
+    spawn {
+        work(1000)
+        work(2000)
+    }
+    io.out("done")
+}

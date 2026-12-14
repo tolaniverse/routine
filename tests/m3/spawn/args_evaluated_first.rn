@@ -1,0 +1,15 @@
+# expect-output:
+# expect-crash: division by zero
+import std.io
+
+rn show(i64 n) {
+    io.out("started $n")
+}
+
+rn main {
+    z = 0
+    spawn {
+        show(1)
+        show(10 / z)
+    }
+}

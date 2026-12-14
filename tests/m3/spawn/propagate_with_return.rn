@@ -1,0 +1,28 @@
+# expect-output:
+# main caught: no data
+import std.io
+
+rn load(str s) <- i64 | error {
+    if s == "" {
+        return error("no data")
+    }
+    return 1
+}
+
+rn both <- i64 | error {
+    spawn {
+        a = load("x")
+        b = load("")
+    } catch (e) {
+        return e
+    }
+    return a + b
+}
+
+rn main {
+    n = both() catch (e) {
+        io.out("main caught: $e")
+        return
+    }
+    io.out("$n")
+}

@@ -1,0 +1,18 @@
+# expect-output:
+# 6765
+import std.io
+
+rn fib(i64 n) <- i64 {
+    if n < 2 {
+        return n
+    }
+    spawn {
+        a = fib(n - 1)
+        b = fib(n - 2)
+    }
+    return a + b
+}
+
+rn main {
+    io.out("${fib(20)}")
+}
