@@ -1,0 +1,13 @@
+# expect-output:
+# 6 15
+import std.io
+
+rn adder(i64 k) <- rn(i64) <- i64 {
+    return rn(i64 x) -> x + k
+}
+
+rn main {
+    add5 = adder(5)
+    add10 = adder(10)
+    io.out("${add5(1)} ${add10(5)}")
+}

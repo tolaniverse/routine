@@ -1,0 +1,7 @@
+rn fail <- i64 | error {
+    return error(42)        # error: expected str, found i64
+}
+
+rn main {
+    x = fail() catch -> 0
+}

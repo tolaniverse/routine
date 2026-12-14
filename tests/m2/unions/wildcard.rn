@@ -1,0 +1,15 @@
+# expect-output:
+# other
+# stop
+import std.io
+
+type Cmd = Stop | Pause(i64 secs) | Resize(u32 workers)
+
+rn main {
+    for c in [Pause(1), Stop] {
+        match c {
+            Stop -> io.out("stop")
+            _    -> io.out("other")
+        }
+    }
+}

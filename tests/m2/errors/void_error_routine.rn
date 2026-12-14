@@ -1,0 +1,24 @@
+# expect-output:
+# saved 3
+# skipped: nothing to save
+import std.io
+
+rn save(i64 n) <- void | error {
+    if n == 0 {
+        return error("nothing to save")
+    }
+    io.out("saved $n")
+}
+
+rn run(i64 n) <- void | error {
+    save(n)?
+}
+
+rn main {
+    run(3) catch (e) {
+        io.out("failed: $e")
+    }
+    run(0) catch (e) {
+        io.out("skipped: $e")
+    }
+}

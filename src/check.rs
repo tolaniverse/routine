@@ -1,5 +1,5 @@
-//! Semantic checks: names, types, `mut`, unused variables, returns.
-//! Fills in the `ty` fields of the tree for the C emitter.
+//! Semantic checks: names, types, `mut`, unused variables, returns, errors,
+//! structs, unions, `match`, closures. Fills in the tree for the C emitter.
 
 use crate::ast::*;
 use crate::compiler::Diagnostic;
@@ -8,10 +8,25 @@ use std::collections::{HashMap, HashSet};
 /// Standard modules that exist, by import path -> short name.
 const STD_MODULES: &[(&str, &str)] = &[("std.io", "io")];
 
+const CAN_FAIL: &str = "this can fail; handle the error with `catch` or `?`";
+
 #[derive(Clone)]
 struct Sig {
     params: Vec<Type>,
     ret: Type,
+}
+
+#[derive(Clone)]
+struct FieldInfo {
+    name: String,
+    ty: Type,
+    has_default: bool,
+}
+
+#[derive(Clone)]
+struct VariantInfo {
+    name: String,
+    fields: Vec<Type>,
 }
 
 struct Var {
@@ -24,10 +39,20 @@ struct Var {
     line: usize,
 }
 
+struct ClosureCtx {
+    /// Index of the first scope that belongs to the closure.
+    base: usize,
+    captures: Vec<(String, Type)>,
+}
+
 struct Checker {
     sigs: HashMap<String, Sig>,
+    structs: HashMap<String, Vec<FieldInfo>>,
+    unions: HashMap<String, Vec<VariantInfo>>,
+    variants: HashMap<String, (String, u32)>,
     modules: HashSet<String>,
     scopes: Vec<Vec<Var>>,
+    closures: Vec<ClosureCtx>,
     ret: Type,
     diags: Vec<Diagnostic>,
 }
@@ -35,8 +60,12 @@ struct Checker {
 pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
     let mut ck = Checker {
         sigs: HashMap::new(),
+        structs: HashMap::new(),
+        unions: HashMap::new(),
+        variants: HashMap::new(),
         modules: HashSet::new(),
         scopes: Vec::new(),
+        closures: Vec::new(),
         ret: Type::Void,
         diags: Vec::new(),
     };
@@ -51,16 +80,22 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
         }
     }
 
+    ck.collect_types(prog);
+
     for r in &prog.routines {
-        if ck.sigs.contains_key(&r.name) {
+        if ck.name_taken(&r.name) {
             ck.error(r.line, format!("`{}` is already declared", r.name));
             continue;
         }
-        if Type::from_name(&r.name).is_some() {
-            ck.error(r.line, format!("`{}` is a type name", r.name));
-        }
         let sig = Sig { params: r.params.iter().map(|p| p.ty.clone()).collect(), ret: r.ret.clone() };
         ck.sigs.insert(r.name.clone(), sig);
+    }
+
+    for r in &prog.routines {
+        for p in &r.params {
+            ck.valid_type(&p.ty, r.line, false);
+        }
+        ck.valid_type(&r.ret, r.line, true);
     }
 
     match prog.routines.iter().find(|r| r.name == "main") {
@@ -69,17 +104,21 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
             if !m.params.is_empty() {
                 ck.error(m.line, "`main` takes no parameters");
             }
-            if m.ret != Type::Void {
-                ck.error(m.line, "`main` returns nothing");
+            let ok = m.ret == Type::Void || m.ret == Type::maybe(Type::Void, true, false);
+            if !ok {
+                ck.error(m.line, "`main` returns nothing, or `void | error`");
             }
         }
     }
+
+    ck.check_defaults(prog);
 
     for r in &mut prog.routines {
         ck.routine(r);
     }
 
     ck.diags.sort_by_key(|d| d.line);
+    ck.diags.dedup_by(|a, b| a.line == b.line && a.message == b.message);
     ck.diags
 }
 
@@ -87,8 +126,31 @@ fn terminates(block: &Block) -> bool {
     match block.last().map(|s| &s.kind) {
         Some(StmtKind::Return(_)) => true,
         Some(StmtKind::If { then, els: Some(els), .. }) => terminates(then) && terminates(els),
+        Some(StmtKind::Match { arms, exhaustive: true, .. }) => arms.iter().all(|a| terminates(&a.body)),
         _ => false,
     }
+}
+
+/// Can a value of type `got` be used where `want` is expected (possibly widened)?
+fn fits_into(got: &Type, want: &Type) -> bool {
+    if got == want {
+        return true;
+    }
+    if let Type::Maybe { inner, err, none } = want {
+        if got == &**inner {
+            return true;
+        }
+        if *got == Type::ErrorVal && *err {
+            return true;
+        }
+        if *got == Type::NoneVal && *none {
+            return true;
+        }
+        if let Type::Maybe { inner: gi, err: ge, none: gn } = got {
+            return gi == inner && (!ge || *err) && (!gn || *none);
+        }
+    }
+    false
 }
 
 impl Checker {
@@ -96,12 +158,155 @@ impl Checker {
         self.diags.push(Diagnostic { line, message: message.into() });
     }
 
+    fn name_taken(&self, name: &str) -> bool {
+        self.sigs.contains_key(name)
+            || self.structs.contains_key(name)
+            || self.unions.contains_key(name)
+            || self.variants.contains_key(name)
+            || Type::from_name(name).is_some()
+            || ["checked", "wrap", "len"].contains(&name)
+    }
+
+    // ---------- type declarations ----------
+
+    fn collect_types(&mut self, prog: &Program) {
+        for d in &prog.types {
+            if self.name_taken(&d.name) {
+                self.error(d.line, format!("`{}` is already declared", d.name));
+                continue;
+            }
+            match &d.kind {
+                TypeDeclKind::Struct(fields) => {
+                    let mut infos = Vec::new();
+                    for f in fields {
+                        if infos.iter().any(|i: &FieldInfo| i.name == f.name) {
+                            self.error(f.line, format!("field `{}` is declared twice", f.name));
+                            continue;
+                        }
+                        infos.push(FieldInfo { name: f.name.clone(), ty: f.ty.clone(), has_default: f.default.is_some() });
+                    }
+                    self.structs.insert(d.name.clone(), infos);
+                }
+                TypeDeclKind::Union(variants) => {
+                    let mut infos = Vec::new();
+                    for (tag, v) in variants.iter().enumerate() {
+                        if self.name_taken(&v.name) || v.name == d.name {
+                            self.error(v.line, format!("`{}` is already declared", v.name));
+                            continue;
+                        }
+                        self.variants.insert(v.name.clone(), (d.name.clone(), tag as u32));
+                        infos.push(VariantInfo { name: v.name.clone(), fields: v.fields.iter().map(|p| p.ty.clone()).collect() });
+                    }
+                    self.unions.insert(d.name.clone(), infos);
+                }
+            }
+        }
+        for d in &prog.types {
+            match &d.kind {
+                TypeDeclKind::Struct(fields) => {
+                    for f in fields {
+                        self.valid_type(&f.ty, f.line, false);
+                    }
+                }
+                TypeDeclKind::Union(variants) => {
+                    for v in variants {
+                        for p in &v.fields {
+                            self.valid_type(&p.ty, v.line, false);
+                        }
+                    }
+                }
+            }
+            let mut path = Vec::new();
+            if self.contains_itself(&d.name, &d.name, &mut path) {
+                self.error(d.line, format!("`{}` contains itself; use a list like `[]{}` instead", d.name, d.name));
+            }
+        }
+    }
+
+    /// Does `name` contain `target` by value (not through a list or routine)?
+    fn contains_itself(&self, name: &str, target: &str, seen: &mut Vec<String>) -> bool {
+        if seen.iter().any(|s| s == name) {
+            return false;
+        }
+        seen.push(name.to_string());
+        let mut parts: Vec<Type> = Vec::new();
+        if let Some(fs) = self.structs.get(name) {
+            parts.extend(fs.iter().map(|f| f.ty.clone()));
+        }
+        if let Some(vs) = self.unions.get(name) {
+            parts.extend(vs.iter().flat_map(|v| v.fields.clone()));
+        }
+        parts.iter().any(|t| self.by_value_names(t).iter().any(|n| n == target || self.contains_itself(n, target, seen)))
+    }
+
+    fn by_value_names(&self, t: &Type) -> Vec<String> {
+        match t {
+            Type::Named(n) => vec![n.clone()],
+            Type::Maybe { inner, .. } => self.by_value_names(inner),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Report unknown or misplaced types.
+    fn valid_type(&mut self, t: &Type, line: usize, allow_void: bool) -> bool {
+        match t {
+            Type::Named(n) => {
+                if self.structs.contains_key(n) || self.unions.contains_key(n) {
+                    true
+                } else {
+                    self.error(line, format!("unknown type `{n}`"));
+                    false
+                }
+            }
+            Type::Void if !allow_void => {
+                self.error(line, "`void` is not a value type");
+                false
+            }
+            Type::NoneVal => {
+                self.error(line, "`none` is only used as `T | none`");
+                false
+            }
+            Type::Maybe { inner, .. } => {
+                if **inner == Type::ErrorVal {
+                    self.error(line, "write the value type first, like `i64 | error`");
+                    return false;
+                }
+                self.valid_type(inner, line, allow_void)
+            }
+            Type::List(el) => self.valid_type(el, line, false),
+            Type::Func(ps, r) => {
+                let mut ok = true;
+                for p in ps {
+                    ok &= self.valid_type(p, line, false);
+                }
+                ok && self.valid_type(r, line, true)
+            }
+            _ => true,
+        }
+    }
+
+    fn check_defaults(&mut self, prog: &mut Program) {
+        for d in &mut prog.types {
+            if let TypeDeclKind::Struct(fields) = &mut d.kind {
+                for f in fields.iter_mut() {
+                    if let Some(def) = &mut f.default {
+                        self.scopes = vec![Vec::new()];
+                        let ty = f.ty.clone();
+                        self.expect_ty(def, &ty);
+                        self.scopes.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- routines and scopes ----------
+
     fn routine(&mut self, r: &mut Routine) {
         self.ret = r.ret.clone();
-        let mut seen = HashSet::new();
         let mut params = Vec::new();
         for p in &r.params {
-            if !seen.insert(p.name.clone()) {
+            if params.iter().any(|v: &Var| v.name == p.name) {
                 self.error(r.line, format!("parameter `{}` is declared twice", p.name));
             }
             params.push(Var {
@@ -118,28 +323,52 @@ impl Checker {
         self.block(&mut r.body);
         self.scopes.clear();
 
-        if r.ret != Type::Void && !terminates(&r.body) {
+        if !r.ret.is_voidish() && !terminates(&r.body) {
             self.error(r.line, format!("`{}` can end without returning {}", r.name, r.ret));
         }
     }
 
-    // ---------- scopes ----------
+    /// Find a variable: (scope index, index in scope).
+    fn find(&self, name: &str) -> Option<(usize, usize)> {
+        for (si, scope) in self.scopes.iter().enumerate().rev() {
+            if let Some(vi) = scope.iter().position(|v| v.name == name) {
+                return Some((si, vi));
+            }
+        }
+        None
+    }
 
-    fn lookup(&mut self, name: &str) -> Option<&mut Var> {
-        self.scopes.iter_mut().rev().flat_map(|s| s.iter_mut()).find(|v| v.name == name)
+    /// Read a variable: marks it used and records closure captures.
+    fn use_var(&mut self, name: &str, line: usize) -> Option<Type> {
+        let (si, vi) = self.find(name)?;
+        let (ty, mutable) = {
+            let v = &mut self.scopes[si][vi];
+            v.used = true;
+            (v.ty.clone(), v.mutable)
+        };
+        let mut bad = false;
+        for ctx in self.closures.iter_mut() {
+            if ctx.base > si {
+                if mutable {
+                    bad = true;
+                } else if !ctx.captures.iter().any(|(n, _)| n == name) {
+                    ctx.captures.push((name.to_string(), ty.clone()));
+                }
+            }
+        }
+        if bad {
+            self.error(line, format!("closures can't capture `mut` variable `{name}`"));
+        }
+        Some(ty)
     }
 
     fn declare(&mut self, name: &str, ty: Type, mutable: bool, line: usize) {
-        if self.lookup(name).is_some() {
+        if self.find(name).is_some() {
             self.error(line, format!("`{name}` is already declared"));
             return;
         }
         let var = Var { name: name.to_string(), ty, mutable, param: false, used: false, changed: false, line };
         self.scopes.last_mut().expect("scope").push(var);
-    }
-
-    fn push_scope(&mut self) {
-        self.scopes.push(Vec::new());
     }
 
     fn pop_scope(&mut self) {
@@ -157,7 +386,7 @@ impl Checker {
     }
 
     fn block(&mut self, b: &mut Block) {
-        self.push_scope();
+        self.scopes.push(Vec::new());
         for s in b.iter_mut() {
             self.stmt(s);
         }
@@ -172,7 +401,11 @@ impl Checker {
             StmtKind::Let { name, mutable, ty, value } => {
                 let t = match ty.clone() {
                     Some(t) => {
-                        self.expect_ty(value, &t);
+                        if self.valid_type(&t, line, false) {
+                            self.expect_ty(value, &t);
+                        } else {
+                            self.expr(value, None);
+                        }
                         t
                     }
                     None => self.infer_value(value),
@@ -180,48 +413,58 @@ impl Checker {
                 *ty = Some(t.clone());
                 self.declare(name, t, *mutable, line);
             }
-            StmtKind::AssignOrLet { name, value, declares, ty } => {
-                let existing = self.lookup(name).map(|v| (v.param, v.mutable, v.ty.clone()));
-                match existing {
-                    Some((param, mutable, var_ty)) => {
-                        *declares = false;
-                        *ty = var_ty.clone();
-                        self.expect_ty(value, &var_ty);
-                        if param {
-                            self.error(line, format!("parameter `{name}` cannot be changed"));
-                        } else if !mutable {
-                            self.error(line, format!("`{name}` is not mut"));
-                        } else if let Some(v) = self.lookup(name) {
-                            v.changed = true;
-                        }
-                    }
-                    None => {
-                        let t = self.infer_value(value);
-                        *declares = true;
-                        *ty = t.clone();
-                        self.declare(name, t, false, line);
+            StmtKind::AssignOrLet { name, value, declares, ty } => match self.find(name) {
+                Some((si, vi)) => {
+                    let (param, mutable, var_ty) = {
+                        let v = &self.scopes[si][vi];
+                        (v.param, v.mutable, v.ty.clone())
+                    };
+                    *declares = false;
+                    *ty = var_ty.clone();
+                    self.expect_ty(value, &var_ty);
+                    let outside = self.closures.last().is_some_and(|c| c.base > si);
+                    if outside {
+                        self.error(line, format!("closures can't change outer variable `{name}`"));
+                    } else if param {
+                        self.error(line, format!("parameter `{name}` cannot be changed"));
+                    } else if !mutable {
+                        self.error(line, format!("`{name}` is not mut"));
+                    } else {
+                        self.scopes[si][vi].changed = true;
                     }
                 }
-            }
+                None => {
+                    let t = self.infer_value(value);
+                    *declares = true;
+                    *ty = t.clone();
+                    self.declare(name, t, false, line);
+                }
+            },
             StmtKind::Expr(e) => {
-                if !matches!(e.kind, ExprKind::Call { .. }) {
+                let allowed = matches!(
+                    e.kind,
+                    ExprKind::Call { .. } | ExprKind::Method { .. } | ExprKind::Try(_) | ExprKind::Catch { .. }
+                );
+                if !allowed {
                     self.error(line, "this expression does nothing");
                 }
                 let t = self.expr(e, None);
                 if t == Type::UntypedInt {
                     self.settle(e, &Type::I64);
+                } else if t.can_fail() {
+                    self.error(line, CAN_FAIL);
                 }
             }
             StmtKind::Return(value) => {
                 let ret = self.ret.clone();
-                match (value, &ret) {
-                    (None, Type::Void) => {}
-                    (None, _) => self.error(line, format!("missing return value of type {ret}")),
-                    (Some(e), Type::Void) => {
+                match value {
+                    None if ret.is_voidish() => {}
+                    None => self.error(line, format!("missing return value of type {ret}")),
+                    Some(e) if ret == Type::Void => {
                         self.expr(e, None);
                         self.error(line, "this routine returns nothing");
                     }
-                    (Some(e), _) => self.expect_ty(e, &ret),
+                    Some(e) => self.expect_ty(e, &ret),
                 }
             }
             StmtKind::If { cond, then, els } => {
@@ -243,13 +486,23 @@ impl Checker {
             StmtKind::For { var, iter, body, var_ty } => {
                 let t = match iter {
                     Iter::Range(lo, hi) => self.range(lo, hi),
-                    Iter::Expr(e) => self.loop_list(e),
+                    Iter::Expr(e) => match self.expr(e, None) {
+                        Type::List(el) => *el,
+                        Type::Error => Type::Error,
+                        t => {
+                            self.error(e.line, format!("can only loop over a range (`a..b`) or a list, found {t}"));
+                            Type::Error
+                        }
+                    },
                 };
                 *var_ty = t.clone();
-                self.push_scope();
+                self.scopes.push(Vec::new());
                 self.declare(var, t, false, line);
                 self.block(body);
                 self.pop_scope();
+            }
+            StmtKind::Match { subject, arms, exhaustive } => {
+                *exhaustive = self.match_stmt(subject, arms, line);
             }
         }
     }
@@ -276,64 +529,162 @@ impl Checker {
         t
     }
 
-    fn loop_list(&mut self, e: &mut Expr) -> Type {
-        let ExprKind::List(items) = &mut e.kind else {
-            self.expr(e, None);
-            self.error(e.line, "can only loop over a range (`a..b`) or a list for now");
-            return Type::Error;
-        };
-        if items.is_empty() {
-            self.error(e.line, "cannot loop over an empty list");
-            return Type::Error;
-        }
-        let mut elem: Option<Type> = None;
-        let mut types = Vec::new();
-        for it in items.iter_mut() {
-            let t = self.expr(it, elem.as_ref());
-            if elem.is_none() && t != Type::UntypedInt && t != Type::Error {
-                elem = Some(t.clone());
-            }
-            types.push(t);
-        }
-        let et = elem.unwrap_or(Type::I64);
-        if et == Type::Void {
-            self.error(e.line, "list items must have a value");
-            return Type::Error;
-        }
-        for (it, t) in items.iter_mut().zip(types) {
-            if t == Type::UntypedInt {
-                if et.is_int() {
-                    self.settle(it, &et);
-                } else {
-                    self.error(it.line, format!("list items must all be {et}, found i64"));
+    /// Returns whether the match covers every case.
+    fn match_stmt(&mut self, subject: &mut Expr, arms: &mut [Arm], line: usize) -> bool {
+        let st = self.expr(subject, None);
+        // Each case: (name shown in errors, tag, binding types).
+        let cases: Vec<(String, u32, Vec<Type>)> = match &st {
+            Type::Error => {
+                for arm in arms.iter_mut() {
+                    self.block(&mut arm.body);
                 }
-            } else if t != et && t != Type::Error {
-                self.error(it.line, format!("list items must all be {et}, found {t}"));
+                return true;
             }
+            Type::Named(n) if self.unions.contains_key(n) => self.unions[n]
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (v.name.clone(), i as u32, v.fields.clone()))
+                .collect(),
+            Type::Maybe { inner, err, none } => {
+                let mut c = vec![(format!("{inner} value"), 0, vec![(**inner).clone()])];
+                if *err {
+                    c.push(("error".into(), 1, vec![Type::ErrorVal]));
+                }
+                if *none {
+                    c.push(("none".into(), 2, vec![]));
+                }
+                c
+            }
+            t => {
+                self.error(subject.line, format!("can only `match` on unions and `| none` / `| error` values, found {t}"));
+                for arm in arms.iter_mut() {
+                    self.block(&mut arm.body);
+                }
+                return true;
+            }
+        };
+
+        let mut covered = vec![false; cases.len()];
+        let mut wild = false;
+        for arm in arms.iter_mut() {
+            if wild {
+                self.error(arm.line, "this case is already covered");
+            }
+            let mut binds: Vec<(String, Type)> = Vec::new();
+            let case: Option<usize> = match (&arm.pat, &st) {
+                (Pattern::Wild, _) => {
+                    wild = true;
+                    None
+                }
+                (Pattern::Variant { name, binds: bs }, Type::Named(u)) => {
+                    match cases.iter().position(|c| &c.0 == name) {
+                        Some(i) => {
+                            let fields = &cases[i].2;
+                            if bs.len() != fields.len() {
+                                let plural = if fields.len() == 1 { "field" } else { "fields" };
+                                self.error(arm.line, format!("`{name}` has {} {plural}, the pattern has {}", fields.len(), bs.len()));
+                            }
+                            binds = bs.iter().cloned().zip(fields.iter().cloned()).collect();
+                            Some(i)
+                        }
+                        None => {
+                            self.error(arm.line, format!("`{name}` is not a case of `{u}`"));
+                            None
+                        }
+                    }
+                }
+                (Pattern::Typed { ty, bind }, Type::Maybe { inner, .. }) => {
+                    if ty != &**inner {
+                        self.error(arm.line, format!("expected {inner}, found {ty}"));
+                    }
+                    binds.push((bind.clone(), (**inner).clone()));
+                    Some(0)
+                }
+                (Pattern::Error(bind), Type::Maybe { err: true, .. }) => {
+                    binds.push((bind.clone(), Type::ErrorVal));
+                    cases.iter().position(|c| c.1 == 1)
+                }
+                (Pattern::None, Type::Maybe { none: true, .. }) => cases.iter().position(|c| c.1 == 2),
+                _ => {
+                    self.error(arm.line, format!("this pattern can't match {st}"));
+                    None
+                }
+            };
+            if let Some(i) = case {
+                if covered[i] {
+                    self.error(arm.line, "this case is already covered");
+                }
+                covered[i] = true;
+                arm.tag = cases[i].1;
+            }
+            arm.bind_tys = binds.iter().map(|(_, t)| t.clone()).collect();
+            self.scopes.push(Vec::new());
+            for (name, t) in binds {
+                if name != "_" {
+                    self.declare(&name, t, false, arm.line);
+                }
+            }
+            self.block(&mut arm.body);
+            self.pop_scope();
         }
-        e.ty = et.clone();
-        et
+
+        if wild {
+            return true;
+        }
+        let missing: Vec<String> =
+            cases.iter().zip(&covered).filter(|(_, c)| !**c).map(|(case, _)| case.0.clone()).collect();
+        if !missing.is_empty() {
+            self.error(line, format!("`match` is missing: {}", missing.join(", ")));
+            return false;
+        }
+        true
     }
 
-    // ---------- expressions ----------
+    // ---------- expression helpers ----------
 
-    /// Check `e` must have type `want`.
+    fn mismatch(&mut self, line: usize, want: &Type, got: &Type) {
+        if let Type::Maybe { inner, err, none } = got {
+            if fits_into(inner, want) {
+                if *err {
+                    self.error(line, CAN_FAIL);
+                } else if *none {
+                    self.error(line, format!("expected {want}, found {got}; use `match` to handle `none`"));
+                }
+                return;
+            }
+        }
+        self.error(line, format!("expected {want}, found {got}"));
+    }
+
+    /// Check that `e` can be used as `want`, widening if needed.
     fn expect_ty(&mut self, e: &mut Expr, want: &Type) {
         let got = self.expr(e, Some(want));
         if got == Type::Error || *want == Type::Error {
             return;
         }
         if got == Type::UntypedInt {
-            if want.is_int() {
-                self.settle(e, want);
+            let target = match want {
+                Type::Maybe { inner, .. } => (**inner).clone(),
+                t => t.clone(),
+            };
+            if target.is_int() {
+                self.settle(e, &target);
+                if target != *want {
+                    e.coerce = Some(want.clone());
+                }
             } else {
                 self.error(e.line, format!("expected {want}, found i64"));
             }
             return;
         }
-        if got != *want {
-            self.error(e.line, format!("expected {want}, found {got}"));
+        if got == *want {
+            return;
         }
+        if fits_into(&got, want) {
+            e.coerce = Some(want.clone());
+            return;
+        }
+        self.mismatch(e.line, want, &got);
     }
 
     /// Type of a value being stored in a new variable.
@@ -344,11 +695,11 @@ impl Checker {
                 Type::I64
             }
             Type::Void => {
-                let what = match &e.kind {
-                    ExprKind::Call { path, .. } => format!("`{}` returns nothing", path.join(".")),
-                    _ => "this has no value".to_string(),
-                };
-                self.error(e.line, what);
+                self.error(e.line, "this has no value");
+                Type::Error
+            }
+            Type::NoneVal => {
+                self.error(e.line, "`none` needs a type; write it like `Page | none p = none`");
                 Type::Error
             }
             t => t,
@@ -390,9 +741,27 @@ impl Checker {
         }
     }
 
+    fn untyped_to_i64(&mut self, e: &mut Expr, t: Type) -> Type {
+        if t == Type::UntypedInt {
+            self.settle(e, &Type::I64);
+            Type::I64
+        } else {
+            t
+        }
+    }
+
+    // ---------- expressions ----------
+
     fn expr(&mut self, e: &mut Expr, want: Option<&Type>) -> Type {
         let line = e.line;
-        let int_want = want.filter(|t| t.is_int()).cloned();
+        let int_want = match want {
+            Some(Type::Maybe { inner, .. }) => Some((**inner).clone()),
+            Some(t) => Some(t.clone()),
+            None => None,
+        }
+        .filter(|t| t.is_int());
+        let mut replace: Option<ExprKind> = None;
+
         let ty = match &mut e.kind {
             ExprKind::Int(v) => match &int_want {
                 Some(t) => {
@@ -403,13 +772,16 @@ impl Checker {
                 None => Type::UntypedInt,
             },
             ExprKind::Bool(_) => Type::Bool,
+            ExprKind::NoneLit => Type::NoneVal,
             ExprKind::Str(pieces) => {
                 for p in pieces.iter_mut() {
                     if let StrPiece::Expr(x) = p {
-                        match self.expr(x, None) {
-                            Type::UntypedInt => self.settle(x, &Type::I64),
+                        let t = self.expr(x, None);
+                        match self.untyped_to_i64(x, t) {
+                            t if t.is_int() || matches!(t, Type::Bool | Type::Str | Type::ErrorVal | Type::Error) => {}
+                            t if t.can_fail() => self.error(x.line, CAN_FAIL),
                             Type::Void => self.error(x.line, "this has no value to put in a string"),
-                            _ => {}
+                            t => self.error(x.line, format!("cannot put {t} in a string")),
                         }
                     }
                 }
@@ -417,11 +789,26 @@ impl Checker {
             }
             ExprKind::Name(name) => {
                 let name = name.clone();
-                if let Some(v) = self.lookup(&name) {
-                    v.used = true;
-                    v.ty.clone()
-                } else if self.sigs.contains_key(&name) {
-                    self.error(line, format!("`{name}` is a routine; call it with `{name}()`"));
+                if let Some(t) = self.use_var(&name, line) {
+                    t
+                } else if let Some(sig) = self.sigs.get(&name).cloned() {
+                    replace = Some(ExprKind::RoutineRef(name));
+                    Type::Func(sig.params, Box::new(sig.ret))
+                } else if let Some((u, tag)) = self.variants.get(&name).cloned() {
+                    let nfields = self.unions[&u][tag as usize].fields.len();
+                    if nfields > 0 {
+                        self.error(line, format!("`{name}` needs {nfields} value(s): `{name}(...)`"));
+                        Type::Error
+                    } else {
+                        replace = Some(ExprKind::Call {
+                            callee: Box::new(Expr::new(ExprKind::Name(name), line)),
+                            args: Vec::new(),
+                            res: CallRes::Variant { union: u.clone(), tag },
+                        });
+                        Type::Named(u)
+                    }
+                } else if self.structs.contains_key(&name) {
+                    self.error(line, format!("`{name}` is a type; build one with `{name}(field: value)`"));
                     Type::Error
                 } else if self.modules.contains(&name) {
                     self.error(line, format!("`{name}` is a module"));
@@ -430,6 +817,10 @@ impl Checker {
                     self.error(line, format!("`{name}` is not declared"));
                     Type::Error
                 }
+            }
+            ExprKind::RoutineRef(name) => {
+                let sig = self.sigs[name.as_str()].clone();
+                Type::Func(sig.params, Box::new(sig.ret))
             }
             ExprKind::Unary(UnOp::Neg, x) => {
                 if let ExprKind::Int(v) = x.kind {
@@ -449,6 +840,10 @@ impl Checker {
                     let t = self.expr(x, int_want.as_ref());
                     match t {
                         Type::UntypedInt | Type::Error => t,
+                        t if t.can_fail() => {
+                            self.error(line, CAN_FAIL);
+                            Type::Error
+                        }
                         t if !t.is_int() => {
                             self.error(line, format!("`-` needs a number, found {t}"));
                             Type::Error
@@ -480,37 +875,176 @@ impl Checker {
                     self.compare(op, l, r, line)
                 }
             }
-            ExprKind::Call { path, args } => {
-                let path = path.clone();
-                self.call(&path, args, line)
+            ExprKind::Call { callee, args, res } => self.call(callee, args, res, want, line),
+            ExprKind::Method { recv, name, args, res } => {
+                let name = name.clone();
+                self.method(recv, &name, args, res, line)
             }
-            ExprKind::List(items) => {
-                for it in items.iter_mut() {
-                    self.expr(it, None);
+            ExprKind::Field(recv, name) => {
+                let name = name.clone();
+                let rt = self.expr(recv, None);
+                match &rt {
+                    Type::Error => Type::Error,
+                    Type::Named(s) if self.structs.contains_key(s) => {
+                        match self.structs[s].iter().find(|f| f.name == name) {
+                            Some(f) => f.ty.clone(),
+                            None => {
+                                self.error(line, format!("`{s}` has no field `{name}`"));
+                                Type::Error
+                            }
+                        }
+                    }
+                    t if t.can_fail() => {
+                        self.error(line, CAN_FAIL);
+                        Type::Error
+                    }
+                    t => {
+                        self.error(line, format!("{t} has no field `{name}`"));
+                        Type::Error
+                    }
                 }
-                self.error(line, "lists are only supported in `for` loops for now");
-                Type::Error
             }
+            ExprKind::Index(list, idx) => {
+                let lt = self.expr(list, None);
+                let it = self.expr(idx, None);
+                let it = self.untyped_to_i64(idx, it);
+                if !it.is_int() && it != Type::Error {
+                    self.error(idx.line, format!("an index must be an integer, found {it}"));
+                }
+                match lt {
+                    Type::List(el) => *el,
+                    Type::Error => Type::Error,
+                    t => {
+                        self.error(line, format!("can only index lists, found {t}"));
+                        Type::Error
+                    }
+                }
+            }
+            ExprKind::List(items) => self.list(items, want, line),
+            ExprKind::Try(inner) => {
+                let t = self.expr(inner, None);
+                match t {
+                    Type::Error => Type::Error,
+                    Type::Maybe { inner: it, err: true, none } => {
+                        if !self.ret.can_fail() {
+                            self.error(line, "`?` needs a routine that returns `| error`");
+                        }
+                        Type::maybe(*it, false, none)
+                    }
+                    t => {
+                        self.error(line, format!("`?` needs a value that can fail, found {t}"));
+                        Type::Error
+                    }
+                }
+            }
+            ExprKind::Catch { value, bind, handler } => self.catch(value, bind.clone(), handler, line),
+            ExprKind::With(base, args) => {
+                let bt = self.expr(base, None);
+                match &bt {
+                    Type::Named(s) if self.structs.contains_key(s) => {
+                        let s = s.clone();
+                        let fields = self.structs[&s].clone();
+                        for a in args.iter_mut() {
+                            match &a.name {
+                                Some(n) => match fields.iter().position(|f| &f.name == n) {
+                                    Some(i) => {
+                                        a.slot = i;
+                                        let ft = fields[i].ty.clone();
+                                        self.expect_ty(&mut a.value, &ft);
+                                    }
+                                    None => {
+                                        self.error(a.value.line, format!("`{s}` has no field `{n}`"));
+                                        self.expr(&mut a.value, None);
+                                    }
+                                },
+                                None => {
+                                    self.error(a.value.line, "`with` needs field names: `with (field: value)`");
+                                    self.expr(&mut a.value, None);
+                                }
+                            }
+                        }
+                        bt.clone()
+                    }
+                    Type::Error => Type::Error,
+                    t => {
+                        self.error(line, format!("`with` needs a struct, found {t}"));
+                        Type::Error
+                    }
+                }
+            }
+            ExprKind::Closure(c) => self.closure(c, want),
         };
+        if let Some(k) = replace {
+            e.kind = k;
+        }
         e.ty = ty.clone();
         ty
     }
 
+    fn list(&mut self, items: &mut [Expr], want: Option<&Type>, line: usize) -> Type {
+        let want_el = match want {
+            Some(Type::List(el)) => Some((**el).clone()),
+            _ => None,
+        };
+        if let Some(el) = want_el {
+            for it in items.iter_mut() {
+                self.expect_ty(it, &el);
+            }
+            return Type::List(Box::new(el));
+        }
+        if items.is_empty() {
+            self.error(line, "an empty list needs a type; write it like `[]i64 xs = []`");
+            return Type::Error;
+        }
+        // The first item decides the type; a leading integer literal means i64
+        // unless a later item fixes a specific integer type.
+        let mut elem: Option<Type> = None;
+        let mut saw_untyped = false;
+        let mut types = Vec::new();
+        for it in items.iter_mut() {
+            let t = self.expr(it, elem.as_ref());
+            if t == Type::UntypedInt {
+                saw_untyped = true;
+            } else if elem.is_none() && t != Type::Error {
+                elem = Some(if saw_untyped && !t.is_int() { Type::I64 } else { t.clone() });
+            }
+            types.push(t);
+        }
+        let et = elem.unwrap_or(Type::I64);
+        if et == Type::Void || et == Type::NoneVal {
+            self.error(line, "list items must have a value");
+            return Type::Error;
+        }
+        for (it, t) in items.iter_mut().zip(types) {
+            if t == Type::UntypedInt {
+                if et.is_int() {
+                    self.settle(it, &et);
+                } else {
+                    self.error(it.line, format!("list items must all be {et}, found i64"));
+                }
+            } else if t != et && t != Type::Error {
+                self.error(it.line, format!("list items must all be {et}, found {t}"));
+            }
+        }
+        Type::List(Box::new(et))
+    }
+
     fn expect_bool(&mut self, e: &mut Expr, what: &str) {
         let t = self.expr(e, Some(&Type::Bool));
-        let t = if t == Type::UntypedInt {
-            self.settle(e, &Type::I64);
-            Type::I64
-        } else {
-            t
-        };
-        if t != Type::Bool && t != Type::Error {
+        let t = self.untyped_to_i64(e, t);
+        if t.can_fail() {
+            self.error(e.line, CAN_FAIL);
+        } else if t != Type::Bool && t != Type::Error {
             self.error(e.line, format!("{what} needs bool, found {t}"));
         }
     }
 
     fn unify_numbers(&mut self, op: BinOp, l: &mut Expr, lt: &Type, r: &mut Expr, rt: &Type, line: usize) -> Type {
         let sym = op.symbol();
+        if lt.can_fail() || rt.can_fail() {
+            self.error(line, CAN_FAIL);
+            return Type::Error;
+        }
         match (lt, rt) {
             (Type::Error, _) | (_, Type::Error) => Type::Error,
             (Type::UntypedInt, Type::UntypedInt) => Type::UntypedInt,
@@ -546,12 +1080,16 @@ impl Checker {
         let sym = op.symbol();
         let lt = self.expr(l, None);
         let rt = self.expr(r, if lt.is_int() { Some(&lt) } else { None });
+        if lt.can_fail() || rt.can_fail() {
+            self.error(line, CAN_FAIL);
+            return Type::Bool;
+        }
         let t = match (&lt, &rt) {
             (Type::Error, _) | (_, Type::Error) => return Type::Bool,
             (Type::UntypedInt, Type::UntypedInt) => Type::I64,
             (Type::UntypedInt, t) | (t, Type::UntypedInt) => {
                 if !t.is_int() {
-                    self.error(line, format!("mismatched types {} and {}", lt, rt));
+                    self.error(line, format!("mismatched types {lt} and {rt}"));
                     return Type::Bool;
                 }
                 t.clone()
@@ -573,87 +1111,389 @@ impl Checker {
         Type::Bool
     }
 
-    fn call(&mut self, path: &[String], args: &mut [Expr], line: usize) -> Type {
-        if path.len() == 1 {
-            let name = &path[0];
-            if let Some(t) = Type::from_name(name) {
-                return self.conversion(t, args, line);
+    fn no_names(&mut self, args: &[Arg], what: &str) {
+        for a in args {
+            if a.name.is_some() {
+                self.error(a.value.line, format!("named arguments are only for building structs, not {what}"));
             }
-            let Some(sig) = self.sigs.get(name).cloned() else {
-                for a in args.iter_mut() {
-                    self.expr(a, None);
-                }
-                if self.lookup(name).is_some() {
-                    self.error(line, format!("`{name}` is not a routine"));
-                } else {
-                    self.error(line, format!("`{name}` is not declared"));
-                }
-                return Type::Error;
-            };
-            if args.len() != sig.params.len() {
-                let n = sig.params.len();
-                let plural = if n == 1 { "argument" } else { "arguments" };
-                self.error(line, format!("`{name}` takes {n} {plural}, got {}", args.len()));
-            }
-            for (i, a) in args.iter_mut().enumerate() {
-                match sig.params.get(i) {
-                    Some(p) => self.expect_ty(a, p),
-                    None => {
-                        self.expr(a, None);
-                    }
-                }
-            }
-            return sig.ret;
-        }
-
-        let module = &path[0];
-        let full = path.join(".");
-        if path.len() == 2 && STD_MODULES.iter().any(|(_, short)| short == module) {
-            if !self.modules.contains(module) {
-                self.error(line, format!("`{module}` is not imported"));
-                return Type::Error;
-            }
-            match (module.as_str(), path[1].as_str()) {
-                ("io", "out") | ("io", "err") => {
-                    if args.len() != 1 {
-                        self.error(line, format!("`{full}` takes 1 argument, got {}", args.len()));
-                    }
-                    for a in args.iter_mut() {
-                        self.expect_ty(a, &Type::Str);
-                    }
-                    Type::Void
-                }
-                _ => {
-                    self.error(line, format!("`{full}` does not exist"));
-                    Type::Error
-                }
-            }
-        } else if self.lookup(module).is_some() {
-            self.error(line, format!("`{full}` method calls are not supported yet"));
-            Type::Error
-        } else {
-            self.error(line, format!("`{module}` is not declared"));
-            Type::Error
         }
     }
 
-    fn conversion(&mut self, to: Type, args: &mut [Expr], line: usize) -> Type {
-        if !to.is_int() {
-            self.error(line, format!("`{to}(...)` conversion is not supported yet"));
-            return Type::Error;
+    fn check_args(&mut self, what: &str, params: &[Type], args: &mut [Arg], line: usize) {
+        self.no_names(args, what);
+        if args.len() != params.len() {
+            let n = params.len();
+            let plural = if n == 1 { "argument" } else { "arguments" };
+            self.error(line, format!("{what} takes {n} {plural}, got {}", args.len()));
         }
+        for (i, a) in args.iter_mut().enumerate() {
+            match params.get(i) {
+                Some(p) => self.expect_ty(&mut a.value, p),
+                None => {
+                    self.expr(&mut a.value, None);
+                }
+            }
+        }
+    }
+
+    fn one_arg<'x>(&mut self, name: &str, args: &'x mut [Arg], line: usize) -> Option<&'x mut Expr> {
+        self.no_names(args, &format!("`{name}`"));
         if args.len() != 1 {
-            self.error(line, format!("`{to}(...)` takes 1 argument, got {}", args.len()));
-            return Type::Error;
+            self.error(line, format!("`{name}` takes 1 argument, got {}", args.len()));
+            for a in args.iter_mut() {
+                self.expr(&mut a.value, None);
+            }
+            return None;
         }
-        let arg = &mut args[0];
+        Some(&mut args[0].value)
+    }
+
+    fn call(&mut self, callee: &mut Expr, args: &mut [Arg], res: &mut CallRes, want: Option<&Type>, line: usize) -> Type {
+        if let ExprKind::Name(name) = &callee.kind {
+            let name = name.clone();
+            if self.find(&name).is_none() {
+                if let Some(sig) = self.sigs.get(&name).cloned() {
+                    *res = CallRes::Routine(name.clone());
+                    self.check_args(&format!("`{name}`"), &sig.params, args, line);
+                    return sig.ret;
+                }
+                if let Some(t) = Type::from_name(&name) {
+                    if t.is_int() {
+                        *res = CallRes::Convert;
+                        return self.conversion(t, args, line);
+                    }
+                }
+                if self.structs.contains_key(&name) {
+                    *res = CallRes::Struct(name.clone());
+                    return self.construct(&name, args, line);
+                }
+                if let Some((u, tag)) = self.variants.get(&name).cloned() {
+                    *res = CallRes::Variant { union: u.clone(), tag };
+                    let fields = self.unions[&u][tag as usize].fields.clone();
+                    self.check_args(&format!("`{name}`"), &fields, args, line);
+                    return Type::Named(u);
+                }
+                match name.as_str() {
+                    "error" => {
+                        *res = CallRes::Builtin(Builtin::Error);
+                        if let Some(a) = self.one_arg("error", args, line) {
+                            self.expect_ty(a, &Type::Str);
+                        }
+                        return Type::ErrorVal;
+                    }
+                    "checked" | "wrap" => {
+                        let hint = match want {
+                            Some(Type::Maybe { inner, .. }) => Some((**inner).clone()),
+                            Some(t) => Some(t.clone()),
+                            None => None,
+                        }
+                        .filter(|t| t.is_int());
+                        let checked = name == "checked";
+                        *res = CallRes::Builtin(if checked { Builtin::Checked } else { Builtin::Wrap });
+                        let Some(a) = self.one_arg(&name, args, line) else { return Type::Error };
+                        let t = self.expr(a, hint.as_ref());
+                        let t = if t == Type::UntypedInt {
+                            let target = hint.unwrap_or(Type::I64);
+                            self.settle(a, &target);
+                            target
+                        } else {
+                            t
+                        };
+                        if !t.is_int() {
+                            if t != Type::Error {
+                                self.error(line, format!("`{name}` needs integer math, found {t}"));
+                            }
+                            return Type::Error;
+                        }
+                        return if checked { Type::maybe(t, true, false) } else { t };
+                    }
+                    "len" => {
+                        *res = CallRes::Builtin(Builtin::Len);
+                        let Some(a) = self.one_arg("len", args, line) else { return Type::I64 };
+                        match self.expr(a, None) {
+                            Type::List(_) | Type::Str | Type::Error => {}
+                            t => self.error(line, format!("`len` needs a list or str, found {t}")),
+                        }
+                        return Type::I64;
+                    }
+                    _ => {}
+                }
+                for a in args.iter_mut() {
+                    self.expr(&mut a.value, None);
+                }
+                self.error(line, format!("`{name}` is not declared"));
+                return Type::Error;
+            }
+        }
+
+        let ft = self.expr(callee, None);
+        match ft {
+            Type::Func(ps, r) => {
+                *res = CallRes::Closure;
+                self.check_args("this routine", &ps, args, line);
+                *r
+            }
+            Type::Error => {
+                for a in args.iter_mut() {
+                    self.expr(&mut a.value, None);
+                }
+                Type::Error
+            }
+            t => {
+                for a in args.iter_mut() {
+                    self.expr(&mut a.value, None);
+                }
+                self.error(line, format!("{t} is not a routine"));
+                Type::Error
+            }
+        }
+    }
+
+    fn construct(&mut self, name: &str, args: &mut [Arg], line: usize) -> Type {
+        let fields = self.structs[name].clone();
+        let mut seen = vec![false; fields.len()];
+        for a in args.iter_mut() {
+            match a.name.clone() {
+                None => {
+                    self.error(a.value.line, format!("build `{name}` with field names: `{name}(field: value)`"));
+                    self.expr(&mut a.value, None);
+                }
+                Some(n) => match fields.iter().position(|f| f.name == n) {
+                    Some(i) => {
+                        if seen[i] {
+                            self.error(a.value.line, format!("field `{n}` is given twice"));
+                        }
+                        seen[i] = true;
+                        a.slot = i;
+                        let ft = fields[i].ty.clone();
+                        self.expect_ty(&mut a.value, &ft);
+                    }
+                    None => {
+                        self.error(a.value.line, format!("`{name}` has no field `{n}`"));
+                        self.expr(&mut a.value, None);
+                    }
+                },
+            }
+        }
+        for (f, s) in fields.iter().zip(&seen) {
+            if !s && !f.has_default {
+                self.error(line, format!("missing field `{}`", f.name));
+            }
+        }
+        Type::Named(name.to_string())
+    }
+
+    fn conversion(&mut self, to: Type, args: &mut [Arg], line: usize) -> Type {
+        let Some(arg) = self.one_arg(&to.to_string(), args, line) else { return to };
         let from = self.expr(arg, Some(&to));
         match from {
             Type::UntypedInt => self.settle(arg, &to),
             Type::Error => {}
+            t if t.can_fail() => self.error(line, CAN_FAIL),
             t if !t.is_int() => self.error(line, format!("cannot convert {t} to {to}")),
             _ => {}
         }
         to
+    }
+
+    fn method(&mut self, recv: &mut Expr, name: &str, args: &mut [Arg], res: &mut CallRes, line: usize) -> Type {
+        if let ExprKind::Name(m) = &recv.kind {
+            let m = m.clone();
+            let is_std = STD_MODULES.iter().any(|(_, short)| *short == m);
+            if is_std && self.find(&m).is_none() {
+                if !self.modules.contains(&m) {
+                    self.error(line, format!("`{m}` is not imported"));
+                    for a in args.iter_mut() {
+                        self.expr(&mut a.value, None);
+                    }
+                    return Type::Error;
+                }
+                return match (m.as_str(), name) {
+                    ("io", "out") | ("io", "err") => {
+                        *res = CallRes::Builtin(if name == "out" { Builtin::IoOut } else { Builtin::IoErr });
+                        if let Some(a) = self.one_arg(&format!("{m}.{name}"), args, line) {
+                            let t = self.expr(a, Some(&Type::Str));
+                            match t {
+                                Type::Str | Type::ErrorVal | Type::Error => {}
+                                Type::UntypedInt => {
+                                    self.settle(a, &Type::I64);
+                                    self.error(a.line, "expected str, found i64");
+                                }
+                                t => self.mismatch(a.line, &Type::Str, &t),
+                            }
+                        }
+                        Type::Void
+                    }
+                    _ => {
+                        self.error(line, format!("`{m}.{name}` does not exist"));
+                        Type::Error
+                    }
+                };
+            }
+        }
+
+        let rt = self.expr(recv, None);
+        let rt = self.untyped_to_i64(recv, rt);
+        if rt == Type::Error {
+            for a in args.iter_mut() {
+                self.expr(&mut a.value, None);
+            }
+            return Type::Error;
+        }
+        if let Type::List(el) = &rt {
+            let el = (**el).clone();
+            if name == "map" {
+                *res = CallRes::ListMap;
+                let Some(f) = self.one_arg("map", args, line) else { return Type::Error };
+                let want = Type::Func(vec![el.clone()], Box::new(Type::Unknown));
+                return match self.expr(f, Some(&want)) {
+                    Type::Func(ps, r) if ps == vec![el.clone()] && *r != Type::Void => Type::List(r),
+                    Type::Error => Type::Error,
+                    t => {
+                        self.error(line, format!("`map` needs a routine like rn({el}) <- T, found {t}"));
+                        Type::Error
+                    }
+                };
+            }
+            if name == "filter" {
+                *res = CallRes::ListFilter;
+                let Some(f) = self.one_arg("filter", args, line) else { return Type::Error };
+                self.expect_ty(f, &Type::Func(vec![el.clone()], Box::new(Type::Bool)));
+                return rt.clone();
+            }
+        }
+        if let Some(sig) = self.sigs.get(name).cloned() {
+            if sig.params.first() == Some(&rt) {
+                *res = CallRes::Routine(name.to_string());
+                self.check_args(&format!("`{name}`"), &sig.params[1..], args, line);
+                return sig.ret;
+            }
+        }
+        for a in args.iter_mut() {
+            self.expr(&mut a.value, None);
+        }
+        if rt.can_fail() {
+            self.error(line, CAN_FAIL);
+        } else {
+            self.error(line, format!("{rt} has no method `{name}`"));
+        }
+        Type::Error
+    }
+
+    fn catch(&mut self, value: &mut Expr, bind: Option<String>, handler: &mut Handler, line: usize) -> Type {
+        let vt = self.expr(value, None);
+        let (inner, none) = match vt {
+            Type::Error => (Type::Error, false),
+            Type::Maybe { inner, err: true, none } => (*inner, none),
+            t => {
+                self.error(line, format!("`catch` needs a value that can fail, found {t}"));
+                (Type::Error, false)
+            }
+        };
+        let result = Type::maybe(inner, false, none);
+        self.scopes.push(Vec::new());
+        if let Some(b) = &bind {
+            self.declare(b, Type::ErrorVal, false, line);
+        }
+        match handler {
+            Handler::Value(fb) => {
+                if result == Type::Void {
+                    self.error(line, "this value has nothing to replace; use `catch (e) { ... }`");
+                    self.expr(fb, None);
+                } else if result != Type::Error {
+                    self.expect_ty(fb, &result);
+                } else {
+                    self.expr(fb, None);
+                }
+            }
+            Handler::Block(b) => {
+                self.block(b);
+                if !result.is_voidish() && result != Type::Error && !terminates(b) {
+                    self.error(line, "this `catch` block must end with `return`, or give a value with `catch -> value`");
+                }
+            }
+        }
+        self.pop_scope();
+        result
+    }
+
+    fn closure(&mut self, c: &mut Closure, want: Option<&Type>) -> Type {
+        let line_of_body = match &c.body {
+            ClosureBody::Expr(e) => e.line,
+            ClosureBody::Block(b) => b.first().map(|s| s.line).unwrap_or(0),
+        };
+        let wf = match want {
+            Some(Type::Func(ps, r)) if ps.len() == c.params.len() => Some((ps.clone(), (**r).clone())),
+            _ => None,
+        };
+        let mut ptys = Vec::new();
+        for (i, (pname, pty)) in c.params.iter_mut().enumerate() {
+            let t = match pty.clone() {
+                Some(t) => {
+                    self.valid_type(&t, line_of_body, false);
+                    t
+                }
+                None => match &wf {
+                    Some((ps, _)) => ps[i].clone(),
+                    None => {
+                        self.error(line_of_body, format!("can't tell the type of `{pname}`; write it like `rn(i64 {pname}) -> ...`"));
+                        Type::Error
+                    }
+                },
+            };
+            *pty = Some(t.clone());
+            ptys.push(t);
+        }
+        let declared_ret = c.ret.clone().or_else(|| wf.as_ref().map(|w| w.1.clone()).filter(|r| *r != Type::Unknown));
+
+        let base = self.scopes.len();
+        let mut params_scope = Vec::new();
+        for ((n, _), t) in c.params.iter().zip(&ptys) {
+            if self.find(n).is_some() {
+                self.error(line_of_body, format!("`{n}` is already declared"));
+            }
+            params_scope.push(Var { name: n.clone(), ty: t.clone(), mutable: false, param: true, used: true, changed: false, line: line_of_body });
+        }
+        self.scopes.push(params_scope);
+        self.closures.push(ClosureCtx { base, captures: Vec::new() });
+        let saved_ret = std::mem::replace(&mut self.ret, declared_ret.clone().unwrap_or(Type::Unknown));
+
+        let ret = match &mut c.body {
+            ClosureBody::Expr(e) => match &declared_ret {
+                Some(r) => {
+                    if *r == Type::Void {
+                        self.expr(e, None);
+                    } else {
+                        self.expect_ty(e, r);
+                    }
+                    r.clone()
+                }
+                None => {
+                    let t = self.expr(e, None);
+                    match self.untyped_to_i64(e, t) {
+                        Type::NoneVal => {
+                            self.error(e.line, "`none` needs a type here");
+                            Type::Error
+                        }
+                        t => t,
+                    }
+                }
+            },
+            ClosureBody::Block(b) => {
+                let r = declared_ret.unwrap_or(Type::Void);
+                self.block(b);
+                if !r.is_voidish() && !terminates(b) {
+                    self.error(line_of_body, format!("this routine can end without returning {r}"));
+                }
+                r
+            }
+        };
+
+        self.ret = saved_ret;
+        let ctx = self.closures.pop().expect("closure");
+        self.scopes.pop();
+        c.captures = ctx.captures;
+        c.ret = Some(ret.clone());
+        Type::Func(ptys, Box::new(ret))
     }
 }

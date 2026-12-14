@@ -1,0 +1,15 @@
+# expect-output:
+# step one
+# expect-exit: 1
+# expect-stderr: error: disk is full
+import std.io
+
+rn save <- void | error {
+    return error("disk is full")
+}
+
+rn main <- void | error {
+    io.out("step one")
+    save()?
+    io.out("never")
+}

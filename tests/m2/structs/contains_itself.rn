@@ -1,0 +1,7 @@
+type Node {             # error: `Node` contains itself
+    i64 value
+    Node next
+}
+
+rn main {
+}

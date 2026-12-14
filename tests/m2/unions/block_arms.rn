@@ -1,0 +1,17 @@
+# expect-output:
+# pausing
+# for 5s
+import std.io
+
+type Cmd = Stop | Pause(i64 secs) | Resize(u32 workers)
+
+rn main {
+    cmd = Pause(5)
+    match cmd {
+        Pause(s) -> {
+            io.out("pausing")
+            io.out("for ${s}s")
+        }
+        _ -> io.out("other")
+    }
+}

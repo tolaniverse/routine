@@ -1,0 +1,8 @@
+import std.io
+
+rn main {
+    mut total = 0
+    add = rn(i64 n) -> n + total    # error: closures can't capture `mut` variable `total`
+    total = add(1)
+    io.out("$total")
+}

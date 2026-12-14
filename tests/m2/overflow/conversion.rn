@@ -1,0 +1,7 @@
+# expect-crash: overflow
+import std.io
+
+rn main {
+    big = 300
+    io.out("${i8(big)}")
+}

@@ -1,0 +1,17 @@
+# expect-output:
+# not there
+import std.io
+
+rn lookup(str key) <- i64 | error | none {
+    if key == "" {
+        return error("bad key")
+    }
+    return none
+}
+
+rn main <- void | error {
+    match lookup("x")? {
+        i64 v -> io.out("found $v")
+        none  -> io.out("not there")
+    }
+}

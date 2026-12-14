@@ -1,0 +1,7 @@
+# expect-crash: division by zero
+import std.io
+
+rn main {
+    z = 0
+    io.out("${10 / z}")
+}

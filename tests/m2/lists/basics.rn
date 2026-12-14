@@ -1,0 +1,14 @@
+# expect-output:
+# 3 10 30
+# 10
+# 20
+# 30
+import std.io
+
+rn main {
+    []i64 xs = [10, 20, 30]
+    io.out("${len(xs)} ${xs[0]} ${xs[2]}")
+    for x in xs {
+        io.out("$x")
+    }
+}

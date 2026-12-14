@@ -1,0 +1,12 @@
+import std.io
+
+rn parse_port(i64 n) <- u16 | error {
+    if n > 65535 {
+        return error("port out of range: $n")
+    }
+    return u16(n)
+}
+
+rn main {
+    parse_port(1)           # error: this can fail
+}

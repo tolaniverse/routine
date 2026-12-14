@@ -1,0 +1,6 @@
+import std.io
+
+rn main {
+    f = rn(n) -> n + 1      # error: can't tell the type of `n`
+    io.out("${f(1)}")
+}

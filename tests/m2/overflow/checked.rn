@@ -1,0 +1,18 @@
+# expect-output:
+# 12
+# failed: overflow
+import std.io
+
+rn double(i8 x, i8 y) <- i8 | error {
+    return checked((x ** 2) * y)?
+}
+
+rn main {
+    a = double(2, 3) catch -> 0
+    io.out("$a")
+    b = double(12, 1) catch (e) {
+        io.out("failed: $e")
+        return
+    }
+    io.out("never $b")
+}

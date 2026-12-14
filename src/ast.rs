@@ -1,4 +1,4 @@
-//! Syntax tree. The checker fills in the `ty` fields.
+//! Syntax tree. The checker fills in `ty`, `coerce`, and the resolution fields.
 
 use std::fmt;
 
@@ -15,8 +15,19 @@ pub enum Type {
     Bool,
     Str,
     Void,
+    /// The `error` type.
+    ErrorVal,
+    /// The type of the `none` literal.
+    NoneVal,
+    /// `T | error`, `T | none`, `T | error | none`.
+    Maybe { inner: Box<Type>, err: bool, none: bool },
+    /// A user struct or union.
+    Named(String),
+    /// `[]T`
+    List(Box<Type>),
+    /// `rn(A, B) <- R`
+    Func(Vec<Type>, Box<Type>),
     /// An integer literal (or arithmetic on literals) whose type isn't fixed yet.
-    /// Settles to the type its context needs, or `i64`.
     UntypedInt,
     /// Not checked yet.
     Unknown,
@@ -25,6 +36,7 @@ pub enum Type {
 }
 
 impl Type {
+    /// Built-in type names.
     pub fn from_name(name: &str) -> Option<Type> {
         Some(match name {
             "i8" => Type::I8,
@@ -38,8 +50,18 @@ impl Type {
             "bool" => Type::Bool,
             "str" => Type::Str,
             "void" => Type::Void,
+            "error" => Type::ErrorVal,
             _ => return None,
         })
+    }
+
+    /// `inner | error | none`, collapsing to `inner` when neither flag is set.
+    pub fn maybe(inner: Type, err: bool, none: bool) -> Type {
+        if !err && !none {
+            inner
+        } else {
+            Type::Maybe { inner: Box::new(inner), err, none }
+        }
     }
 
     pub fn is_int(&self) -> bool {
@@ -51,6 +73,19 @@ impl Type {
 
     pub fn is_signed(&self) -> bool {
         matches!(self, Type::I8 | Type::I16 | Type::I32 | Type::I64)
+    }
+
+    pub fn can_fail(&self) -> bool {
+        matches!(self, Type::Maybe { err: true, .. })
+    }
+
+    /// `void` or `void | ...`: a routine returning this may end without `return`.
+    pub fn is_voidish(&self) -> bool {
+        match self {
+            Type::Void => true,
+            Type::Maybe { inner, .. } => **inner == Type::Void,
+            _ => false,
+        }
     }
 
     /// Inclusive value range of an integer type.
@@ -68,49 +103,59 @@ impl Type {
         }
     }
 
-    pub fn name(&self) -> &'static str {
+    /// Short name used in runtime helper names (`rt_add_i8`).
+    pub fn int_name(&self) -> &'static str {
         match self {
             Type::I8 => "i8",
             Type::I16 => "i16",
             Type::I32 => "i32",
-            Type::I64 | Type::UntypedInt => "i64",
             Type::U8 => "u8",
             Type::U16 => "u16",
             Type::U32 => "u32",
             Type::U64 => "u64",
-            Type::Bool => "bool",
-            Type::Str => "str",
-            Type::Void => "void",
-            Type::Unknown | Type::Error => "<error>",
-        }
-    }
-
-    pub fn c(&self) -> &'static str {
-        match self {
-            Type::I8 => "int8_t",
-            Type::I16 => "int16_t",
-            Type::I32 => "int32_t",
-            Type::I64 | Type::UntypedInt | Type::Unknown | Type::Error => "int64_t",
-            Type::U8 => "uint8_t",
-            Type::U16 => "uint16_t",
-            Type::U32 => "uint32_t",
-            Type::U64 => "uint64_t",
-            Type::Bool => "bool",
-            Type::Str => "rt_str",
-            Type::Void => "void",
+            _ => "i64",
         }
     }
 }
 
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
+        match self {
+            Type::Bool => f.write_str("bool"),
+            Type::Str => f.write_str("str"),
+            Type::Void => f.write_str("void"),
+            Type::ErrorVal => f.write_str("error"),
+            Type::NoneVal => f.write_str("none"),
+            Type::Maybe { inner, err, none } => {
+                write!(f, "{inner}")?;
+                if *err {
+                    f.write_str(" | error")?;
+                }
+                if *none {
+                    f.write_str(" | none")?;
+                }
+                Ok(())
+            }
+            Type::Named(n) => f.write_str(n),
+            Type::List(t) => write!(f, "[]{t}"),
+            Type::Func(ps, r) => {
+                let ps: Vec<String> = ps.iter().map(|p| p.to_string()).collect();
+                write!(f, "rn({})", ps.join(", "))?;
+                if **r != Type::Void {
+                    write!(f, " <- {r}")?;
+                }
+                Ok(())
+            }
+            Type::Unknown | Type::Error => f.write_str("<error>"),
+            t => f.write_str(t.int_name()),
+        }
     }
 }
 
 #[derive(Debug)]
 pub struct Program {
     pub imports: Vec<Import>,
+    pub types: Vec<TypeDecl>,
     pub routines: Vec<Routine>,
 }
 
@@ -121,6 +166,34 @@ pub struct Import {
 }
 
 #[derive(Debug)]
+pub struct TypeDecl {
+    pub name: String,
+    pub kind: TypeDeclKind,
+    pub line: usize,
+}
+
+#[derive(Debug)]
+pub enum TypeDeclKind {
+    Struct(Vec<Field>),
+    Union(Vec<Variant>),
+}
+
+#[derive(Debug)]
+pub struct Field {
+    pub name: String,
+    pub ty: Type,
+    pub default: Option<Expr>,
+    pub line: usize,
+}
+
+#[derive(Debug)]
+pub struct Variant {
+    pub name: String,
+    pub fields: Vec<Param>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct Param {
     pub name: String,
     pub ty: Type,
@@ -148,12 +221,12 @@ pub enum StmtKind {
     /// `mut x = e`, `i8 x = e`, `mut i8 x = e`. `ty` is filled in when inferred.
     Let { name: String, mutable: bool, ty: Option<Type>, value: Expr },
     /// `x = e`: changes `x` if it exists, otherwise declares it.
-    /// The checker sets `declares` and `ty`.
     AssignOrLet { name: String, value: Expr, declares: bool, ty: Type },
     Expr(Expr),
     Return(Option<Expr>),
     If { cond: Expr, then: Block, els: Option<Block> },
     For { var: String, iter: Iter, body: Block, var_ty: Type },
+    Match { subject: Expr, arms: Vec<Arm>, exhaustive: bool },
 }
 
 #[derive(Debug)]
@@ -163,15 +236,41 @@ pub enum Iter {
 }
 
 #[derive(Debug)]
+pub struct Arm {
+    pub pat: Pattern,
+    pub body: Block,
+    pub line: usize,
+    /// Filled by the checker: the tag this arm matches, and binding types.
+    pub tag: u32,
+    pub bind_tys: Vec<Type>,
+}
+
+#[derive(Debug)]
+pub enum Pattern {
+    /// `_`
+    Wild,
+    /// `Stop`, `Pause(d)`
+    Variant { name: String, binds: Vec<String> },
+    /// `Page p` (the value case of a `| none` / `| error` type)
+    Typed { ty: Type, bind: String },
+    /// `none`
+    None,
+    /// `error e`
+    Error(String),
+}
+
+#[derive(Debug)]
 pub struct Expr {
     pub kind: ExprKind,
     pub line: usize,
     pub ty: Type,
+    /// Set by the checker when the value must be widened, e.g. `i64` into `i64 | error`.
+    pub coerce: Option<Type>,
 }
 
 impl Expr {
     pub fn new(kind: ExprKind, line: usize) -> Expr {
-        Expr { kind, line, ty: Type::Unknown }
+        Expr { kind, line, ty: Type::Unknown, coerce: None }
     }
 }
 
@@ -225,16 +324,86 @@ impl BinOp {
 }
 
 #[derive(Debug)]
+pub struct Arg {
+    pub name: Option<String>,
+    pub value: Expr,
+    /// Struct field index, filled by the checker for named arguments.
+    pub slot: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Builtin {
+    Error,
+    Checked,
+    Wrap,
+    Len,
+    IoOut,
+    IoErr,
+}
+
+/// What a call resolved to. Filled by the checker.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallRes {
+    Unresolved,
+    /// A named routine. For method calls the receiver is the first argument.
+    Routine(String),
+    /// Integer conversion like `i32(x)`.
+    Convert,
+    /// Building a struct.
+    Struct(String),
+    /// Building a union value.
+    Variant { union: String, tag: u32 },
+    /// Calling a routine value.
+    Closure,
+    Builtin(Builtin),
+    ListMap,
+    ListFilter,
+}
+
+#[derive(Debug)]
+pub enum Handler {
+    /// `catch (e) -> value`
+    Value(Box<Expr>),
+    /// `catch (e) { ... }`
+    Block(Block),
+}
+
+#[derive(Debug)]
+pub enum ClosureBody {
+    Expr(Box<Expr>),
+    Block(Block),
+}
+
+#[derive(Debug)]
+pub struct Closure {
+    /// Parameter names and (possibly inferred) types.
+    pub params: Vec<(String, Option<Type>)>,
+    pub ret: Option<Type>,
+    pub body: ClosureBody,
+    /// Filled by the checker: outer variables copied into the closure.
+    pub captures: Vec<(String, Type)>,
+}
+
+#[derive(Debug)]
 pub enum ExprKind {
     Int(u128),
     Bool(bool),
     Str(Vec<StrPiece>),
     Name(String),
+    /// A named routine used as a value. Set by the checker.
+    RoutineRef(String),
+    NoneLit,
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
-    /// `f(args)` or `io.out(args)`.
-    Call { path: Vec<String>, args: Vec<Expr> },
+    Call { callee: Box<Expr>, args: Vec<Arg>, res: CallRes },
+    Method { recv: Box<Expr>, name: String, args: Vec<Arg>, res: CallRes },
+    Field(Box<Expr>, String),
+    Index(Box<Expr>, Box<Expr>),
     List(Vec<Expr>),
+    Try(Box<Expr>),
+    Catch { value: Box<Expr>, bind: Option<String>, handler: Handler },
+    With(Box<Expr>, Vec<Arg>),
+    Closure(Box<Closure>),
 }
 
 #[derive(Debug)]

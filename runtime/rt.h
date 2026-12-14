@@ -3,6 +3,7 @@
 #define ROUTINE_RT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
@@ -11,6 +12,17 @@ typedef struct {
 } rt_str;
 
 #define RT_STR(lit, n) ((rt_str){(lit), (n)})
+
+/* The `error` type. */
+typedef struct {
+    rt_str msg;
+} rt_error;
+
+/* A routine value: function pointer plus captured environment (or NULL). */
+typedef struct {
+    void (*fn)(void);
+    void *env;
+} rt_fn;
 
 /* Crashes print `crash: <kind> (line N)` to stderr and exit with code 101. */
 _Noreturn void rt_crash(const char *kind, int line);
@@ -27,7 +39,25 @@ rt_str rt_str_from_bool(bool v);
 rt_str rt_str_concat(int64_t n, const rt_str *parts);
 bool rt_str_eq(rt_str a, rt_str b);
 
-/* Checked integer arithmetic (decision 8: overflow crashes). */
+/* Error for a failed `checked(...)`: 1 overflow, 2 division by zero, 3 negative exponent. */
+rt_error rt_arith_error(int code);
+/* An error returned from `main`: prints `error: <msg>` to stderr. */
+void rt_report_error(rt_error e);
+
+static inline int64_t rt_index(int64_t i, int64_t len, int line) {
+    if (i < 0 || i >= len) rt_crash("index out of bounds", line);
+    return i;
+}
+
+#define RT_FAIL(f, code) \
+    do {                 \
+        if (!*(f)) *(f) = (code); \
+    } while (0)
+
+/* Integer arithmetic in three modes (decision 8):
+ *   rt_op_T   crash on overflow (default)
+ *   rt_cop_T  inside checked(...): record the failure in *f
+ *   rt_wop_T  inside wrap(...): wrap around */
 #define RT_INT_OPS(T, N, MIN, SIGNED)                                                   \
     static inline T rt_add_##N(T a, T b, int line) {                                    \
         T r;                                                                            \
@@ -66,6 +96,102 @@ bool rt_str_eq(rt_str a, rt_str b);
             if (b & 1) r = rt_mul_##N(r, a, line);                                      \
             b = (T)(b >> 1);                                                            \
             if (b > 0) a = rt_mul_##N(a, a, line);                                      \
+        }                                                                               \
+        return r;                                                                       \
+    }                                                                                   \
+    static inline T rt_cadd_##N(T a, T b, int *f) {                                     \
+        T r;                                                                            \
+        if (__builtin_add_overflow(a, b, &r)) RT_FAIL(f, 1);                            \
+        return r;                                                                       \
+    }                                                                                   \
+    static inline T rt_csub_##N(T a, T b, int *f) {                                     \
+        T r;                                                                            \
+        if (__builtin_sub_overflow(a, b, &r)) RT_FAIL(f, 1);                            \
+        return r;                                                                       \
+    }                                                                                   \
+    static inline T rt_cmul_##N(T a, T b, int *f) {                                     \
+        T r;                                                                            \
+        if (__builtin_mul_overflow(a, b, &r)) RT_FAIL(f, 1);                            \
+        return r;                                                                       \
+    }                                                                                   \
+    static inline T rt_cneg_##N(T a, int *f) {                                          \
+        T r;                                                                            \
+        if (__builtin_sub_overflow((T)0, a, &r)) RT_FAIL(f, 1);                         \
+        return r;                                                                       \
+    }                                                                                   \
+    static inline T rt_cdiv_##N(T a, T b, int *f) {                                     \
+        if (b == 0) {                                                                   \
+            RT_FAIL(f, 2);                                                              \
+            return 0;                                                                   \
+        }                                                                               \
+        if (SIGNED && a == (T)(MIN) && b == (T)-1) {                                    \
+            RT_FAIL(f, 1);                                                              \
+            return a;                                                                   \
+        }                                                                               \
+        return (T)(a / b);                                                              \
+    }                                                                                   \
+    static inline T rt_cmod_##N(T a, T b, int *f) {                                     \
+        if (b == 0) {                                                                   \
+            RT_FAIL(f, 2);                                                              \
+            return 0;                                                                   \
+        }                                                                               \
+        if (SIGNED && b == (T)-1) return 0;                                             \
+        return (T)(a % b);                                                              \
+    }                                                                                   \
+    static inline T rt_cpow_##N(T a, T b, int *f) {                                     \
+        if (SIGNED && b < (T)0) {                                                       \
+            RT_FAIL(f, 3);                                                              \
+            return 0;                                                                   \
+        }                                                                               \
+        T r = 1;                                                                        \
+        while (b > 0) {                                                                 \
+            if (b & 1) r = rt_cmul_##N(r, a, f);                                        \
+            b = (T)(b >> 1);                                                            \
+            if (b > 0) a = rt_cmul_##N(a, a, f);                                        \
+        }                                                                               \
+        return r;                                                                       \
+    }                                                                                   \
+    static inline T rt_wadd_##N(T a, T b, int line) {                                   \
+        (void)line;                                                                     \
+        T r;                                                                            \
+        __builtin_add_overflow(a, b, &r);                                               \
+        return r;                                                                       \
+    }                                                                                   \
+    static inline T rt_wsub_##N(T a, T b, int line) {                                   \
+        (void)line;                                                                     \
+        T r;                                                                            \
+        __builtin_sub_overflow(a, b, &r);                                               \
+        return r;                                                                       \
+    }                                                                                   \
+    static inline T rt_wmul_##N(T a, T b, int line) {                                   \
+        (void)line;                                                                     \
+        T r;                                                                            \
+        __builtin_mul_overflow(a, b, &r);                                               \
+        return r;                                                                       \
+    }                                                                                   \
+    static inline T rt_wneg_##N(T a, int line) {                                        \
+        (void)line;                                                                     \
+        T r;                                                                            \
+        __builtin_sub_overflow((T)0, a, &r);                                            \
+        return r;                                                                       \
+    }                                                                                   \
+    static inline T rt_wdiv_##N(T a, T b, int line) {                                   \
+        if (b == 0) rt_crash("division by zero", line);                                 \
+        if (SIGNED && a == (T)(MIN) && b == (T)-1) return a;                            \
+        return (T)(a / b);                                                              \
+    }                                                                                   \
+    static inline T rt_wmod_##N(T a, T b, int line) {                                   \
+        if (b == 0) rt_crash("division by zero", line);                                 \
+        if (SIGNED && b == (T)-1) return 0;                                             \
+        return (T)(a % b);                                                              \
+    }                                                                                   \
+    static inline T rt_wpow_##N(T a, T b, int line) {                                   \
+        if (SIGNED && b < (T)0) rt_crash("negative exponent", line);                    \
+        T r = 1;                                                                        \
+        while (b > 0) {                                                                 \
+            if (b & 1) r = rt_wmul_##N(r, a, line);                                     \
+            b = (T)(b >> 1);                                                            \
+            if (b > 0) a = rt_wmul_##N(a, a, line);                                     \
         }                                                                               \
         return r;                                                                       \
     }

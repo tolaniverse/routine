@@ -17,6 +17,9 @@ pub enum Tok {
     LBracket,
     RBracket,
     Comma,
+    Colon,
+    Pipe,
+    Question,
     Dot,
     DotDot,
     Semi,
@@ -55,6 +58,11 @@ pub enum Kw {
     Not,
     True,
     False,
+    Type,
+    Match,
+    With,
+    None,
+    Catch,
 }
 
 /// A piece of a string literal: plain text, `$name`, or `${code}`.
@@ -71,10 +79,7 @@ pub struct Token {
     pub line: usize,
 }
 
-const RESERVED: &[&str] = &[
-    "spawn", "restart", "catch", "first", "type", "match", "with", "none", "uses", "error",
-    "inbox", "break", "continue",
-];
+const RESERVED: &[&str] = &["spawn", "restart", "first", "uses", "inbox", "break", "continue"];
 
 fn keyword(word: &str) -> Option<Kw> {
     Some(match word {
@@ -92,6 +97,11 @@ fn keyword(word: &str) -> Option<Kw> {
         "not" => Kw::Not,
         "true" => Kw::True,
         "false" => Kw::False,
+        "type" => Kw::Type,
+        "match" => Kw::Match,
+        "with" => Kw::With,
+        "none" => Kw::None,
+        "catch" => Kw::Catch,
         _ => return None,
     })
 }
@@ -113,7 +123,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut out: Vec<Token> = Vec::new();
     let mut i = 0;
     let mut line = 1;
-    let mut depth: i32 = 0;
+    // Innermost open bracket decides whether newlines end statements:
+    // inside `(` or `[` they don't; inside `{` (or at top level) they do.
+    let mut brackets: Vec<char> = Vec::new();
 
     let push = |out: &mut Vec<Token>, tok: Tok, line: usize| out.push(Token { tok, line });
 
@@ -123,7 +135,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
         match ch {
             '\n' => {
                 let last_is_sep = matches!(out.last(), None | Some(Token { tok: Tok::Newline, .. }));
-                if depth == 0 && !last_is_sep {
+                let in_parens = matches!(brackets.last(), Some('(') | Some('['));
+                if !in_parens && !last_is_sep {
                     push(&mut out, Tok::Newline, line);
                 }
                 line += 1;
@@ -198,24 +211,30 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                     ('%', _) => (Tok::Percent, 1),
                     ('.', _) => (Tok::Dot, 1),
                     (',', _) => (Tok::Comma, 1),
+                    (':', _) => (Tok::Colon, 1),
+                    ('|', _) => (Tok::Pipe, 1),
+                    ('?', _) => (Tok::Question, 1),
                     (';', _) => (Tok::Semi, 1),
-                    ('{', _) => (Tok::LBrace, 1),
-                    ('}', _) => (Tok::RBrace, 1),
+                    ('{', _) => {
+                        brackets.push('{');
+                        (Tok::LBrace, 1)
+                    }
                     ('(', _) => {
-                        depth += 1;
+                        brackets.push('(');
                         (Tok::LParen, 1)
                     }
-                    (')', _) => {
-                        depth -= 1;
-                        (Tok::RParen, 1)
-                    }
                     ('[', _) => {
-                        depth += 1;
+                        brackets.push('[');
                         (Tok::LBracket, 1)
                     }
-                    (']', _) => {
-                        depth -= 1;
-                        (Tok::RBracket, 1)
+                    ('}', _) | (')', _) | (']', _) => {
+                        brackets.pop();
+                        let tok = match ch {
+                            '}' => Tok::RBrace,
+                            ')' => Tok::RParen,
+                            _ => Tok::RBracket,
+                        };
+                        (tok, 1)
                     }
                     _ => return Err(err(line, format!("unexpected character `{ch}`"))),
                 };

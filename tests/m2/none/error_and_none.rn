@@ -1,0 +1,25 @@
+# expect-output:
+# found 7
+# not there
+# failed: bad key
+import std.io
+
+rn lookup(str key) <- i64 | error | none {
+    if key == "" {
+        return error("bad key")
+    }
+    if key == "seven" {
+        return 7
+    }
+    return none
+}
+
+rn main {
+    for k in ["seven", "eight", ""] {
+        match lookup(k) {
+            i64 v   -> io.out("found $v")
+            none    -> io.out("not there")
+            error e -> io.out("failed: $e")
+        }
+    }
+}

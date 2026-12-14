@@ -42,9 +42,9 @@ See [tests/README.md](tests/README.md).
 
 | Milestone | Scope | Status |
 |---|---|---|
-| 1 | Variables, `mut`, integers, strings, `if`, `for`, routines | Done (41/41 tests) |
-| 2 | Errors, overflow helpers, structs, unions, `match`, closures | Next |
-| 3 | `spawn { }`, per-routine memory | |
+| 1 | Variables, `mut`, integers, strings, `if`, `for`, routines | Done (41 tests) |
+| 2 | Errors, `checked`/`wrap`, structs, unions, `match`, `\| none`, lists, closures | Done (56 tests) |
+| 3 | `spawn { }`, per-routine memory | Next |
 | 4 | Inboxes, `first`, supervision | |
 | 5 | Capabilities, `routine doc` | |
 

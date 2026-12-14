@@ -1,0 +1,12 @@
+# expect-output:
+# division by zero
+import std.io
+
+rn main {
+    z = 0
+    r = checked(10 / z) catch (e) {
+        io.out("$e")
+        return
+    }
+    io.out("never $r")
+}

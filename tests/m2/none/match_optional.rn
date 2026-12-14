@@ -1,0 +1,26 @@
+# expect-output:
+# bob is at 1
+# eve is missing
+import std.io
+
+rn find([]str names, str want) <- i64 | none {
+    for i in 0..len(names) {
+        if names[i] == want {
+            return i
+        }
+    }
+    return none
+}
+
+rn show([]str names, str who) {
+    match find(names, who) {
+        i64 i -> io.out("$who is at $i")
+        none  -> io.out("$who is missing")
+    }
+}
+
+rn main {
+    names = ["ada", "bob", "cy"]
+    show(names, "bob")
+    show(names, "eve")
+}

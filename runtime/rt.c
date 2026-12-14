@@ -80,6 +80,22 @@ rt_str rt_str_concat(int64_t n, const rt_str *parts) {
     return (rt_str){p, len};
 }
 
+rt_error rt_arith_error(int code) {
+    switch (code) {
+    case 1: return (rt_error){RT_STR("overflow", 8)};
+    case 2: return (rt_error){RT_STR("division by zero", 16)};
+    case 3: return (rt_error){RT_STR("negative exponent", 17)};
+    default: return (rt_error){RT_STR("", 0)};
+    }
+}
+
+void rt_report_error(rt_error e) {
+    fflush(stdout);
+    fputs("error: ", stderr);
+    fwrite(e.msg.ptr, 1, (size_t)e.msg.len, stderr);
+    fputc('\n', stderr);
+}
+
 bool rt_str_eq(rt_str a, rt_str b) {
     return a.len == b.len && memcmp(a.ptr, b.ptr, (size_t)a.len) == 0;
 }

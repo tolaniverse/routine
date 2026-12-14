@@ -1,0 +1,8 @@
+# expect-crash: overflow
+import std.io
+
+rn main {
+    i64 a = -9223372036854775808
+    b = -1
+    io.out("${a / b}")
+}

@@ -1,0 +1,6 @@
+import std.io
+
+rn main {
+    xs = [1, "two"]         # error: list items must all be i64, found str
+    io.out("${len(xs)}")
+}

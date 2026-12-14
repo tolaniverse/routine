@@ -1,7 +1,8 @@
 //! Tokens -> syntax tree. Stops at the first syntax error.
 //!
 //! Precedence, lowest to highest:
-//!   or < and < not < comparison < + - < * / % < unary - < ** (right-assoc) < call
+//!   catch < or < and < not < comparison < + - < * / % < unary - < ** (right-assoc)
+//!   < postfix (call, .field, .method(), [index], ?, with) < primary
 
 use crate::ast::*;
 use crate::compiler::Diagnostic;
@@ -24,46 +25,44 @@ fn err<T>(line: usize, message: impl Into<String>) -> PResult<T> {
 }
 
 fn describe(t: &Tok) -> String {
-    match t {
-        Tok::Ident(n) => format!("`{n}`"),
-        Tok::Int(v) => format!("`{v}`"),
-        Tok::Str(_) => "a string".into(),
-        Tok::Kw(k) => format!("`{}`", format!("{k:?}").to_lowercase()),
-        Tok::Reserved(w) => format!("`{w}`"),
-        Tok::Newline => "end of line".into(),
-        Tok::Eof => "end of file".into(),
-        other => {
-            let s = match other {
-                Tok::LParen => "(",
-                Tok::RParen => ")",
-                Tok::LBrace => "{",
-                Tok::RBrace => "}",
-                Tok::LBracket => "[",
-                Tok::RBracket => "]",
-                Tok::Comma => ",",
-                Tok::Dot => ".",
-                Tok::DotDot => "..",
-                Tok::Semi => ";",
-                Tok::Assign => "=",
-                Tok::Eq => "==",
-                Tok::Ne => "!=",
-                Tok::Lt => "<",
-                Tok::Le => "<=",
-                Tok::Gt => ">",
-                Tok::Ge => ">=",
-                Tok::Plus => "+",
-                Tok::Minus => "-",
-                Tok::Star => "*",
-                Tok::StarStar => "**",
-                Tok::Slash => "/",
-                Tok::Percent => "%",
-                Tok::LArrow => "<-",
-                Tok::RArrow => "->",
-                _ => "?",
-            };
-            format!("`{s}`")
-        }
-    }
+    let s = match t {
+        Tok::Ident(n) => return format!("`{n}`"),
+        Tok::Int(v) => return format!("`{v}`"),
+        Tok::Str(_) => return "a string".into(),
+        Tok::Kw(k) => return format!("`{}`", format!("{k:?}").to_lowercase()),
+        Tok::Reserved(w) => return format!("`{w}`"),
+        Tok::Newline => return "end of line".into(),
+        Tok::Eof => return "end of file".into(),
+        Tok::LParen => "(",
+        Tok::RParen => ")",
+        Tok::LBrace => "{",
+        Tok::RBrace => "}",
+        Tok::LBracket => "[",
+        Tok::RBracket => "]",
+        Tok::Comma => ",",
+        Tok::Colon => ":",
+        Tok::Pipe => "|",
+        Tok::Question => "?",
+        Tok::Dot => ".",
+        Tok::DotDot => "..",
+        Tok::Semi => ";",
+        Tok::Assign => "=",
+        Tok::Eq => "==",
+        Tok::Ne => "!=",
+        Tok::Lt => "<",
+        Tok::Le => "<=",
+        Tok::Gt => ">",
+        Tok::Ge => ">=",
+        Tok::Plus => "+",
+        Tok::Minus => "-",
+        Tok::Star => "*",
+        Tok::StarStar => "**",
+        Tok::Slash => "/",
+        Tok::Percent => "%",
+        Tok::LArrow => "<-",
+        Tok::RArrow => "->",
+    };
+    format!("`{s}`")
 }
 
 impl Parser {
@@ -115,6 +114,12 @@ impl Parser {
         }
     }
 
+    fn skip_newlines(&mut self) {
+        while self.peek() == &Tok::Newline {
+            self.bump();
+        }
+    }
+
     fn skip_separators(&mut self) {
         while matches!(self.peek(), Tok::Newline | Tok::Semi) {
             self.bump();
@@ -129,12 +134,15 @@ impl Parser {
                 Ok(())
             }
             Tok::RBrace | Tok::Eof => Ok(()),
+            Tok::Assign => err(self.line(), "only variables can be changed; to change a field, use `with`"),
             other => err(self.line(), format!("expected end of line, found {}", describe(other))),
         }
     }
 
+    // ---------- top level ----------
+
     fn program(&mut self) -> PResult<Program> {
-        let mut prog = Program { imports: Vec::new(), routines: Vec::new() };
+        let mut prog = Program { imports: Vec::new(), types: Vec::new(), routines: Vec::new() };
         self.skip_separators();
         if self.eat(&Tok::Kw(Kw::Mod)) {
             self.ident("a module name")?;
@@ -155,11 +163,12 @@ impl Parser {
                     prog.imports.push(Import { path, line });
                 }
                 Tok::Kw(Kw::Rn) => prog.routines.push(self.routine()?),
+                Tok::Kw(Kw::Type) => prog.types.push(self.type_decl()?),
                 Tok::Kw(Kw::Mod) => return err(self.line(), "`mod` must be the first line of the file"),
                 other => {
                     return err(
                         self.line(),
-                        format!("expected `rn` or `import`, found {}", describe(other)),
+                        format!("expected `rn`, `type` or `import`, found {}", describe(other)),
                     );
                 }
             }
@@ -167,7 +176,75 @@ impl Parser {
         Ok(prog)
     }
 
-    fn parse_type(&mut self) -> PResult<Type> {
+    fn type_decl(&mut self) -> PResult<TypeDecl> {
+        let line = self.line();
+        self.bump(); // type
+        let name = self.ident("a type name")?;
+        if self.eat(&Tok::Assign) {
+            self.skip_newlines();
+            self.eat(&Tok::Pipe);
+            let mut variants = vec![self.variant()?];
+            loop {
+                let save = self.pos;
+                self.skip_newlines();
+                if self.eat(&Tok::Pipe) {
+                    self.skip_newlines();
+                    variants.push(self.variant()?);
+                } else {
+                    self.pos = save;
+                    break;
+                }
+            }
+            self.end_stmt()?;
+            return Ok(TypeDecl { name, kind: TypeDeclKind::Union(variants), line });
+        }
+        self.expect(Tok::LBrace, "`{` or `=`")?;
+        let mut fields = Vec::new();
+        loop {
+            while matches!(self.peek(), Tok::Newline | Tok::Semi | Tok::Comma) {
+                self.bump();
+            }
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let fline = self.line();
+            let ty = self.parse_type()?;
+            let fname = self.ident("a field name")?;
+            let default = if self.eat(&Tok::Assign) { Some(self.expr()?) } else { None };
+            fields.push(Field { name: fname, ty, default, line: fline });
+            if !matches!(self.peek(), Tok::Newline | Tok::Semi | Tok::Comma | Tok::RBrace) {
+                return err(self.line(), format!("expected end of line, found {}", describe(self.peek())));
+            }
+        }
+        Ok(TypeDecl { name, kind: TypeDeclKind::Struct(fields), line })
+    }
+
+    fn variant(&mut self) -> PResult<Variant> {
+        let line = self.line();
+        let name = self.ident("a variant name")?;
+        let fields = if self.eat(&Tok::LParen) { self.params()? } else { Vec::new() };
+        Ok(Variant { name, fields, line })
+    }
+
+    /// `type name, type name)` — after the opening paren.
+    fn params(&mut self) -> PResult<Vec<Param>> {
+        let mut params = Vec::new();
+        if self.eat(&Tok::RParen) {
+            return Ok(params);
+        }
+        loop {
+            let ty = self.parse_type()?;
+            let name = self.ident("a parameter name")?;
+            params.push(Param { name, ty });
+            if self.eat(&Tok::Comma) {
+                continue;
+            }
+            self.expect(Tok::RParen, "`)`")?;
+            return Ok(params);
+        }
+    }
+
+    fn base_type(&mut self) -> PResult<Type> {
         let line = self.line();
         match self.peek().clone() {
             Tok::Ident(n) => {
@@ -175,12 +252,65 @@ impl Parser {
                 match Type::from_name(&n) {
                     Some(t) => Ok(t),
                     None if n == "f32" || n == "f64" => err(line, "decimal numbers are not supported yet"),
-                    None => err(line, format!("unknown type `{n}`")),
+                    None => Ok(Type::Named(n)),
                 }
             }
-            Tok::LBracket => err(line, "list types are not supported yet"),
+            Tok::Kw(Kw::None) => {
+                self.bump();
+                Ok(Type::NoneVal)
+            }
+            Tok::LBracket => {
+                self.bump();
+                self.expect(Tok::RBracket, "`]` in a list type like `[]i64`")?;
+                Ok(Type::List(Box::new(self.base_type()?)))
+            }
+            Tok::Kw(Kw::Rn) => {
+                self.bump();
+                self.expect(Tok::LParen, "`(`")?;
+                let mut ps = Vec::new();
+                if !self.eat(&Tok::RParen) {
+                    loop {
+                        ps.push(self.parse_type()?);
+                        if self.eat(&Tok::Comma) {
+                            continue;
+                        }
+                        self.expect(Tok::RParen, "`)`")?;
+                        break;
+                    }
+                }
+                let ret = if self.eat(&Tok::LArrow) { self.parse_type()? } else { Type::Void };
+                Ok(Type::Func(ps, Box::new(ret)))
+            }
             Tok::Reserved(w) => err(line, format!("`{w}` is not supported yet")),
             other => err(line, format!("expected a type, found {}", describe(&other))),
+        }
+    }
+
+    fn parse_type(&mut self) -> PResult<Type> {
+        let line = self.line();
+        let base = self.base_type()?;
+        let (mut err_flag, mut none_flag) = (false, false);
+        while self.eat(&Tok::Pipe) {
+            match self.base_type()? {
+                Type::ErrorVal if !err_flag => err_flag = true,
+                Type::NoneVal if !none_flag => none_flag = true,
+                Type::ErrorVal | Type::NoneVal => return err(line, "repeated `| error` or `| none`"),
+                _ => return err(line, "only `| error` and `| none` can be added to a type"),
+            }
+        }
+        if base == Type::NoneVal && (err_flag || none_flag) {
+            return err(line, "write the value type first, like `i64 | none`");
+        }
+        Ok(Type::maybe(base, err_flag, none_flag))
+    }
+
+    /// Does a type (followed by a name) start here? Used to spot typed declarations.
+    fn type_starts_decl(&self) -> bool {
+        match self.peek() {
+            Tok::Ident(_) => matches!(self.peek_at(1), Tok::Ident(_) | Tok::Pipe),
+            Tok::LBracket => self.peek_at(1) == &Tok::RBracket,
+            Tok::Kw(Kw::Rn) => true,
+            _ => false,
         }
     }
 
@@ -188,23 +318,13 @@ impl Parser {
         let line = self.line();
         self.bump(); // rn
         let name = self.ident("a routine name")?;
-        let mut params = Vec::new();
-        if self.eat(&Tok::LParen) && !self.eat(&Tok::RParen) {
-            loop {
-                let ty = self.parse_type()?;
-                let pname = self.ident("a parameter name")?;
-                params.push(Param { name: pname, ty });
-                if self.eat(&Tok::Comma) {
-                    continue;
-                }
-                self.expect(Tok::RParen, "`)`")?;
-                break;
-            }
-        }
+        let params = if self.eat(&Tok::LParen) { self.params()? } else { Vec::new() };
         let ret = if self.eat(&Tok::LArrow) { self.parse_type()? } else { Type::Void };
         let body = self.block()?;
         Ok(Routine { name, params, ret, body, line })
     }
+
+    // ---------- statements ----------
 
     fn block(&mut self) -> PResult<Block> {
         self.expect(Tok::LBrace, "`{`")?;
@@ -236,6 +356,7 @@ impl Parser {
                 }
             }
             Tok::Kw(Kw::If) => return self.if_stmt(),
+            Tok::Kw(Kw::Match) => return self.match_stmt(),
             Tok::Kw(Kw::For) => {
                 self.bump();
                 let var = self.ident("a loop variable")?;
@@ -251,12 +372,12 @@ impl Parser {
             }
             Tok::Kw(Kw::Mut) => {
                 self.bump();
-                let ty = if matches!(self.peek_at(1), Tok::Ident(_)) { Some(self.parse_type()?) } else { None };
+                let ty = if self.type_starts_decl() { Some(self.parse_type()?) } else { None };
                 let name = self.ident("a variable name")?;
                 self.expect(Tok::Assign, "`=`")?;
                 StmtKind::Let { name, mutable: true, ty, value: self.expr()? }
             }
-            Tok::Ident(_) if matches!(self.peek_at(1), Tok::Ident(_)) => {
+            _ if self.type_starts_decl() => {
                 let ty = self.parse_type()?;
                 let name = self.ident("a variable name")?;
                 self.expect(Tok::Assign, "`=`")?;
@@ -279,9 +400,7 @@ impl Parser {
         let cond = self.expr()?;
         let then = self.block()?;
         let save = self.pos;
-        while self.peek() == &Tok::Newline {
-            self.bump();
-        }
+        self.skip_newlines();
         let els = if self.eat(&Tok::Kw(Kw::Else)) {
             if self.peek() == &Tok::Kw(Kw::If) {
                 Some(vec![self.if_stmt()?])
@@ -295,15 +414,97 @@ impl Parser {
         Ok(Stmt { kind: StmtKind::If { cond, then, els }, line })
     }
 
-    pub fn expr(&mut self) -> PResult<Expr> {
-        self.or()
+    fn match_stmt(&mut self) -> PResult<Stmt> {
+        let line = self.line();
+        self.bump(); // match
+        let subject = self.expr()?;
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut arms = Vec::new();
+        loop {
+            self.skip_separators();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let aline = self.line();
+            let pat = self.pattern()?;
+            self.expect(Tok::RArrow, "`->` after the pattern")?;
+            let body = if self.peek() == &Tok::LBrace { self.block()? } else { vec![self.stmt()?] };
+            arms.push(Arm { pat, body, line: aline, tag: 0, bind_tys: Vec::new() });
+            self.end_stmt()?;
+        }
+        Ok(Stmt { kind: StmtKind::Match { subject, arms, exhaustive: false }, line })
     }
 
-    fn binary_left(
-        &mut self,
-        next: fn(&mut Self) -> PResult<Expr>,
-        ops: &[(Tok, BinOp)],
-    ) -> PResult<Expr> {
+    fn pattern(&mut self) -> PResult<Pattern> {
+        let line = self.line();
+        match self.peek().clone() {
+            Tok::Kw(Kw::None) => {
+                self.bump();
+                Ok(Pattern::None)
+            }
+            Tok::Ident(n) if n == "_" => {
+                self.bump();
+                Ok(Pattern::Wild)
+            }
+            Tok::Ident(n) if n == "error" && matches!(self.peek_at(1), Tok::Ident(_)) => {
+                self.bump();
+                Ok(Pattern::Error(self.ident("a name")?))
+            }
+            Tok::Ident(name) if self.peek_at(1) == &Tok::LParen => {
+                self.bump();
+                self.bump();
+                let mut binds = Vec::new();
+                if !self.eat(&Tok::RParen) {
+                    loop {
+                        binds.push(self.ident("a name to bind")?);
+                        if self.eat(&Tok::Comma) {
+                            continue;
+                        }
+                        self.expect(Tok::RParen, "`)`")?;
+                        break;
+                    }
+                }
+                Ok(Pattern::Variant { name, binds })
+            }
+            Tok::Ident(name) if self.peek_at(1) == &Tok::RArrow => {
+                self.bump();
+                Ok(Pattern::Variant { name, binds: Vec::new() })
+            }
+            Tok::Ident(_) | Tok::LBracket | Tok::Kw(Kw::Rn) => {
+                let ty = self.base_type()?;
+                let bind = self.ident("a name to bind")?;
+                Ok(Pattern::Typed { ty, bind })
+            }
+            other => err(line, format!("expected a pattern, found {}", describe(&other))),
+        }
+    }
+
+    // ---------- expressions ----------
+
+    pub fn expr(&mut self) -> PResult<Expr> {
+        let value = self.or()?;
+        if self.peek() != &Tok::Kw(Kw::Catch) {
+            return Ok(value);
+        }
+        let line = self.bump().line;
+        let bind = if self.eat(&Tok::LParen) {
+            let b = self.ident("an error name")?;
+            self.expect(Tok::RParen, "`)`")?;
+            Some(b)
+        } else {
+            None
+        };
+        let handler = if self.eat(&Tok::RArrow) {
+            Handler::Value(Box::new(self.or()?))
+        } else if self.peek() == &Tok::LBrace {
+            Handler::Block(self.block()?)
+        } else {
+            return err(self.line(), "expected `{` or `->` after `catch`");
+        };
+        Ok(Expr::new(ExprKind::Catch { value: Box::new(value), bind, handler }, line))
+    }
+
+    fn binary_left(&mut self, next: fn(&mut Self) -> PResult<Expr>, ops: &[(Tok, BinOp)]) -> PResult<Expr> {
         let mut left = next(self)?;
         'outer: loop {
             for (tok, op) in ops {
@@ -375,7 +576,7 @@ impl Parser {
     }
 
     fn pow(&mut self) -> PResult<Expr> {
-        let base = self.primary()?;
+        let base = self.postfix()?;
         if self.peek() == &Tok::StarStar {
             let line = self.bump().line;
             let exp = self.unary()?;
@@ -384,22 +585,108 @@ impl Parser {
         Ok(base)
     }
 
-    fn args(&mut self, close: Tok, what: &str) -> PResult<Vec<Expr>> {
+    /// Arguments after `(`: `expr` or `name: expr`, comma separated.
+    fn args(&mut self) -> PResult<Vec<Arg>> {
         let mut args = Vec::new();
-        if self.eat(&close) {
+        if self.eat(&Tok::RParen) {
             return Ok(args);
         }
         loop {
-            args.push(self.expr()?);
+            let name = match (self.peek().clone(), self.peek_at(1)) {
+                (Tok::Ident(n), Tok::Colon) => {
+                    self.bump();
+                    self.bump();
+                    Some(n)
+                }
+                _ => None,
+            };
+            args.push(Arg { name, value: self.expr()?, slot: 0 });
             if self.eat(&Tok::Comma) {
-                if self.eat(&close) {
+                if self.eat(&Tok::RParen) {
                     return Ok(args);
                 }
                 continue;
             }
-            self.expect(close, what)?;
+            self.expect(Tok::RParen, "`)`")?;
             return Ok(args);
         }
+    }
+
+    fn postfix(&mut self) -> PResult<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            let line = self.line();
+            match self.peek() {
+                Tok::Dot => {
+                    self.bump();
+                    let name = self.ident("a name after `.`")?;
+                    if self.eat(&Tok::LParen) {
+                        let args = self.args()?;
+                        e = Expr::new(
+                            ExprKind::Method { recv: Box::new(e), name, args, res: CallRes::Unresolved },
+                            line,
+                        );
+                    } else {
+                        e = Expr::new(ExprKind::Field(Box::new(e), name), line);
+                    }
+                }
+                Tok::LParen => {
+                    self.bump();
+                    let args = self.args()?;
+                    e = Expr::new(ExprKind::Call { callee: Box::new(e), args, res: CallRes::Unresolved }, line);
+                }
+                Tok::LBracket => {
+                    self.bump();
+                    let idx = self.expr()?;
+                    self.expect(Tok::RBracket, "`]`")?;
+                    e = Expr::new(ExprKind::Index(Box::new(e), Box::new(idx)), line);
+                }
+                Tok::Question => {
+                    self.bump();
+                    e = Expr::new(ExprKind::Try(Box::new(e)), line);
+                }
+                Tok::Kw(Kw::With) => {
+                    self.bump();
+                    self.expect(Tok::LParen, "`(` after `with`")?;
+                    let args = self.args()?;
+                    e = Expr::new(ExprKind::With(Box::new(e), args), line);
+                }
+                _ => return Ok(e),
+            }
+        }
+    }
+
+    fn closure(&mut self) -> PResult<Expr> {
+        let line = self.bump().line; // rn
+        self.expect(Tok::LParen, "`(`")?;
+        let mut params = Vec::new();
+        if !self.eat(&Tok::RParen) {
+            loop {
+                let untyped = matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Comma | Tok::RParen);
+                if untyped {
+                    params.push((self.ident("a parameter name")?, None));
+                } else {
+                    let ty = self.parse_type()?;
+                    params.push((self.ident("a parameter name")?, Some(ty)));
+                }
+                if self.eat(&Tok::Comma) {
+                    continue;
+                }
+                self.expect(Tok::RParen, "`)`")?;
+                break;
+            }
+        }
+        let (ret, body) = if self.eat(&Tok::RArrow) {
+            (None, ClosureBody::Expr(Box::new(self.expr()?)))
+        } else if self.eat(&Tok::LArrow) {
+            let ret = self.parse_type()?;
+            (Some(ret), ClosureBody::Block(self.block()?))
+        } else if self.peek() == &Tok::LBrace {
+            (Some(Type::Void), ClosureBody::Block(self.block()?))
+        } else {
+            return err(self.line(), "expected `->`, `<-` or `{` after the parameters");
+        };
+        Ok(Expr::new(ExprKind::Closure(Box::new(Closure { params, ret, body, captures: Vec::new() })), line))
     }
 
     fn primary(&mut self) -> PResult<Expr> {
@@ -417,24 +704,18 @@ impl Parser {
                 self.bump();
                 Ok(Expr::new(ExprKind::Bool(false), line))
             }
+            Tok::Kw(Kw::None) => {
+                self.bump();
+                Ok(Expr::new(ExprKind::NoneLit, line))
+            }
+            Tok::Kw(Kw::Rn) => self.closure(),
             Tok::Str(parts) => {
                 self.bump();
                 Ok(Expr::new(ExprKind::Str(string_pieces(parts, line)?), line))
             }
             Tok::Ident(name) => {
                 self.bump();
-                let mut path = vec![name];
-                while self.eat(&Tok::Dot) {
-                    path.push(self.ident("a name after `.`")?);
-                }
-                if self.eat(&Tok::LParen) {
-                    let args = self.args(Tok::RParen, "`)`")?;
-                    return Ok(Expr::new(ExprKind::Call { path, args }, line));
-                }
-                if path.len() > 1 {
-                    return err(line, format!("`{}` field access is not supported yet", path.join(".")));
-                }
-                Ok(Expr::new(ExprKind::Name(path.pop().unwrap()), line))
+                Ok(Expr::new(ExprKind::Name(name), line))
             }
             Tok::LParen => {
                 self.bump();
@@ -444,7 +725,20 @@ impl Parser {
             }
             Tok::LBracket => {
                 self.bump();
-                let items = self.args(Tok::RBracket, "`]`")?;
+                let mut items = Vec::new();
+                if !self.eat(&Tok::RBracket) {
+                    loop {
+                        items.push(self.expr()?);
+                        if self.eat(&Tok::Comma) {
+                            if self.eat(&Tok::RBracket) {
+                                break;
+                            }
+                            continue;
+                        }
+                        self.expect(Tok::RBracket, "`]`")?;
+                        break;
+                    }
+                }
                 Ok(Expr::new(ExprKind::List(items), line))
             }
             Tok::Reserved(w) => err(line, format!("`{w}` is not supported yet")),
@@ -467,9 +761,7 @@ fn string_pieces(parts: Vec<StrPart>, line: usize) -> PResult<Vec<StrPiece>> {
                 }
                 let mut p = Parser { toks, pos: 0 };
                 let e = p.expr()?;
-                while p.peek() == &Tok::Newline {
-                    p.bump();
-                }
+                p.skip_newlines();
                 if p.peek() != &Tok::Eof {
                     return err(line, format!("unexpected {} inside `${{}}`", describe(p.peek())));
                 }

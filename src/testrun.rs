@@ -17,6 +17,10 @@ struct Expect {
     crash: Option<String>,
     /// Trailing `# error: message` comments: (line, message) compile errors.
     errors: Vec<(usize, String)>,
+    /// `# expect-exit: N`: the exit code (default 0).
+    exit: Option<i32>,
+    /// `# expect-stderr: text`: stderr must contain this.
+    stderr: Option<String>,
 }
 
 fn parse_expect(source: &str) -> Expect {
@@ -44,6 +48,12 @@ fn parse_expect(source: &str) -> Expect {
         if let Some(kind) = line.strip_prefix("# expect-crash:") {
             expect.crash = Some(kind.trim().to_string());
         }
+        if let Some(code) = line.strip_prefix("# expect-exit:") {
+            expect.exit = code.trim().parse().ok();
+        }
+        if let Some(text) = line.strip_prefix("# expect-stderr:") {
+            expect.stderr = Some(text.trim().to_string());
+        }
         i += 1;
     }
 
@@ -68,7 +78,12 @@ fn run_one(file: &Path, out_dir: &Path) -> Outcome {
         Err(e) => return Outcome::Fail(format!("cannot read file: {e}")),
     };
     let expect = parse_expect(&source);
-    if expect.output.is_none() && expect.crash.is_none() && expect.errors.is_empty() {
+    if expect.output.is_none()
+        && expect.crash.is_none()
+        && expect.errors.is_empty()
+        && expect.exit.is_none()
+        && expect.stderr.is_none()
+    {
         return Outcome::Fail(
             "test has no expectations (expect-output, expect-crash, or # error:)".into(),
         );
@@ -115,11 +130,18 @@ fn run_one(file: &Path, out_dir: &Path) -> Outcome {
                 stderr.trim()
             ));
         }
-    } else if code != Some(0) {
+    } else if code != Some(expect.exit.unwrap_or(0)) {
         return Outcome::Fail(format!(
-            "program failed with exit code {code:?}\nstderr: {}",
+            "expected exit code {}, got {code:?}\nstderr: {}",
+            expect.exit.unwrap_or(0),
             stderr.trim()
         ));
+    }
+
+    if let Some(want) = &expect.stderr {
+        if !stderr.contains(want.as_str()) {
+            return Outcome::Fail(format!("expected stderr to contain: {want}\ngot: {}", stderr.trim()));
+        }
     }
 
     if let Some(want) = &expect.output {

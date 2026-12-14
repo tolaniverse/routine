@@ -1,0 +1,12 @@
+# expect-output:
+# 2 4 6 8
+# 2 4
+import std.io
+
+rn main {
+    nums = [1, 2, 3, 4]
+    doubled = nums.map(rn(n) -> n * 2)
+    evens = nums.filter(rn(n) -> n % 2 == 0)
+    io.out("${doubled[0]} ${doubled[1]} ${doubled[2]} ${doubled[3]}")
+    io.out("${evens[0]} ${evens[1]}")
+}

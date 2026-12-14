@@ -1,0 +1,3 @@
+rn main {
+    xs = []                 # error: an empty list needs a type
+}

@@ -1,0 +1,21 @@
+# expect-output:
+# resize to 4
+# pause 30s
+# stop
+import std.io
+
+type Cmd = Stop | Pause(i64 secs) | Resize(u32 workers)
+
+rn handle(Cmd cmd) <- str {
+    match cmd {
+        Stop      -> return "stop"
+        Pause(s)  -> return "pause ${s}s"
+        Resize(n) -> return "resize to $n"
+    }
+}
+
+rn main {
+    for c in [Resize(4), Pause(30), Stop] {
+        io.out(handle(c))
+    }
+}

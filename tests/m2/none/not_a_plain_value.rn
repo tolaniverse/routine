@@ -1,0 +1,15 @@
+import std.io
+
+rn find([]str names, str want) <- i64 | none {
+    for i in 0..len(names) {
+        if names[i] == want {
+            return i
+        }
+    }
+    return none
+}
+
+rn main {
+    i64 at = find(["a"], "a")   # error: expected i64, found i64 | none
+    io.out("$at")
+}

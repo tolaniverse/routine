@@ -1,0 +1,12 @@
+# expect-output:
+# overflow
+import std.io
+
+rn main {
+    big = 300
+    s = checked(i8(big)) catch (e) {
+        io.out("$e")
+        return
+    }
+    io.out("$s")
+}

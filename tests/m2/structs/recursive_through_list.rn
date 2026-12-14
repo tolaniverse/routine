@@ -1,0 +1,23 @@
+# expect-output:
+# 3
+import std.io
+
+type Tree {
+    i64 value
+    []Tree kids
+}
+
+rn count(Tree t) <- i64 {
+    mut n = 1
+    for k in t.kids {
+        n = n + count(k)
+    }
+    return n
+}
+
+rn main {
+    []Tree none_yet = []
+    leaf = Tree(value: 1, kids: none_yet)
+    root = Tree(value: 0, kids: [leaf, leaf])
+    io.out("${count(root)}")
+}

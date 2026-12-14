@@ -1,0 +1,11 @@
+import std.io
+
+type Cmd = Stop | Pause(i64 secs) | Resize(u32 workers)
+
+rn main {
+    cmd = Pause(1)
+    match cmd {             # error: `match` is missing: Resize
+        Stop     -> io.out("stop")
+        Pause(s) -> io.out("$s")
+    }
+}

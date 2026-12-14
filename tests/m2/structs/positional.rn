@@ -1,0 +1,12 @@
+import std.io
+
+type Job {
+    str id
+    i64 size
+    u8 tries = 0
+}
+
+rn main {
+    job = Job("a", 1)       # error: build `Job` with field names
+    io.out(job.id)
+}

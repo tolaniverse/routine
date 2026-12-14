@@ -1,0 +1,16 @@
+# expect-output:
+# 1
+# 2
+import std.io
+
+rn each([]i64 xs, rn(i64) f) {
+    for x in xs {
+        f(x)
+    }
+}
+
+rn main {
+    each([1, 2], rn(i64 x) {
+        io.out("$x")
+    })
+}

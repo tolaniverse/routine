@@ -1,0 +1,3 @@
+rn main {
+    x = none                # error: `none` needs a type
+}

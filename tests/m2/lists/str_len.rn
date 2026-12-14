@@ -1,0 +1,7 @@
+# expect-output:
+# 5
+import std.io
+
+rn main {
+    io.out("${len("hello")}")
+}

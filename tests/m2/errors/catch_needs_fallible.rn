@@ -1,0 +1,6 @@
+import std.io
+
+rn main {
+    x = 5 catch -> 0        # error: `catch` needs a value that can fail
+    io.out("$x")
+}

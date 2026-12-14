@@ -1,0 +1,17 @@
+# expect-output:
+# a1 512 0
+# a1 512 1
+import std.io
+
+type Job {
+    str id
+    i64 size
+    u8 tries = 0
+}
+
+rn main {
+    job = Job(id: "a1", size: 512)
+    io.out("${job.id} ${job.size} ${job.tries}")
+    retry = job with (tries: job.tries + 1)
+    io.out("${retry.id} ${retry.size} ${retry.tries}")
+}

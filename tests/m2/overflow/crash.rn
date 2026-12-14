@@ -1,0 +1,8 @@
+# expect-crash: overflow
+import std.io
+
+rn main {
+    i8 a = 100
+    b = a * 2
+    io.out("$b")
+}

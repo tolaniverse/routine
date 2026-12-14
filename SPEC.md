@@ -307,6 +307,27 @@ port = parse_port(arg) catch (e) {
 - **Crashes** (bugs, out of bounds, out of memory) are not errors. The
   subroutine dies, and its supervisor applies its restart policy.
 
+### Rules fixed by the milestone 2 tests
+
+1. `catch` has two forms. `catch (e) { ... }` runs a block; when the value
+   isn't `void`, the block must end with `return`. `catch -> value` gives a
+   replacement value. The `(e)` is optional in both.
+2. `catch` removes only the error: `T | error | none` becomes `T | none`.
+   `?` does the same, passing the error up.
+3. A routine returning `void | error` may end without `return`.
+4. `main` may return `void | error`. An error from `main` prints
+   `error: <message>` to stderr and exits with code 1.
+5. An `error` value can go straight into a string (`"$e"`) or `io.out`/`io.err`.
+6. Fields can't be changed in place (`job.size = 2` is an error); use `with`.
+7. Struct construction always names its fields. Union cases take positional
+   values: `Pause(30)`.
+8. A struct can't contain itself by value; a list (`[]Node`) is fine.
+9. Built-ins: `len(list or str)`, `list.map(rn)`, `list.filter(rn)`,
+   `error(str)`, `checked(...)`, `wrap(...)`.
+10. Indexing out of range crashes with `index out of bounds`.
+11. In a list literal, the first item decides the type; a leading integer
+    literal means `i64` unless a later item fixes a specific integer type.
+
 ## 7a. Integer overflow
 
 ```

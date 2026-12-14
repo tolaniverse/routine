@@ -1,0 +1,21 @@
+# expect-output:
+# 6 4 9
+import std.io
+
+rn apply(rn(i64) <- i64 f, i64 x) <- i64 {
+    return f(x)
+}
+
+rn double(i64 x) <- i64 {
+    return x * 2
+}
+
+rn main {
+    a = apply(double, 3)
+    b = apply(rn(n) -> n + 1, 3)
+    c = apply(rn(i64 n) <- i64 {
+        sq = n * n
+        return sq
+    }, 3)
+    io.out("$a $b $c")
+}

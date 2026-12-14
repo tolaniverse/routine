@@ -1,0 +1,12 @@
+import std.io
+
+type Cmd = Stop | Pause(i64 secs) | Resize(u32 workers)
+
+rn main {
+    cmd = Stop
+    match cmd {
+        Stop -> io.out("a")
+        Stop -> io.out("b")         # error: this case is already covered
+        _    -> io.out("c")
+    }
+}

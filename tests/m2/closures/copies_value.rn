@@ -1,0 +1,11 @@
+# expect-output:
+# hi ada
+# hi ada
+import std.io
+
+rn main {
+    name = "ada"
+    greet = rn() -> io.out("hi $name")
+    greet()
+    greet()
+}

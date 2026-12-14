@@ -1,0 +1,24 @@
+# expect-output:
+# 9 12
+import std.io
+
+type Point {
+    i64 x
+    i64 y
+}
+
+type Shape {
+    str name
+    []Point points
+}
+
+rn main {
+    s = Shape(name: "tri", points: [Point(x: 1, y: 2), Point(x: 3, y: 4), Point(x: 5, y: 6)])
+    mut sx = 0
+    mut sy = 0
+    for p in s.points {
+        sx = sx + p.x
+        sy = sy + p.y
+    }
+    io.out("$sx $sy")
+}

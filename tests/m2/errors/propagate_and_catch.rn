@@ -1,0 +1,29 @@
+# expect-output:
+# port 8080
+# bad: port out of range: 70000
+import std.io
+
+rn parse_port(i64 n) <- u16 | error {
+    if n > 65535 {
+        return error("port out of range: $n")
+    }
+    return u16(n)
+}
+
+rn open(i64 n) <- u16 | error {
+    p = parse_port(n)?
+    return p
+}
+
+rn main {
+    p = open(8080) catch (e) {
+        io.err(e)
+        return
+    }
+    io.out("port $p")
+    q = open(70000) catch (e) {
+        io.out("bad: $e")
+        return
+    }
+    io.out("never $q")
+}

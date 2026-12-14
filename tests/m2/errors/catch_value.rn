@@ -1,0 +1,16 @@
+# expect-output:
+# 0 443
+import std.io
+
+rn parse_port(i64 n) <- u16 | error {
+    if n > 65535 {
+        return error("port out of range: $n")
+    }
+    return u16(n)
+}
+
+rn main {
+    a = parse_port(99999) catch -> 0
+    b = parse_port(443) catch -> 0
+    io.out("$a $b")
+}

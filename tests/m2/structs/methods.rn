@@ -1,0 +1,22 @@
+# expect-output:
+# 512 bytes, big: false
+import std.io
+
+type Job {
+    str id
+    i64 size
+    u8 tries = 0
+}
+
+rn describe(Job j) <- str {
+    return "${j.size} bytes"
+}
+
+rn is_big(Job j, i64 limit) <- bool {
+    return j.size > limit
+}
+
+rn main {
+    job = Job(id: "a", size: 512)
+    io.out("${job.describe()}, big: ${job.is_big(1024)}")
+}

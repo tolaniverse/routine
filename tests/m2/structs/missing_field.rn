@@ -1,0 +1,12 @@
+import std.io
+
+type Job {
+    str id
+    i64 size
+    u8 tries = 0
+}
+
+rn main {
+    job = Job(size: 1)      # error: missing field `id`
+    io.out(job.id)
+}

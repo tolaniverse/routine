@@ -1,0 +1,9 @@
+# expect-output:
+# 50
+import std.io
+
+rn main {
+    factor = 10
+    scale = rn(i64 n) -> n * factor
+    io.out("${scale(5)}")
+}

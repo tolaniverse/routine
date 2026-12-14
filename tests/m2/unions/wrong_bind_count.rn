@@ -1,0 +1,12 @@
+import std.io
+
+type Cmd = Stop | Pause(i64 secs) | Resize(u32 workers)
+
+rn main {
+    cmd = Stop
+    match cmd {
+        Stop  -> io.out("stop")
+        Pause -> io.out("pause")   # error: `Pause` has 1 field, the pattern has 0
+        _     -> io.out("other")
+    }
+}

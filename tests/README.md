@@ -50,6 +50,16 @@ The program must exit with a non-zero code and print `crash: overflow` to stderr
 (Runtime convention: crashes print `crash: <kind>` to stderr and exit with
 code 101.)
 
+**It exits with an error.** Header lines, usable together with `expect-output`:
+
+```
+# expect-exit: 1
+# expect-stderr: error: disk is full
+```
+
+`expect-exit` checks the exit code (default 0); `expect-stderr` checks that
+stderr contains the text.
+
 ## Folders
 
 | Folder | Milestone |

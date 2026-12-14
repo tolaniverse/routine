@@ -1,0 +1,12 @@
+# expect-crash: overflow
+import std.io
+
+rn grow(u8 x) <- u8 {
+    return x * 2
+}
+
+rn main {
+    u8 a = 200
+    b = wrap(grow(a) + 1)
+    io.out("$b")
+}
