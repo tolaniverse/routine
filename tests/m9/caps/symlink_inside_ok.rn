@@ -1,0 +1,24 @@
+# expect-output:
+# via link: hello
+import std.io
+import std.fs
+import std.proc
+
+rn load(str p) <- str | error uses fs.read("build/tests/m9_box2") {
+    return fs.read(p)
+}
+
+## A link that stays inside the allowed folder is fine, and writing a new
+## file (which doesn't exist yet) is checked through its existing parents.
+rn save(str p, str data) <- void | error uses fs.write("build/tests/m9_box2") {
+    fs.write(p, data)?
+}
+
+rn main <- void | error {
+    proc.run("rm", ["-rf", "build/tests/m9_box2"])?
+    proc.run("mkdir", ["-p", "build/tests/m9_box2/real"])?
+    proc.run("ln", ["-s", "real", "build/tests/m9_box2/alias"])?
+    save("build/tests/m9_box2/alias/new.txt", "hello")?
+    s = load("build/tests/m9_box2/alias/new.txt")?
+    io.out("via link: $s")
+}

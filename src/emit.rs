@@ -259,7 +259,8 @@ impl<'a> Emitter<'a> {
             Type::List(el) => {
                 self.forward(el);
                 let ec = Self::c_name(el).unwrap_or_else(|| ctype_simple(el).to_string());
-                write!(self.defs, "struct {name} {{\n    {ec} *ptr;\n    int64_t len;\n}};\n\n").unwrap();
+                // `cap` > 0 only for buffers made by `push` (see rt_list_push).
+                write!(self.defs, "struct {name} {{\n    {ec} *ptr;\n    int64_t len;\n    int64_t cap;\n}};\n\n").unwrap();
                 self.ensure(el);
             }
             Type::Maybe { inner, .. } => {
@@ -775,7 +776,7 @@ impl<'a> Emitter<'a> {
                 let item = self.copy_value(el, "v.ptr[i]");
                 write!(
                     body,
-                    "    {c} r;\n    r.len = v.len;\n    r.ptr = rt_alloc(v.len * (int64_t)sizeof({ec}));\n    for (int64_t i = 0; i < v.len; i++) r.ptr[i] = {item};\n    return r;\n"
+                    "    {c} r;\n    r.cap = 0;\n    r.len = v.len;\n    r.ptr = rt_alloc(v.len * (int64_t)sizeof({ec}));\n    for (int64_t i = 0; i < v.len; i++) r.ptr[i] = {item};\n    return r;\n"
                 )
                 .unwrap();
             }
@@ -1085,6 +1086,10 @@ impl<'a> Emitter<'a> {
                             if subject.ty == Type::Str { format!("rt_str_eq({s}, {v})") } else { format!("{s} == {v}") }
                         })
                         .collect();
+                    self.line(&format!("{opener}if ({}) {{", conds.join(" || ")));
+                }
+                Pattern::Variants(_) => {
+                    let conds: Vec<String> = arm.alts.iter().map(|t| format!("{s}.tag == {t}")).collect();
                     self.line(&format!("{opener}if ({}) {{", conds.join(" || ")));
                 }
                 _ => self.line(&format!("{opener}if ({s}.tag == {}) {{", arm.tag)),
@@ -1500,11 +1505,13 @@ impl<'a> Emitter<'a> {
                         let x = self.expr(&args[0].value);
                         let Type::List(el) = &ty else { unreachable!() };
                         let (lc, ec) = (self.ct(&ty), self.ct(el));
-                        let (src, p) = (self.temp(&ty, l), self.fresh("p"));
-                        self.line(&format!("{ec} *{p} = rt_alloc(({src}.len + 1) * (int64_t)sizeof({ec}));"));
-                        self.line(&format!("if ({src}.len) memcpy({p}, {src}.ptr, (size_t){src}.len * sizeof({ec}));"));
+                        let (src, p, cap) = (self.temp(&ty, l), self.fresh("p"), self.fresh("cap"));
+                        self.line(&format!("int64_t {cap};"));
+                        self.line(&format!(
+                            "{ec} *{p} = rt_list_push({src}.ptr, {src}.len, {src}.cap, (int64_t)sizeof({ec}), &{cap});"
+                        ));
                         self.line(&format!("{p}[{src}.len] = {x};"));
-                        self.temp(&ty, format!("({lc}){{{p}, {src}.len + 1}}"))
+                        self.temp(&ty, format!("({lc}){{{p}, {src}.len + 1, {cap}}}"))
                     }
                     CallRes::Builtin(Builtin::InboxClose) => {
                         let ib = self.expr(recv);

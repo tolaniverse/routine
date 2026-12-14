@@ -1,0 +1,33 @@
+# expect-output:
+# 1000 1000 1000
+# 499500 1499500 2499500
+import std.io
+
+## Several subroutines push onto the same lent list at once; each must get
+## its own items.
+rn grow([]i64 base, i64 offset) <- []i64 {
+    mut xs = base
+    for i in 0..1000 {
+        xs = xs.push(offset + i)
+    }
+    return xs[len(base)..]
+}
+
+rn sum([]i64 xs) <- i64 {
+    mut t = 0
+    for x in xs {
+        t = t + x
+    }
+    return t
+}
+
+rn main {
+    base = [0].push(0)
+    spawn {
+        a = grow(base, 0)
+        b = grow(base, 1000)
+        c = grow(base, 2000)
+    }
+    io.out("${len(a)} ${len(b)} ${len(c)}")
+    io.out("${sum(a)} ${sum(b)} ${sum(c)}")
+}

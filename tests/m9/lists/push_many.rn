@@ -1,0 +1,15 @@
+# expect-output:
+# 200000 19999900000
+import std.io
+
+rn main {
+    mut []i64 xs = []
+    for i in 0..200000 {
+        xs = xs.push(i)
+    }
+    mut total = 0
+    for x in xs {
+        total = total + x
+    }
+    io.out("${len(xs)} $total")
+}

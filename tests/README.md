@@ -72,5 +72,6 @@ stderr contains the text.
 | `m6/` | Bits, strings, slices, stack overflow |
 | `m7/` | Loop control, comparing unions |
 | `m8/` | `match` on literals, character literals |
+| `m9/` | Union alternatives, `push`, symlinks |
 
 When you find a bug, add a test file for it before it gets fixed.

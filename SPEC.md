@@ -458,8 +458,11 @@ rn hash([]u8 data) <- u32 {
   `300 does not fit in u8`.
 
 **Lists:** `xs[a..b]` (same forms as strings) and `xs.push(x)`, which returns
-a new list one item longer (it copies; building a list of n items this way
-costs O(n²)).
+a new list one item longer. `push` appends in place when the list ends where
+its buffer's last append ended, and copies into a buffer twice the size
+otherwise, so building a list with `push` costs O(n). Lists sharing a buffer
+never see each other's items. (Inside an inbox loop, assigning a list to an
+outer variable still copies it out of scratch memory on every pass.)
 
 Slices share memory with what they came from; that is safe because values
 can't change, and they are copied like any other value when they leave a
@@ -479,6 +482,7 @@ stack (`main` uses the system limit).
   routine still needs a `return` after it.
 - `==` and `!=` work on unions whose cases carry no fields (enum-like):
   `if e.level == Error`. Unions with fields still need `match`.
+- Several union cases can share an arm: `Debug | Info -> ...` (no bindings).
 - `match` works on strings and integers with literal arms; `|` joins
   alternatives, and a `_` arm is required (the set of values is open):
 
@@ -584,9 +588,11 @@ host, command or variable.
    is declared, and the runtime checks the actual value against the patterns.
    A runtime violation crashes with `capability denied: <cap> <value>`; inside
    a subroutine that crash is contained like any other.
-6. Path checks are lexical (absolute, with `.` and `..` resolved). Symlinks
-   are not resolved yet, so a symlink inside an allowed folder can point out
-   of it.
+6. Path checks resolve symlinks: both the pattern and the actual path are
+   made absolute and resolved through their longest existing prefix, so a
+   link inside an allowed folder can't reach outside it, and a new file is
+   checked through its existing parent folders. (A link swapped in between
+   the check and the open is not caught.)
 7. **Routine types carry capabilities:** `rn() <- str uses net`. A routine
    type without `uses` is pure, so a pure parameter, list or inbox only
    accepts pure routine values. A value with fewer capabilities fits a type

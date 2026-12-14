@@ -465,6 +465,8 @@ pub struct Arm {
     pub line: usize,
     /// Filled by the checker: the tag this arm matches, and binding types.
     pub tag: u32,
+    /// For `Variants` patterns: every tag the arm matches.
+    pub alts: Vec<u32>,
     pub bind_tys: Vec<Type>,
 }
 
@@ -480,6 +482,8 @@ pub enum Pattern {
     None,
     /// `error e`
     Error(String),
+    /// `Debug | Info`: several union cases, no bindings
+    Variants(Vec<String>),
     /// `"INFO" | "info"`, `0`, `-1`, `'a'`: literal values (str or integer)
     Lit(Vec<Expr>),
 }

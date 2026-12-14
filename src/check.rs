@@ -872,6 +872,22 @@ impl Checker {
                         }
                     }
                 }
+                (Pattern::Variants(names), Type::Named(u)) => {
+                    let names = names.clone();
+                    for name in &names {
+                        match cases.iter().position(|c| &c.0 == name) {
+                            Some(i) => {
+                                if covered[i] {
+                                    self.error(arm.line, format!("`{name}` is already covered"));
+                                }
+                                covered[i] = true;
+                                arm.alts.push(cases[i].1);
+                            }
+                            None => self.error(arm.line, format!("`{name}` is not a case of `{u}`")),
+                        }
+                    }
+                    None
+                }
                 (Pattern::Typed { ty, bind }, Type::Maybe { inner, .. }) => {
                     if ty != &**inner {
                         self.error(arm.line, format!("expected {inner}, found {ty}"));

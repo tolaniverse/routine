@@ -1,0 +1,11 @@
+import std.io
+
+type Level = Debug | Info | Warn | Error
+
+rn main {
+    l = Info
+    match l {               # error: `match` is missing: Error
+        Debug | Info -> io.out("quiet")
+        Warn         -> io.out("warn")
+    }
+}

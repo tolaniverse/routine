@@ -50,6 +50,7 @@ See [tests/README.md](tests/README.md).
 | 6 | Bit operators, string indexing/slicing/methods, list slices, parsing numbers, clean stack overflow | Done (34 tests) |
 | 7 | `break`/`continue`, comparing simple unions, `examples/logstats.rn` | Done (8 tests) |
 | 8 | `match` on strings and numbers, character literals, live tree (`kill -USR1`) | Done (8 tests) |
+| 9 | Union alternatives in `match`, O(n) `push`, symlink-safe path capabilities | Done (8 tests) |
 
 ## Runtime settings
 

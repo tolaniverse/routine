@@ -1,0 +1,22 @@
+# expect-output:
+# quiet
+# quiet
+# loud: 3
+# loud: 0
+import std.io
+
+type Event = Debug | Info | Warn(i64 count) | Error
+
+rn show(Event e) <- str {
+    match e {
+        Debug | Info -> return "quiet"
+        Warn(n)      -> return "loud: $n"
+        Error        -> return "loud: 0"
+    }
+}
+
+rn main {
+    for e in [Debug, Info, Warn(3), Error] {
+        io.out(show(e))
+    }
+}

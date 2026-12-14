@@ -961,8 +961,33 @@ static char *norm_path(const char *in) {
     return out;
 }
 
+/* Resolve symlinks in the longest existing prefix of a path, then append the
+ * rest. Paths that don't exist yet (a file about to be written) still get
+ * their existing parent folders resolved. */
+static char *resolve_path(const char *in) {
+    char *p = norm_path(in);
+    size_t len = strlen(p);
+    for (size_t cut = len; cut > 0; cut--) {
+        if (cut != len && p[cut] != '/') continue;
+        char saved = p[cut];
+        p[cut] = 0;
+        char real[4096];
+        int ok = realpath(cut ? p : "/", real) != NULL;
+        p[cut] = saved;
+        if (ok) {
+            size_t n = strlen(real) + strlen(p + cut) + 2;
+            char *out = malloc(n);
+            if (!out) rt_crash("out of memory", 0);
+            snprintf(out, n, "%s%s", strcmp(real, "/") == 0 && p[cut] == '/' ? "" : real, p + cut);
+            free(p);
+            return out;
+        }
+    }
+    return p;
+}
+
 static int path_allowed(const char *pattern, const char *path) {
-    char *a = norm_path(pattern), *b = norm_path(path);
+    char *a = resolve_path(pattern), *b = resolve_path(path);
     size_t al = strlen(a);
     int ok = strcmp(a, b) == 0 || strcmp(a, "/") == 0 || (strncmp(a, b, al) == 0 && b[al] == '/');
     free(a);
@@ -1584,4 +1609,37 @@ static void print_tree(void) {
     print_rows(stderr, rows, n, NULL, "", now, 0);
     funlockfile(stderr);
     free(rows);
+}
+
+/* ---------------------------------------------------------------------------
+ * Lists: amortized push
+ *
+ * Buffers made by push carry a header with how many slots are taken. A list
+ * value {ptr, len, cap} may append in place only if it ends exactly where the
+ * buffer's taken slots end; the atomic claim makes sure that when two values
+ * share a buffer, only one of them extends it. Other values never look past
+ * their own `len`, so in-place appends are invisible to them.
+ * ------------------------------------------------------------------------- */
+
+typedef struct {
+    _Atomic int64_t used;
+    int64_t pad;
+} list_hdr;
+
+void *rt_list_push(void *ptr, int64_t len, int64_t cap, int64_t elem, int64_t *new_cap) {
+    if (cap > len) {
+        list_hdr *h = (list_hdr *)ptr - 1;
+        int64_t expect = len;
+        if (atomic_compare_exchange_strong(&h->used, &expect, len + 1)) {
+            *new_cap = cap;
+            return ptr;
+        }
+    }
+    int64_t n = len < 4 ? 8 : len * 2;
+    list_hdr *h = rt_alloc((int64_t)sizeof(list_hdr) + n * elem);
+    atomic_store(&h->used, len + 1);
+    void *data = h + 1;
+    if (len) memcpy(data, ptr, (size_t)(len * elem));
+    *new_cap = n;
+    return data;
 }

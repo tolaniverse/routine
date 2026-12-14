@@ -175,6 +175,11 @@ int rt_proc_run(rt_str cmd, rt_strs args, rt_str *out, rt_error *err, const rt_c
 int rt_env_get(rt_str name, rt_str *out, const rt_caps *caps, int line);
 rt_strs rt_env_args(void);
 
+/* `xs.push(x)`: returns a buffer with room for item `len` (the caller writes
+ * it). Appends in place when the buffer has room and nobody appended after
+ * `len` yet; otherwise copies into a buffer twice the size. */
+void *rt_list_push(void *ptr, int64_t len, int64_t cap, int64_t elem, int64_t *new_cap);
+
 /* Strings. */
 rt_strs rt_str_split(rt_str s, rt_str sep, int line);
 rt_str rt_str_trim(rt_str s);

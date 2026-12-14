@@ -671,7 +671,7 @@ impl Parser {
             let pat = self.pattern()?;
             self.expect(Tok::RArrow, "`->` after the pattern")?;
             let body = if self.peek() == &Tok::LBrace { self.block()? } else { vec![self.stmt()?] };
-            arms.push(Arm { pat, body, line: aline, tag: 0, bind_tys: Vec::new() });
+            arms.push(Arm { pat, body, line: aline, tag: 0, alts: Vec::new(), bind_tys: Vec::new() });
             self.end_stmt()?;
         }
         Ok(Stmt { kind: StmtKind::Match { subject, arms, exhaustive: false }, line })
@@ -744,6 +744,14 @@ impl Parser {
                     }
                 }
                 Ok(Pattern::Variant { name, binds })
+            }
+            Tok::Ident(name) if self.peek_at(1) == &Tok::Pipe => {
+                self.bump();
+                let mut names = vec![name];
+                while self.eat(&Tok::Pipe) {
+                    names.push(self.ident("a union case")?);
+                }
+                Ok(Pattern::Variants(names))
             }
             Tok::Ident(name) if self.peek_at(1) == &Tok::RArrow => {
                 self.bump();

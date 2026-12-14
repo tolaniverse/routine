@@ -1,0 +1,11 @@
+import std.io
+
+type Level = Debug | Info | Warn
+
+rn main {
+    l = Info
+    match l {
+        Debug | Info -> io.out("quiet")
+        Info | Warn  -> io.out("loud")     # error: `Info` is already covered
+    }
+}

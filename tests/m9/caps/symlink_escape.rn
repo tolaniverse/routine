@@ -1,0 +1,22 @@
+# expect-output:
+# inside: ok
+# expect-crash: capability denied: fs.read build/tests/m9_box/link/Cargo.toml
+import std.io
+import std.fs
+import std.proc
+
+rn load(str p) <- str | error uses fs.read("build/tests/m9_box") {
+    return fs.read(p)
+}
+
+## `build/tests/m9_box/link` points at the project root, outside the box.
+rn main <- void | error {
+    proc.run("rm", ["-rf", "build/tests/m9_box"])?
+    proc.run("mkdir", ["-p", "build/tests/m9_box"])?
+    fs.write("build/tests/m9_box/inside.txt", "ok")?
+    proc.run("ln", ["-s", "../../..", "build/tests/m9_box/link"])?
+    s = load("build/tests/m9_box/inside.txt")?
+    io.out("inside: $s")
+    t = load("build/tests/m9_box/link/Cargo.toml")?
+    io.out(t)
+}

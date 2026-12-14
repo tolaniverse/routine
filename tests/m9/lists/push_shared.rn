@@ -1,0 +1,31 @@
+# expect-output:
+# 1,2,3
+# 1,2,9
+# 1,2,3,4
+# 1,2,9,8
+# 1,2
+import std.io
+
+rn show([]i64 xs) <- str {
+    mut s = ""
+    for x in xs {
+        if s == "" {
+            s = "$x"
+        } else {
+            s = "$s,$x"
+        }
+    }
+    return s
+}
+
+## Two lists grown from the same list must not see each other's items.
+rn main {
+    base = [1].push(2)
+    a = base.push(3)
+    b = base.push(9)
+    io.out(show(a))
+    io.out(show(b))
+    io.out(show(a.push(4)))
+    io.out(show(b.push(8)))
+    io.out(show(base))
+}
