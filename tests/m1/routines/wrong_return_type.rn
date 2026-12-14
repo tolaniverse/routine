@@ -1,0 +1,7 @@
+rn name <- i64 {
+    return "ada"            # error: expected i64, found str
+}
+
+rn main {
+    n = name()
+}

@@ -1,0 +1,8 @@
+mod main
+
+import std.io
+
+rn main {
+    x = tripl(3)            # error: `tripl` is not declared
+    io.out("$x")
+}

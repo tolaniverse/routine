@@ -1,0 +1,8 @@
+mod main
+
+import std.io
+
+rn main {
+    i8 a = 300              # error: 300 does not fit in i8
+    io.out("$a")
+}

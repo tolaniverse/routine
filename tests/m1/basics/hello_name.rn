@@ -1,0 +1,11 @@
+# expect-output:
+# Hello, tolani
+mod main
+
+import std.io
+
+## Greets the user.
+rn main {
+    name = "tolani"
+    io.out("Hello, $name")
+}

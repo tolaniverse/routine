@@ -1,0 +1,13 @@
+# expect-output:
+# hi ada
+mod main
+
+import std.io
+
+rn greet(str who) {
+    io.out("hi $who")
+}
+
+rn main {
+    greet("ada")
+}

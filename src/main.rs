@@ -1,0 +1,54 @@
+mod compiler;
+mod testrun;
+
+use std::path::Path;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+usage:
+  routine test [path]     run the language tests (default: tests)
+  routine build <file>    compile a .rn file to a binary
+  routine run <file>      compile and run a .rn file";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("test") => {
+            let dir = args.get(1).map(String::as_str).unwrap_or("tests");
+            testrun::run_all(Path::new(dir))
+        }
+        Some("build") | Some("run") => match args.get(1) {
+            Some(file) => build_or_run(&args[0], Path::new(file)),
+            None => usage(),
+        },
+        _ => usage(),
+    }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+fn build_or_run(cmd: &str, file: &Path) -> ExitCode {
+    let out_dir = Path::new("build");
+    let binary = match compiler::build(file, out_dir) {
+        Ok(binary) => binary,
+        Err(failure) => {
+            eprintln!("{failure}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if cmd == "build" {
+        println!("{}", binary.display());
+        return ExitCode::SUCCESS;
+    }
+    match std::process::Command::new(&binary).status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("could not run {}: {e}", binary.display());
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,22 @@
+# expect-output:
+# big
+# seven
+mod main
+
+import std.io
+
+rn main {
+    n = 7
+    if n > 5 {
+        io.out("big")
+    } else {
+        io.out("small")
+    }
+    if n == 3 {
+        io.out("three")
+    } else if n == 7 {
+        io.out("seven")
+    } else {
+        io.out("other")
+    }
+}

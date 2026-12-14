@@ -1,0 +1,9 @@
+# expect-output:
+# Hello, world
+mod main
+
+import std.io
+
+rn main {
+    io.out("Hello, world")
+}

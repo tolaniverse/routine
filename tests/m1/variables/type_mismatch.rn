@@ -1,0 +1,8 @@
+mod main
+
+import std.io
+
+rn main {
+    i8 a = "hi"             # error: expected i8, found str
+    io.out("$a")
+}

@@ -1,0 +1,13 @@
+# expect-output:
+# 6
+mod main
+
+import std.io
+
+rn main {
+    mut total = 0
+    for n in [1, 2, 3] {
+        total = total + n
+    }
+    io.out("$total")
+}

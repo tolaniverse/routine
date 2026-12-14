@@ -1,0 +1,13 @@
+# expect-output:
+# true true false false false true
+# true true false
+mod main
+
+import std.io
+
+rn main {
+    a = 3
+    b = 5
+    io.out("${a < b} ${a <= b} ${a > b} ${a >= b} ${a == b} ${a != b}")
+    io.out("${a < b and b < 10} ${a > b or b == 5} ${not (a == 3)}")
+}

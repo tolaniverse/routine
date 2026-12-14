@@ -1,0 +1,9 @@
+# expect-output:
+# 10 4 21 3 1 1024
+mod main
+
+import std.io
+
+rn main {
+    io.out("${7 + 3} ${7 - 3} ${7 * 3} ${7 / 2} ${7 % 3} ${2 ** 10}")
+}

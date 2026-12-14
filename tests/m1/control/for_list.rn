@@ -1,0 +1,12 @@
+# expect-output:
+# a
+# b
+mod main
+
+import std.io
+
+rn main {
+    for w in ["a", "b"] {
+        io.out(w)
+    }
+}

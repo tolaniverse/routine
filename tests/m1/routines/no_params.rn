@@ -1,0 +1,13 @@
+# expect-output:
+# 42
+mod main
+
+import std.io
+
+rn answer <- i64 {
+    return 42
+}
+
+rn main {
+    io.out("${answer()}")
+}

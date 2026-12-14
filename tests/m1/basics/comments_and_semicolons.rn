@@ -1,0 +1,15 @@
+# expect-output:
+# one
+# two
+# three
+mod main;
+
+import std.io;
+
+## Doc comments attach to the next item.
+rn main {
+    io.out("one");          # a comment after code
+    io.out("two")
+    # a full-line comment
+    io.out("three");
+}

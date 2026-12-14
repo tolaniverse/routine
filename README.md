@@ -1,0 +1,53 @@
+# Routine
+
+A compiled, memory-efficient systems language for background work, batch
+processing, network services, shells, and agent work that can be audited.
+
+```
+mod main
+
+import std.io
+
+## Greets the user, then doubles a number.
+rn main {
+    name = "tolani"
+    io.out("Hello, $name")
+
+    i8 answer = double(2, 3) catch (e) {
+        io.err(e)
+        return
+    }
+    io.out("answer: $answer")
+}
+
+## Squares x, then multiplies by y.
+rn double(i8 x, i8 y) <- i8 | error {
+    return checked((x ** 2) * y)?
+}
+```
+
+- **Routines and subroutines.** `rn` defines code; `spawn` runs it isolated,
+  supervised by its parent.
+- **No leaks.** Every subroutine lives inside one supervision tree.
+- **Errors are values.** `catch`, `?`, and crashes handled by supervisors.
+- **No GC, no data races.** Each routine owns its memory; nothing writable is shared.
+- **Capabilities.** Routines declare what they may touch (`uses fs.read("./photos")`).
+
+The full design is in [SPEC.md](SPEC.md).
+
+## Status
+
+Pre-alpha. The compiler is being built milestone by milestone, test-first.
+See [tests/README.md](tests/README.md).
+
+## Building
+
+Needs Rust (1.85+) and clang.
+
+```
+cargo build
+cargo run -- test           # run the language tests
+cargo run -- run hello.rn   # compile and run a program
+```
+
+Compiler: Rust. Output: C, built with clang. Runtime: C (`runtime/`).

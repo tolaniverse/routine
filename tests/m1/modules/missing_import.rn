@@ -1,0 +1,5 @@
+mod main
+
+rn main {
+    io.out("hi")            # error: `io` is not imported
+}

@@ -1,0 +1,415 @@
+# Routine Language Spec (draft 0.1)
+
+A compiled, memory-efficient systems language for background work, batch
+processing, network services, shells, and agent work that can be audited.
+
+Working name: **Routine**. Source files: `.rn` (proposed).
+
+## Goals
+
+1. **Compiled and memory-efficient.** No garbage collector. Memory is owned by
+   routines and freed in bulk.
+2. **Built for background and batch work.** Concurrency, supervision and
+   backpressure are part of the language, not a library.
+3. **Proven agent work.** Every running piece of code sits in one supervision
+   tree that can be inspected, limited and benchmarked.
+4. **Easy to write.** Few keywords, one way to do each thing.
+
+## Settled decisions
+
+| # | Decision | Rule |
+|---|---|---|
+| 1 | Routines | `rn` is the only way to define code. A plain call runs inline. `spawn` runs it as an isolated **subroutine**. |
+| 2 | Results | A `spawn { }` block runs its lines in parallel. The closing brace waits for all of them. There is no `await`. |
+| 3 | Lifetime | Supervised tree. Every subroutine has exactly one parent and cannot outlive it. There is no `detached`. Long-lived work is started high in the tree and fed through inboxes. |
+| 4 | Errors | Errors are values. `catch` handles them, `?` passes them up, and ignoring one is a compile error. Crashes are separate and handled by the supervisor. |
+| 5 | Memory | Routines never share writable memory. Data crossing a boundary is lent read-only, moved, or copied. |
+| 6 | Syntax | One separator (`.`), types before names (`[mut] [type] name = value`), `#` comments, `##` docs. |
+| 7 | Variables | Immutable by default. `mut` marks a variable that can change. Unused variables are errors. |
+| 8 | Overflow | Plain integer math crashes on overflow. `checked(...)` turns it into an error value. `wrap(...)` wraps on purpose. Same in debug and release. |
+| 9 | Waiting | `spawn { }` waits for all, `spawn first { }` waits for the fastest subroutine, `first { }` waits for the first ready inbox or timer. |
+| 10 | Types | Small set: numbers, `bool`, `str`, lists, maps, structs, unions. `\|` means "one of these" for errors, optional values (`\| none`) and enums. No null, no classes. |
+| 11 | Capabilities | Routines declare what they can touch with `uses` (`fs`, `net`, `proc`, `env`). Calls may narrow capabilities but never widen them. No `uses` means pure. |
+| 12 | Toolchain | Compiler in Rust, emitting C. Runtime in C. Binaries built with clang (or `zig cc` for cross-compiling). |
+
+## 1. Lexical rules
+
+- `#` starts a comment that runs to the end of the line.
+- `##` starts a doc comment, which attaches to the next item.
+- Semicolons are optional. A newline ends a statement.
+- Strings interpolate `$name` and `${expr}`.
+- `.` is the only path separator: `std.io`, `io.out`, `conn.send`.
+
+Keywords (so far): `mod`, `import`, `rn`, `spawn`, `restart`, `return`,
+`catch`, `if`, `else`, `for`, `in`, `error`, `inbox`, `mut`, `first`,
+`type`, `match`, `with`, `none`, `uses`.
+
+Built-ins (so far): `checked`, `wrap`, `after`, `store`.
+
+## 2. Modules
+
+```
+mod net
+import std.io
+```
+
+- A module is a name. Every file starting with `mod net` belongs to module `net`.
+- All files of a module live in the same folder.
+- `import a.b` makes `b` available by its last segment.
+
+## 3. Routines
+
+```
+rn name(type param, type a, type b) <- return_type {
+    ...
+}
+```
+
+- `<- void` may be omitted.
+- Each parameter names its own type, type first: `i8 x, i8 y`.
+- Declarations follow `[mut] [type] name = value`. Both `mut` and the type
+  are optional; without a type it is inferred:
+  `name = "tolani"`, `i8 answer = ...`, `mut total = 0`, `mut u32 h = 0`.
+- Variables are **immutable by default**:
+  1. `x = 1` declares `x`, and it cannot be changed.
+  2. `mut x = 1` declares a changeable `x`. After that, `x = 2` changes it.
+  3. Declaring the same name twice in one scope is a compile error.
+  4. A variable that is declared but never used is a compile error.
+- Parameters are immutable.
+- Calling a routine directly (`f(x)`) runs it inline, in the caller's memory.
+  Plain recursion is an ordinary call.
+
+## 4. Subroutines and `spawn` blocks
+
+```
+spawn {
+    a = sum(xs[..half])
+    b = sum(xs[half..])
+} catch (e) {
+    io.err(e)
+}
+# a and b are available here
+```
+
+- Each line in a `spawn` block runs as an isolated subroutine with its own memory.
+- The closing brace waits for every subroutine in the block.
+- Variables assigned in the block can be read after the block.
+- Spawned recursion is allowed. Code should switch to plain loops below a
+  size cutoff, because a spawn costs much more than a call.
+- The runtime caps live subroutines per tree. When the cap is reached,
+  `spawn` waits for a free slot (backpressure). It does not fail.
+
+## 5. Supervision
+
+```
+spawn restart(on-error, backoff: 1s..30s) {
+    worker(jobs)
+    server(":8080", jobs)
+}
+```
+
+- A parent supervises the subroutines it spawns.
+- Restart policies: `never` (default), `on-error`, `always`, with an optional
+  backoff range.
+- When restarts go past the limit, the parent fails and the failure goes up the
+  tree. The runtime supervises the top routine.
+- When a parent stops, its children are stopped first.
+- The runtime can print the live tree at any moment, with memory, uptime and
+  restart count for each routine.
+
+## 6. Inboxes
+
+```
+jobs = inbox[Job](size: 1000)
+
+jobs.send(Job(body))      # waits if the inbox is full
+
+for job in jobs {         # waits for the next message
+    process(job)
+}
+```
+
+- An inbox is a bounded, typed queue between routines.
+- `send` moves the value. The sender can't use it afterwards.
+- A full inbox makes `send` wait, which gives backpressure.
+
+## 6a. Waiting
+
+Three blocks, chosen by the job:
+
+| Block | Waits until | Use it for |
+|---|---|---|
+| `spawn { }` | **all** lines finish | Split work, then combine results |
+| `spawn first { }` | **one** subroutine finishes; the others are stopped | Mirrors, racing strategies, hedged requests |
+| `first { }` | **one** inbox or timer is ready | Workers that also listen for control messages or timeouts |
+
+```
+rn worker(inbox[Job] jobs, inbox[Cmd] control) {
+    for {
+        first {
+            job = jobs.recv()     -> process(job)
+            cmd = control.recv()  -> if cmd == Stop { return }
+            after(30s)            -> io.out("idle for 30s")
+        }
+    }
+}
+
+spawn first {
+    file = fetch("https://mirror-a/f.zip")
+    file = fetch("https://mirror-b/f.zip")
+}
+# file holds the fastest result; the slower subroutine was stopped
+```
+
+- In `first { }`, each line is `wait -> action`. Only the action of the line
+  that became ready first runs; the other waits are cancelled.
+- In `spawn first { }`, every line must assign the same variable(s) with the
+  same type. If the first finisher returns an error, the rule is: the block
+  waits for the next finisher, and only fails when all have failed.
+- Stopped losers are stopped by their supervisor (the routine running the
+  block), so the tree stays clean.
+- `for { }` with no condition loops forever. `after(duration)` is a built-in timer.
+
+## 6b. Types
+
+| Kind | Example | Notes |
+|---|---|---|
+| Numbers | `i8 … i64`, `u8 … u64`, `f32`, `f64` | Overflow follows decision 8 |
+| Basics | `bool`, `str` | `str` is immutable UTF-8 |
+| List | `[]u8`, `[]Job` | Ordered, sliceable: `xs[..half]` |
+| Map | `map[str, i64]` | Key to value |
+| Concurrency | `inbox[Job]`, `store[str, Page]` | See sections 6 and 8a |
+| Struct | `type Job { ... }` | Named fields, type first |
+| Union | `type Cmd = Stop \| Pause(duration d)` | One of several shapes |
+| Optional | `Page \| none` | There is no null |
+
+**Structs**
+
+```
+type Job {
+    str id
+    []u8 body
+    u8 tries = 0                               # default value
+}
+
+job = Job(id: "a1", body: data)                # named fields
+retry = job with (tries: job.tries + 1)        # changed copy
+```
+
+**Unions and `match`**
+
+```
+type Cmd = Stop | Pause(duration d) | Resize(u32 workers)
+
+match cmd {
+    Stop      -> return
+    Pause(d)  -> sleep(d)
+    Resize(n) -> scale(n)
+}
+```
+
+- `match` must cover every case, or it is a compile error.
+- `|` is the one "one of these" mechanism: `T | error`, `T | none`,
+  `T | error | none`, and user unions all work with `match`.
+- `catch` and `?` are shorthand for matching the `error` case.
+
+**Methods**
+
+No classes. A routine whose first parameter is `T` can be called with a dot:
+
+```
+rn size(Job j) <- u64 { return len(j.body) }
+job.size()                                     # same as size(job)
+```
+
+**Generics**
+
+Square brackets on types and routines: `rn first_of[T]([]T xs) <- T | none`.
+
+**Left out of v1:** classes, inheritance, interfaces/traits, operator
+overloading, null.
+
+## 7. Errors
+
+```
+rn parse_port(str s) <- u16 | error {
+    n = int(s)?
+    if n > 65535 {
+        return error("port out of range: $n")
+    }
+    return u16(n)
+}
+
+port = parse_port(arg) catch (e) {
+    io.err(e)
+    return
+}
+```
+
+- `T | error` in a signature means the routine can fail.
+- Every call that can fail must be `catch`ed or `?`ed. Otherwise it is a
+  compile error.
+- `?` returns the error to the caller unchanged.
+- There is no exception unwinding and no `finally`. (`defer` may be added later.)
+- **Crashes** (bugs, out of bounds, out of memory) are not errors. The
+  subroutine dies, and its supervisor applies its restart policy.
+
+## 7a. Integer overflow
+
+```
+rn double(i8 x, i8 y) <- i8 | error {
+    return checked((x ** 2) * y)?        # overflow becomes an error value
+}
+
+rn hash([]u8 data) <- u32 {
+    mut u32 h = 2166136261
+    for b in data {
+        h = wrap((h ^ b) * 16777619)     # wrapping on purpose
+    }
+    return h
+}
+```
+
+| Form | On overflow | Use it for |
+|---|---|---|
+| plain `a * b` | Crash; the supervisor applies its restart policy | Normal code, where overflow means a bug |
+| `checked(expr)` | Returns an `error` value | Math on outside input: sizes, ports, offsets |
+| `wrap(expr)` | Wraps around (two's complement) | Hashes, checksums, rolling counters |
+
+- Behaviour is identical in debug and release builds.
+- `checked` and `wrap` apply only to the arithmetic written directly inside the
+  parentheses, not to routines called from there.
+- The compiler removes overflow checks where it can prove the result fits.
+
+## 8. Memory
+
+- Each routine owns a memory region, which is freed all at once when it ends.
+- Files and sockets are closed when the routine that owns them ends.
+- Data crossing a routine boundary:
+
+| Where the data goes | What happens |
+|---|---|
+| Into a `spawn` block | Lent read-only (no copy) |
+| Through an inbox | Moved |
+| Result back to the parent | Copied into the parent |
+| Small values | Always copied |
+
+- No two routines can write the same memory, so there are no data races and no locks.
+- In `for x in inbox` loops, each pass gets scratch memory that is cleared at
+  the end of the pass. Values stored outside the loop survive (found by
+  compiler escape analysis).
+
+## 8a. Shared data
+
+Data that many routines must read and write (caches, rate limits, dedupe sets):
+
+1. **Read-only data** (config, lookup tables): a high-up parent lends it to
+   everyone. No extra feature needed.
+2. **Now: owner routine.** One routine owns the data; others send it requests
+   through an inbox and get copies back. Safe, but one routine serves all
+   requests, so it can become a bottleneck.
+3. **Later: built-in `store[K, V]`** in the standard library.
+
+```
+pages = store[str, Page](max: 10_000, ttl: 5m)
+
+match pages.get(req.path) {              # get returns Page | none
+    Page p -> return Response(200, p)
+    none   -> {
+        Page p = render(req.path)?
+        pages.set(req.path, p)
+        return Response(200, p)
+    }
+}
+counts.update("hits", rn(i64 n) <- n + 1) # atomic read-change-write
+```
+
+- A miss is `none`, not an error: a miss is normal.
+- `get` returns a copy and `set` stores a copy. No routine holds a pointer into
+  the store, so Decision 5 still holds.
+- `update` is atomic.
+- Internally sharded, one lock per shard; locks are never visible to user code.
+- Planned: `get_or_make(key, rn)` runs the maker once when several routines
+  miss the same key at the same time (request coalescing).
+
+## 8b. Capabilities
+
+```
+rn resize_images([]str paths) <- void | error
+    uses fs.read("./photos"), fs.write("./thumbs")
+{
+    ...
+}
+
+rn fetch(str url) <- []u8 | error
+    uses net("*.example.com:443")
+{
+    ...
+}
+```
+
+| Capability | Grants |
+|---|---|
+| `fs.read(path)` / `fs.write(path)` | Files under a path |
+| `net(host:port)` | Network connections matching a pattern |
+| `proc` | Starting processes and shells |
+| `env` | Environment variables |
+
+1. A routine may only use what its `uses` line lists.
+2. A routine may only call or spawn routines whose capabilities fit inside its
+   own. Capabilities narrow down the tree, never widen.
+3. A routine with no `uses` line is pure: it computes but cannot touch the
+   outside world.
+4. `main` defaults to `uses all`, so small scripts need no `uses` lines; only
+   routines below `main` that want narrower rights declare them.
+5. The compiler checks rules 1–3. Path and host patterns are also enforced by
+   the runtime, since actual paths and hosts are often only known at run time.
+6. `routine doc` prints the supervision tree with each routine's capabilities.
+
+## 9. Docs and `routine doc`
+
+- `##` text is the human-written documentation.
+- `routine doc` adds measured data for each routine: benchmark timings, memory
+  footprint, and the supervision tree.
+
+## Full example
+
+```
+mod main
+
+import std.io
+
+## Greets the user, then doubles a number.
+rn main {
+    name = "tolani"
+    io.out("Hello, $name")
+
+    i8 answer = double(2, 3) catch (e) {
+        io.err(e)
+        return
+    }
+    io.out("answer: $answer")
+}
+
+## Squares x, then multiplies by y.
+## Fails if the result doesn't fit in an i8.
+rn double(i8 x, i8 y) <- i8 | error {
+    return checked((x ** 2) * y)?
+}
+```
+
+## Open questions
+
+1. ~~Reassignment vs declaration.~~ Settled: decision 7.
+2. ~~Integer overflow.~~ Settled: decision 8.
+3. ~~Shared caches.~~ Direction set: see "Shared data" below. `store` is
+   deferred until benchmarks show the owner routine is a bottleneck.
+4. ~~Selecting across inboxes.~~ Settled: decision 9.
+5. ~~Types.~~ Settled: decision 10. Interfaces deferred until real libraries
+   show what shape they need.
+6. ~~Capabilities.~~ Settled: decision 11. Still to design: the exact
+   pattern syntax for paths and hosts, and how capabilities pass through
+   inboxes and `store`.
+7. ~~Compiler target.~~ Settled: decision 12. Still to design: the runtime
+   scheduler (work-stealing across cores is the likely starting point).
+8. ~~`defer`.~~ Left out of v1. Add only if real programs need it.

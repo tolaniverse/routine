@@ -1,0 +1,16 @@
+# expect-output:
+# cost: $5
+# say "hi"
+# a
+# b
+# back\slash
+mod main
+
+import std.io
+
+rn main {
+    io.out("cost: \$5")
+    io.out("say \"hi\"")
+    io.out("a\nb")
+    io.out("back\\slash")
+}

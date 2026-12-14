@@ -1,0 +1,19 @@
+# expect-output:
+# neg zero pos
+mod main
+
+import std.io
+
+rn sign(i64 n) <- str {
+    if n < 0 {
+        return "neg"
+    }
+    if n == 0 {
+        return "zero"
+    }
+    return "pos"
+}
+
+rn main {
+    io.out("${sign(-4)} ${sign(0)} ${sign(9)}")
+}

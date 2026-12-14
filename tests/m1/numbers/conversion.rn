@@ -1,0 +1,12 @@
+# expect-output:
+# 3
+mod main
+
+import std.io
+
+rn main {
+    i8 a = 1
+    i32 b = 2
+    c = i32(a) + b
+    io.out("$c")
+}

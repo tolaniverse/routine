@@ -1,0 +1,11 @@
+# expect-output:
+# 2 + 3 = 5
+mod main
+
+import std.io
+
+rn main {
+    a = 2
+    b = 3
+    io.out("$a + $b = ${a + b}")
+}

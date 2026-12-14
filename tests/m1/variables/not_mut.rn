@@ -1,0 +1,4 @@
+rn main {
+    name = "tolani"
+    name = "ada"            # error: `name` is not mut
+}

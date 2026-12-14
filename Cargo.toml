@@ -1,0 +1,12 @@
+[package]
+name = "routine"
+version = "0.0.1"
+edition = "2024"
+description = "Compiler for the Routine language"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "routine"
+path = "src/main.rs"
+
+[dependencies]

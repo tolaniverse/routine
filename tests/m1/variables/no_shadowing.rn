@@ -1,0 +1,12 @@
+mod main
+
+import std.io
+
+rn main {
+    x = 1
+    if true {
+        i64 x = 2           # error: `x` is already declared
+        io.out("$x")
+    }
+    io.out("$x")
+}

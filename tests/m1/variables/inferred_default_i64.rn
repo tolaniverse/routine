@@ -1,0 +1,10 @@
+# expect-output:
+# 9000000000
+mod main
+
+import std.io
+
+rn main {
+    big = 9000000000
+    io.out("$big")
+}

@@ -1,0 +1,11 @@
+# expect-output:
+# ada 36
+mod main
+
+import std.io
+
+rn main {
+    name = "ada"
+    age = 36
+    io.out("$name $age")
+}

@@ -1,0 +1,9 @@
+rn pick(i64 n) <- i64 {    # error: `pick` can end without returning i64
+    if n > 0 {
+        return 1
+    }
+}
+
+rn main {
+    p = pick(1)
+}

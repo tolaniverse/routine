@@ -1,0 +1,10 @@
+# expect-output:
+# -3 -1 -5
+mod main
+
+import std.io
+
+rn main {
+    n = -7
+    io.out("${n / 2} ${n % 3} ${-(2 + 3)}")
+}

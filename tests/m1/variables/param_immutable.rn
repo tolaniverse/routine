@@ -1,0 +1,12 @@
+mod main
+
+import std.io
+
+rn double(i8 x) <- i8 {
+    x = x * 2               # error: parameter `x` cannot be changed
+    return x
+}
+
+rn main {
+    io.out("${double(2)}")
+}

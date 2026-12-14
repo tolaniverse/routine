@@ -1,0 +1,9 @@
+# expect-output:
+# 14 20 18 512
+mod main
+
+import std.io
+
+rn main {
+    io.out("${2 + 3 * 4} ${(2 + 3) * 4} ${2 * 3 ** 2} ${2 ** 3 ** 2}")
+}

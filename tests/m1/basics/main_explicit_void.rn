@@ -1,0 +1,9 @@
+# expect-output:
+# ok
+mod main
+
+import std.io
+
+rn main <- void {
+    io.out("ok")
+}

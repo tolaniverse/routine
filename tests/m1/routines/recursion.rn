@@ -1,0 +1,18 @@
+# expect-output:
+# 3628800
+# 2432902008176640000
+mod main
+
+import std.io
+
+rn fact(i64 n) <- i64 {
+    if n <= 1 {
+        return 1
+    }
+    return n * fact(n - 1)
+}
+
+rn main {
+    io.out("${fact(10)}")
+    io.out("${fact(20)}")
+}

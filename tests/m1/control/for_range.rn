@@ -1,0 +1,13 @@
+# expect-output:
+# 0
+# 1
+# 2
+mod main
+
+import std.io
+
+rn main {
+    for i in 0..3 {
+        io.out("$i")
+    }
+}

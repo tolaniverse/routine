@@ -1,0 +1,14 @@
+# expect-output:
+# 100 21 ada true
+mod main
+
+import std.io
+
+rn main {
+    i8 small = 100
+    mut u32 h = 7
+    h = h * 3
+    str who = "ada"
+    bool ok = true
+    io.out("$small $h $who $ok")
+}

@@ -1,0 +1,7 @@
+mod main
+
+import std.io
+
+rn main {
+    io.out(5)               # error: expected str, found i64
+}

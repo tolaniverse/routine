@@ -1,0 +1,63 @@
+# Language tests
+
+These tests are the definition of "the compiler is correct". Each one is a small
+`.rn` program that says, in its own comments, what should happen.
+
+Run them all:
+
+```
+cargo run -- test             # everything under tests/
+cargo run -- test tests/m1    # one milestone
+cargo run -- test tests/m1/variables/not_mut.rn   # one file
+```
+
+## Writing a test
+
+Pick one of three expectations.
+
+**It prints something.** A header block at the very top of the file:
+
+```
+# expect-output:
+# Hello, tolani
+mod main
+...
+```
+
+Each `# ` line is one line of expected output. A bare `#` is an empty line.
+The output must match exactly.
+
+**It must not compile.** Put `# error: <message>` at the end of the line that is
+wrong:
+
+```
+rn main {
+    name = "tolani"
+    name = "ada"            # error: `name` is not mut
+}
+```
+
+The compiler must report an error **on that line** whose message **contains**
+that text. A test can have several `# error:` lines.
+
+**It must crash.** A header line:
+
+```
+# expect-crash: overflow
+```
+
+The program must exit with a non-zero code and print `crash: overflow` to stderr.
+(Runtime convention: crashes print `crash: <kind>` to stderr and exit with
+code 101.)
+
+## Folders
+
+| Folder | Milestone |
+|---|---|
+| `m1/` | Basics: variables, `mut`, numbers, strings, `if`, `for`, routines |
+| `m2/` | Errors, overflow, structs, unions, `match` |
+| `m3/` | `spawn { }`, per-routine memory |
+| `m4/` | Inboxes, `first { }`, `spawn first { }`, supervision |
+| `m5/` | Capabilities, `routine doc` |
+
+When you find a bug, add a test file for it before it gets fixed.

@@ -1,0 +1,10 @@
+mod main
+
+import std.io
+
+rn main {
+    n = 1
+    if n {                  # error: if condition must be bool, found i64
+        io.out("yes")
+    }
+}
