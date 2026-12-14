@@ -208,6 +208,12 @@ static inline int64_t rt_index(int64_t i, int64_t len, int line) {
         if (!*(f)) *(f) = (code); \
     } while (0)
 
+/* A plain function, so compilers don't warn about `unsigned < 0` inside the
+ * macro below (it is only reached for signed types). */
+static inline int rt_negative(int64_t v) {
+    return v < 0;
+}
+
 /* Integer arithmetic in three modes (decision 8):
  *   rt_op_T   crash on overflow (default)
  *   rt_cop_T  inside checked(...): record the failure in *f
@@ -244,7 +250,7 @@ static inline int64_t rt_index(int64_t i, int64_t len, int line) {
         return (T)(a % b);                                                              \
     }                                                                                   \
     static inline T rt_pow_##N(T a, T b, int line) {                                    \
-        if (SIGNED && b < (T)0) rt_crash("negative exponent", line);                    \
+        if (SIGNED && rt_negative((int64_t)b)) rt_crash("negative exponent", line);                    \
         T r = 1;                                                                        \
         while (b > 0) {                                                                 \
             if (b & 1) r = rt_mul_##N(r, a, line);                                      \
@@ -293,7 +299,7 @@ static inline int64_t rt_index(int64_t i, int64_t len, int line) {
         return (T)(a % b);                                                              \
     }                                                                                   \
     static inline T rt_cpow_##N(T a, T b, int *f) {                                     \
-        if (SIGNED && b < (T)0) {                                                       \
+        if (SIGNED && rt_negative((int64_t)b)) {                                                       \
             RT_FAIL(f, 3);                                                              \
             return 0;                                                                   \
         }                                                                               \
@@ -340,7 +346,7 @@ static inline int64_t rt_index(int64_t i, int64_t len, int line) {
         return (T)(a % b);                                                              \
     }                                                                                   \
     static inline T rt_wpow_##N(T a, T b, int line) {                                   \
-        if (SIGNED && b < (T)0) rt_crash("negative exponent", line);                    \
+        if (SIGNED && rt_negative((int64_t)b)) rt_crash("negative exponent", line);                    \
         T r = 1;                                                                        \
         while (b > 0) {                                                                 \
             if (b & 1) r = rt_wmul_##N(r, a, line);                                     \

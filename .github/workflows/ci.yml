@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build (warnings are errors)
+        run: cargo build --locked
+        env:
+          RUSTFLAGS: -D warnings
+
+      - name: Unit tests
+        run: cargo test --locked
+
+      - name: Runtime compiles cleanly
+        run: cc -std=c11 -pthread -Wall -Wextra -Werror -fsyntax-only -I runtime runtime/rt.c
+
+      - name: Language tests (all cores)
+        run: cargo run --locked -- test
+
+      - name: Language tests (1 thread)
+        run: cargo run --locked -- test
+        env:
+          ROUTINE_THREADS: "1"
+
+      - name: Example and routine doc
+        run: |
+          cargo run --locked -- run examples/filesize.rn
+          cargo run --locked -- doc examples/filesize.rn --run

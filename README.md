@@ -83,3 +83,5 @@ Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtim
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT), at your option.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved.
