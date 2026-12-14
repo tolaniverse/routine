@@ -1,0 +1,6 @@
+import std.io
+
+rn main {
+    s = fs.read("x") catch -> ""    # error: `fs` is not imported
+    io.out(s)
+}

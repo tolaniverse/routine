@@ -1,0 +1,19 @@
+import std.io
+import std.fs
+
+rn load(str p) <- str | error uses fs.read("build/tests") {
+    return fs.read(p)
+}
+
+rn both <- str {
+    spawn {
+        a = load("x")       # error: calling `load` needs `fs.read("build/tests")`, which `both` doesn't have
+    } catch (e) {
+        return "failed"
+    }
+    return a
+}
+
+rn main {
+    io.out(both())
+}

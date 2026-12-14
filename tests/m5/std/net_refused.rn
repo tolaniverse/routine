@@ -1,0 +1,12 @@
+# expect-output:
+# cannot connect to 127.0.0.1:1: Connection refused
+import std.io
+import std.net
+
+rn main {
+    body = net.get("127.0.0.1", 1, "/") catch (e) {
+        io.out("$e")
+        return
+    }
+    io.out(body)
+}

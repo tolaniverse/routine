@@ -34,7 +34,11 @@ typedef struct {
     char *ptr;
     int64_t left;
     int64_t next_size;
+    /* For memory accounting: the task whose memory this is (set on first
+     * use; RT_NO_OWNER for inbox messages, which outlive their sender). */
+    void *owner;
 } rt_arena;
+#define RT_NO_OWNER ((void *)-1)
 
 /* One subroutine in a `spawn` block. Lives on the spawning routine's stack.
  * `run` returns 1 when the routine returned an error value. */
@@ -57,6 +61,10 @@ typedef struct rt_task {
     int restarts;
     /* `spawn` groups this task is currently waiting on (for cancellation). */
     rt_group *groups;
+    /* Routine name, for profiling and `routine doc`. */
+    const char *name;
+    /* Bytes held now, and the most ever held (all its arenas, incl. scratch). */
+    int64_t live_bytes, peak_bytes;
     rt_arena arena;
 } rt_task;
 
@@ -75,6 +83,7 @@ enum { RT_NEVER = 0, RT_ON_ERROR = 1, RT_ALWAYS = 2 };
 void rt_group_init(rt_group *g, rt_task *tasks, int n);
 /* Supervision for task i; call before rt_spawn. */
 void rt_set_restart(rt_group *g, int i, int policy, int64_t max, int64_t backoff_min, int64_t backoff_max);
+void rt_set_name(rt_group *g, int i, const char *name);
 /* Start task i of the group. */
 void rt_spawn(rt_group *g, int i, int (*run)(void *), void *args);
 /* Wait for every task (the closing brace of `spawn`). */
@@ -131,6 +140,36 @@ void rt_inbox_close(rt_inbox *ib);
  * timeout_ns < 0 means no timeout. */
 int rt_first(rt_inbox **ibs, int n, int64_t timeout_ns, rt_msg **out);
 void rt_sleep(int64_t ns);
+
+/* Capabilities (decision 11). n == -1 means `all`. A NULL pattern means any. */
+enum { RT_CAP_FS_READ = 1, RT_CAP_FS_WRITE, RT_CAP_NET, RT_CAP_PROC, RT_CAP_ENV };
+typedef struct {
+    int kind;
+    const char *pattern;
+} rt_cap;
+typedef struct {
+    int n;
+    const rt_cap *caps;
+} rt_caps;
+
+/* Same layout as the compiler's `[]str`. */
+typedef struct {
+    rt_str *ptr;
+    int64_t len;
+} rt_strs;
+
+/* Standard library. Functions returning int give 1 on error (filling *err).
+ * A use outside the capabilities crashes with `capability denied`. */
+int rt_fs_read(rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, int line);
+int rt_fs_write(rt_str path, rt_str data, rt_error *err, const rt_caps *caps, int line);
+int rt_fs_remove(rt_str path, rt_error *err, const rt_caps *caps, int line);
+bool rt_fs_exists(rt_str path, const rt_caps *caps, int line);
+int rt_fs_list(rt_str path, rt_strs *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_get(rt_str host, int64_t port, rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, int line);
+int rt_proc_run(rt_str cmd, rt_strs args, rt_str *out, rt_error *err, const rt_caps *caps, int line);
+/* Returns 1 when the variable is set. */
+int rt_env_get(rt_str name, rt_str *out, const rt_caps *caps, int line);
+rt_strs rt_env_args(void);
 static inline rt_error rt_error_copy(rt_error e) {
     return (rt_error){rt_str_copy(e.msg)};
 }

@@ -1,0 +1,9 @@
+import std.io
+
+rn call_it(rn() <- str uses net f) <- str {
+    return f()              # error: calling this routine value needs `net`, which `call_it` doesn't have
+}
+
+rn main {
+    io.out("x")
+}

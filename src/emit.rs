@@ -44,6 +44,8 @@ pub fn emit(prog: &Program) -> String {
     c.push_str(&em.defs);
     c.push_str(&em.helpers);
     c.push('\n');
+    c.push_str(&em.cap_defs);
+    c.push('\n');
     c.push_str(&em.copy_protos);
     c.push('\n');
     c.push_str(&em.copy_defs);
@@ -171,6 +173,9 @@ struct Emitter<'a> {
     scratch: Vec<(String, String)>,
     /// Scratch depth at which each `mut` variable was declared.
     var_depth: HashMap<String, usize>,
+    /// C names of the capability tables of the routines/closures being emitted.
+    cap_stack: Vec<String>,
+    cap_defs: String,
 }
 
 impl<'a> Emitter<'a> {
@@ -299,8 +304,47 @@ impl<'a> Emitter<'a> {
 
     // ---------- routines ----------
 
+    /// Emit a capability table; returns the C expression to pass to the runtime.
+    fn cap_table(&mut self, caps: &[Cap]) -> String {
+        let name = self.fresh("caps").trim_start_matches('_').to_string();
+        if caps.iter().any(|c| c.kind == CapKind::All) {
+            writeln!(self.cap_defs, "static const rt_caps {name} = {{-1, NULL}};").unwrap();
+            return format!("&{name}");
+        }
+        let mut items = Vec::new();
+        for c in caps {
+            let kind = match c.kind {
+                CapKind::FsRead => "RT_CAP_FS_READ",
+                CapKind::FsWrite => "RT_CAP_FS_WRITE",
+                CapKind::Net => "RT_CAP_NET",
+                CapKind::Proc => "RT_CAP_PROC",
+                CapKind::Env => "RT_CAP_ENV",
+                CapKind::All | CapKind::Infer => continue,
+            };
+            let pat = match &c.pattern {
+                Some(p) => {
+                    let lit = c_str(p);
+                    // RT_STR("..", n) -> just the C string literal
+                    let inner = lit.trim_start_matches("RT_STR(").rsplit_once(", ").map(|x| x.0.to_string()).unwrap_or_default();
+                    inner
+                }
+                None => "NULL".to_string(),
+            };
+            items.push(format!("{{{kind}, {pat}}}"));
+        }
+        if items.is_empty() {
+            writeln!(self.cap_defs, "static const rt_caps {name} = {{0, NULL}};").unwrap();
+        } else {
+            writeln!(self.cap_defs, "static const rt_cap {name}_list[] = {{{}}};", items.join(", ")).unwrap();
+            writeln!(self.cap_defs, "static const rt_caps {name} = {{{}, {name}_list}};", items.len()).unwrap();
+        }
+        format!("&{name}")
+    }
+
     fn routine(&mut self, r: &Routine) {
         let sig = self.signature(&r.name, &r.params, &r.ret);
+        let table = self.cap_table(&r.caps());
+        self.cap_stack.push(table);
         self.rets.push(r.ret.clone());
         self.line(&format!("{sig} {{"));
         self.indent += 1;
@@ -310,6 +354,7 @@ impl<'a> Emitter<'a> {
         self.line("}");
         self.out.push('\n');
         self.rets.pop();
+        self.cap_stack.pop();
     }
 
     /// What happens when a function body runs off its end.
@@ -586,6 +631,72 @@ impl<'a> Emitter<'a> {
         self.line("}");
     }
 
+    /// A standard-library call, checked at run time against the current capabilities.
+    fn std_call(&mut self, f: StdFn, a: &[String], ty: &Type, line: usize) -> String {
+        let caps = self.cap_stack.last().cloned().unwrap_or_else(|| "NULL".into());
+        let (o, e) = (self.fresh("o"), self.fresh("e"));
+        let rc = self.ct(ty);
+        let maybe = |ok: &str, val: Option<&str>| match val {
+            Some(v) => format!("({rc}){{.tag = {ok} ? 1 : 0, .val = {v}, .err = {e}}}"),
+            None => format!("({rc}){{.tag = {ok} ? 1 : 0, .err = {e}}}"),
+        };
+        let strs = Type::List(Box::new(Type::Str));
+        match f {
+            StdFn::FsRead => {
+                self.line(&format!("rt_str {o} = {{0}}; rt_error {e} = {{{{0}}}};"));
+                let ok = self.fresh("ok");
+                self.line(&format!("int {ok} = rt_fs_read({}, &{o}, &{e}, {caps}, {line});", a[0]));
+                self.temp(ty, maybe(&ok, Some(&o)))
+            }
+            StdFn::FsWrite => {
+                self.line(&format!("rt_error {e} = {{{{0}}}};"));
+                let ok = self.fresh("ok");
+                self.line(&format!("int {ok} = rt_fs_write({}, {}, &{e}, {caps}, {line});", a[0], a[1]));
+                self.temp(ty, maybe(&ok, None))
+            }
+            StdFn::FsRemove => {
+                self.line(&format!("rt_error {e} = {{{{0}}}};"));
+                let ok = self.fresh("ok");
+                self.line(&format!("int {ok} = rt_fs_remove({}, &{e}, {caps}, {line});", a[0]));
+                self.temp(ty, maybe(&ok, None))
+            }
+            StdFn::FsExists => self.temp(ty, format!("rt_fs_exists({}, {caps}, {line})", a[0])),
+            StdFn::FsList => {
+                let lc = self.ct(&strs);
+                self.line(&format!("rt_strs {o} = {{0}}; rt_error {e} = {{{{0}}}};"));
+                let ok = self.fresh("ok");
+                self.line(&format!("int {ok} = rt_fs_list({}, &{o}, &{e}, {caps}, {line});", a[0]));
+                self.temp(ty, maybe(&ok, Some(&format!("({lc}){{{o}.ptr, {o}.len}}"))))
+            }
+            StdFn::NetGet => {
+                self.line(&format!("rt_str {o} = {{0}}; rt_error {e} = {{{{0}}}};"));
+                let ok = self.fresh("ok");
+                self.line(&format!("int {ok} = rt_net_get({}, {}, {}, &{o}, &{e}, {caps}, {line});", a[0], a[1], a[2]));
+                self.temp(ty, maybe(&ok, Some(&o)))
+            }
+            StdFn::ProcRun => {
+                self.line(&format!("rt_str {o} = {{0}}; rt_error {e} = {{{{0}}}};"));
+                let ok = self.fresh("ok");
+                self.line(&format!(
+                    "int {ok} = rt_proc_run({}, (rt_strs){{{}.ptr, {}.len}}, &{o}, &{e}, {caps}, {line});",
+                    a[0], a[1], a[1]
+                ));
+                self.temp(ty, maybe(&ok, Some(&o)))
+            }
+            StdFn::EnvGet => {
+                self.line(&format!("rt_str {o} = {{0}};"));
+                let found = self.fresh("found");
+                self.line(&format!("int {found} = rt_env_get({}, &{o}, {caps}, {line});", a[0]));
+                self.temp(ty, format!("({rc}){{.tag = {found} ? 0 : 2, .val = {o}}}"))
+            }
+            StdFn::EnvArgs => {
+                let lc = self.ct(&strs);
+                self.line(&format!("rt_strs {o} = rt_env_args();"));
+                self.temp(ty, format!("({lc}){{{o}.ptr, {o}.len}}"))
+            }
+        }
+    }
+
     /// Put a copy of `atom` into a new message with its own arena.
     fn inbox_send(&mut self, ib: &str, atom: &str, elem: &Type, line: usize) {
         let (m, sv, p) = (self.fresh("m"), self.fresh("sv"), self.fresh("p"));
@@ -725,7 +836,7 @@ impl<'a> Emitter<'a> {
                     call_expr = match res {
                         CallRes::Routine(name) => format!("rn_{name}({})", atoms.join(", ")),
                         _ => {
-                            let Type::Func(ps, r) = concrete(&callee.ty) else { unreachable!() };
+                            let Type::Func(ps, r, _) = concrete(&callee.ty) else { unreachable!() };
                             let rc = self.ct(&r);
                             let mut sig = format!("{rc} (*)(void *");
                             for p in &ps {
@@ -808,6 +919,13 @@ impl<'a> Emitter<'a> {
             for i in 0..n {
                 self.line(&format!("rt_set_restart(&{group}, {i}, {policy}, {max}, {lo}, {hi});"));
             }
+        }
+        for (i, sl) in lines.iter().enumerate() {
+            let name = match &sl.call.kind {
+                ExprKind::Call { res: CallRes::Routine(n), .. } | ExprKind::Method { res: CallRes::Routine(n), .. } => n.clone(),
+                _ => "<closure>".to_string(),
+            };
+            self.line(&format!("rt_set_name(&{group}, {i}, \"{name}\");"));
         }
         for (i, p) in prepared.iter().enumerate() {
             self.line(&format!("rt_spawn(&{group}, {i}, {}_run, {});", p.id, p.args_var));
@@ -1098,6 +1216,8 @@ impl<'a> Emitter<'a> {
         let saved_scratch = std::mem::take(&mut self.scratch);
         let saved_depth = std::mem::take(&mut self.var_depth);
         self.rets.push(ret.clone());
+        let table = self.cap_table(&c.caps);
+        self.cap_stack.push(table);
 
         let mut env_def = String::new();
         if !c.captures.is_empty() {
@@ -1149,6 +1269,7 @@ impl<'a> Emitter<'a> {
         self.scratch = saved_scratch;
         self.var_depth = saved_depth;
         self.rets.pop();
+        self.cap_stack.pop();
         self.lifted.push_str(&env_def);
         self.lifted.push_str(&text);
 
@@ -1170,7 +1291,7 @@ impl<'a> Emitter<'a> {
             self.line(&format!("{env}->{n} = v_{n};"));
         }
         self.temp(
-            &Type::Func(vec![], Box::new(Type::Void)),
+            &Type::Func(vec![], Box::new(Type::Void), vec![]),
             format!("(rt_fn){{(void (*)(void)){fname}, {env}, {fname}_copy}}"),
         )
     }
@@ -1284,6 +1405,10 @@ impl<'a> Emitter<'a> {
                         self.inbox_send(&ib, &a, &el, line);
                         String::new()
                     }
+                    CallRes::Builtin(Builtin::Std(f)) => {
+                        let atoms: Vec<String> = args.iter().map(|a| self.expr(&a.value)).collect();
+                        self.std_call(*f, &atoms, &ty, line)
+                    }
                     CallRes::Builtin(Builtin::InboxClose) => {
                         let ib = self.expr(recv);
                         self.line(&format!("rt_inbox_close({ib});"));
@@ -1311,7 +1436,7 @@ impl<'a> Emitter<'a> {
                     CallRes::ListMap | CallRes::ListFilter => {
                         let src = self.expr(recv);
                         let f = self.expr(&args[0].value);
-                        let Type::Func(ps, r) = concrete(&args[0].value.ty) else { unreachable!() };
+                        let Type::Func(ps, r, _) = concrete(&args[0].value.ty) else { unreachable!() };
                         let Type::List(el) = concrete(&recv.ty) else { unreachable!() };
                         let out_el = if *res == CallRes::ListMap { (*r).clone() } else { (*el).clone() };
                         let oc = self.ct(&out_el);
@@ -1505,7 +1630,7 @@ impl<'a> Emitter<'a> {
             }
             CallRes::Closure => {
                 let f = self.expr(callee);
-                let Type::Func(ps, r) = concrete(&callee.ty) else { unreachable!() };
+                let Type::Func(ps, r, _) = concrete(&callee.ty) else { unreachable!() };
                 let atoms: Vec<String> = args.iter().map(|a| self.expr(&a.value)).collect();
                 self.call_value(&f, &ps, &r, &atoms)
             }

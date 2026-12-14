@@ -1,0 +1,13 @@
+import std.io
+import std.env
+
+rn home <- str {
+    match env.get("HOME") {     # error: needs `env("HOME")`, which `home` doesn't have
+        str h -> return h
+        none  -> return ""
+    }
+}
+
+rn main {
+    io.out(home())
+}

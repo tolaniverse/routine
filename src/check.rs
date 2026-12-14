@@ -6,7 +6,8 @@ use crate::compiler::Diagnostic;
 use std::collections::{HashMap, HashSet};
 
 /// Standard modules that exist, by import path -> short name.
-const STD_MODULES: &[(&str, &str)] = &[("std.io", "io")];
+const STD_MODULES: &[(&str, &str)] =
+    &[("std.io", "io"), ("std.fs", "fs"), ("std.net", "net"), ("std.proc", "proc"), ("std.env", "env")];
 
 const CAN_FAIL: &str = "this can fail; handle the error with `catch` or `?`";
 
@@ -14,6 +15,17 @@ const CAN_FAIL: &str = "this can fail; handle the error with `catch` or `?`";
 struct Sig {
     params: Vec<Type>,
     ret: Type,
+    caps: Vec<Cap>,
+}
+
+/// Where capability needs are being collected: a routine body or a closure body.
+struct CapCtx {
+    /// What this code is allowed to use; `None` = work it out (closures).
+    declared: Option<Vec<Cap>>,
+    /// Who to blame in error messages.
+    who: String,
+    /// Collected needs, for closures without a declared type.
+    inferred: Vec<Cap>,
 }
 
 #[derive(Clone)]
@@ -53,6 +65,7 @@ struct Checker {
     modules: HashSet<String>,
     scopes: Vec<Vec<Var>>,
     closures: Vec<ClosureCtx>,
+    caps: Vec<CapCtx>,
     ret: Type,
     diags: Vec<Diagnostic>,
 }
@@ -66,6 +79,7 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
         modules: HashSet::new(),
         scopes: Vec::new(),
         closures: Vec::new(),
+        caps: Vec::new(),
         ret: Type::Void,
         diags: Vec::new(),
     };
@@ -87,7 +101,7 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
             ck.error(r.line, format!("`{}` is already declared", r.name));
             continue;
         }
-        let sig = Sig { params: r.params.iter().map(|p| p.ty.clone()).collect(), ret: r.ret.clone() };
+        let sig = Sig { params: r.params.iter().map(|p| p.ty.clone()).collect(), ret: r.ret.clone(), caps: r.caps() };
         ck.sigs.insert(r.name.clone(), sig);
     }
 
@@ -138,6 +152,10 @@ fn fits_into(got: &Type, want: &Type) -> bool {
     if got == want {
         return true;
     }
+    // A routine value fits a routine type that allows at least what it uses.
+    if let (Type::Func(gp, gr, gc), Type::Func(wp, wr, wc)) = (got, want) {
+        return gp == wp && gr == wr && caps_cover_all(wc, gc);
+    }
     if let Type::Maybe { inner, err, none } = want {
         if got == &**inner {
             return true;
@@ -167,6 +185,47 @@ impl Checker {
             || self.variants.contains_key(name)
             || Type::from_name(name).is_some()
             || ["checked", "wrap", "len", "sleep", "after"].contains(&name)
+    }
+
+    // ---------- capabilities ----------
+
+    /// The current code needs `cap` (a specific pattern, or any with `None`).
+    fn need(&mut self, cap: Cap, line: usize, what: &str) {
+        let Some(ctx) = self.caps.last_mut() else { return };
+        match &ctx.declared {
+            None => ctx.inferred.push(cap),
+            Some(have) => {
+                if !caps_cover(have, &cap) {
+                    let who = ctx.who.clone();
+                    self.error(line, format!("{what} needs `{cap}`, which {who} doesn't have; add it to `uses`"));
+                }
+            }
+        }
+    }
+
+    /// The current code needs some capability of this kind; the exact value is
+    /// only known at run time, where the runtime checks it against the patterns.
+    fn need_kind(&mut self, kind: CapKind, line: usize, what: &str) {
+        let Some(ctx) = self.caps.last_mut() else { return };
+        match &ctx.declared {
+            None => ctx.inferred.push(Cap { kind, pattern: None }),
+            Some(have) => {
+                if !have.iter().any(|c| c.kind == kind || c.kind == CapKind::All) {
+                    let who = ctx.who.clone();
+                    let name = Cap { kind, pattern: None };
+                    self.error(line, format!("{what} needs `{name}`, which {who} doesn't have; add it to `uses`"));
+                }
+            }
+        }
+    }
+
+    /// Calling code that uses `caps`.
+    fn need_all(&mut self, caps: &[Cap], line: usize, what: &str) {
+        for c in caps {
+            if c.kind != CapKind::Infer {
+                self.need(c.clone(), line, what);
+            }
+        }
     }
 
     // ---------- type declarations ----------
@@ -276,7 +335,7 @@ impl Checker {
                 self.valid_type(inner, line, allow_void)
             }
             Type::List(el) | Type::Inbox(el) => self.valid_type(el, line, false),
-            Type::Func(ps, r) => {
+            Type::Func(ps, r, _) => {
                 let mut ok = true;
                 for p in ps {
                     ok &= self.valid_type(p, line, false);
@@ -306,6 +365,12 @@ impl Checker {
 
     fn routine(&mut self, r: &mut Routine) {
         self.ret = r.ret.clone();
+        if let Some(u) = &r.uses {
+            if u.is_empty() {
+                self.error(r.line, "`uses` needs at least one capability");
+            }
+        }
+        self.caps = vec![CapCtx { declared: Some(r.caps()), who: format!("`{}`", r.name), inferred: Vec::new() }];
         let mut params = Vec::new();
         for p in &r.params {
             if params.iter().any(|v: &Var| v.name == p.name) {
@@ -949,7 +1014,7 @@ impl Checker {
                     t
                 } else if let Some(sig) = self.sigs.get(&name).cloned() {
                     replace = Some(ExprKind::RoutineRef(name));
-                    Type::Func(sig.params, Box::new(sig.ret))
+                    Type::Func(sig.params, Box::new(sig.ret), sig.caps)
                 } else if let Some((u, tag)) = self.variants.get(&name).cloned() {
                     let nfields = self.unions[&u][tag as usize].fields.len();
                     if nfields > 0 {
@@ -976,7 +1041,7 @@ impl Checker {
             }
             ExprKind::RoutineRef(name) => {
                 let sig = self.sigs[name.as_str()].clone();
-                Type::Func(sig.params, Box::new(sig.ret))
+                Type::Func(sig.params, Box::new(sig.ret), sig.caps)
             }
             ExprKind::Unary(UnOp::Neg, x) => {
                 if let ExprKind::Int(v) = x.kind {
@@ -1314,6 +1379,7 @@ impl Checker {
                 if let Some(sig) = self.sigs.get(&name).cloned() {
                     *res = CallRes::Routine(name.clone());
                     self.check_args(&format!("`{name}`"), &sig.params, args, line);
+                    self.need_all(&sig.caps, line, &format!("calling `{name}`"));
                     return sig.ret;
                 }
                 if let Some(t) = Type::from_name(&name) {
@@ -1395,9 +1461,10 @@ impl Checker {
 
         let ft = self.expr(callee, None);
         match ft {
-            Type::Func(ps, r) => {
+            Type::Func(ps, r, caps) => {
                 *res = CallRes::Closure;
                 self.check_args("this routine", &ps, args, line);
+                self.need_all(&caps, line, "calling this routine value");
                 *r
             }
             Type::Error => {
@@ -1491,10 +1558,19 @@ impl Checker {
                         }
                         Type::Void
                     }
-                    _ => {
-                        self.error(line, format!("`{m}.{name}` does not exist"));
-                        Type::Error
-                    }
+                    _ => match self.std_call(&m, name, args, line) {
+                        Some((f, t)) => {
+                            *res = CallRes::Builtin(Builtin::Std(f));
+                            t
+                        }
+                        None => {
+                            self.error(line, format!("`{m}.{name}` does not exist"));
+                            for a in args.iter_mut() {
+                                self.expr(&mut a.value, None);
+                            }
+                            Type::Error
+                        }
+                    },
                 };
             }
         }
@@ -1537,9 +1613,13 @@ impl Checker {
             if name == "map" {
                 *res = CallRes::ListMap;
                 let Some(f) = self.one_arg("map", args, line) else { return Type::Error };
-                let want = Type::Func(vec![el.clone()], Box::new(Type::Unknown));
+                let infer = vec![Cap { kind: CapKind::Infer, pattern: None }];
+                let want = Type::Func(vec![el.clone()], Box::new(Type::Unknown), infer);
                 return match self.expr(f, Some(&want)) {
-                    Type::Func(ps, r) if ps == vec![el.clone()] && *r != Type::Void => Type::List(r),
+                    Type::Func(ps, r, caps) if ps == vec![el.clone()] && *r != Type::Void => {
+                        self.need_all(&caps, line, "`map` calling this routine");
+                        Type::List(r)
+                    }
                     Type::Error => Type::Error,
                     t => {
                         self.error(line, format!("`map` needs a routine like rn({el}) <- T, found {t}"));
@@ -1550,7 +1630,15 @@ impl Checker {
             if name == "filter" {
                 *res = CallRes::ListFilter;
                 let Some(f) = self.one_arg("filter", args, line) else { return Type::Error };
-                self.expect_ty(f, &Type::Func(vec![el.clone()], Box::new(Type::Bool)));
+                let infer = vec![Cap { kind: CapKind::Infer, pattern: None }];
+                let want = Type::Func(vec![el.clone()], Box::new(Type::Bool), infer);
+                match self.expr(f, Some(&want)) {
+                    Type::Func(ps, r, caps) if ps == vec![el.clone()] && *r == Type::Bool => {
+                        self.need_all(&caps, line, "`filter` calling this routine");
+                    }
+                    Type::Error => {}
+                    t => self.error(line, format!("`filter` needs a routine like rn({el}) <- bool, found {t}")),
+                }
                 return rt.clone();
             }
         }
@@ -1558,6 +1646,7 @@ impl Checker {
             if sig.params.first() == Some(&rt) {
                 *res = CallRes::Routine(name.to_string());
                 self.check_args(&format!("`{name}`"), &sig.params[1..], args, line);
+                self.need_all(&sig.caps, line, &format!("calling `{name}`"));
                 return sig.ret;
             }
         }
@@ -1570,6 +1659,55 @@ impl Checker {
             self.error(line, format!("{rt} has no method `{name}`"));
         }
         Type::Error
+    }
+
+    /// Standard-library calls that need capabilities. Returns `None` if unknown.
+    fn std_call(&mut self, m: &str, name: &str, args: &mut [Arg], line: usize) -> Option<(StdFn, Type)> {
+        let full = format!("`{m}.{name}`");
+        let (f, params, ret): (StdFn, Vec<Type>, Type) = match (m, name) {
+            ("fs", "read") => (StdFn::FsRead, vec![Type::Str], Type::maybe(Type::Str, true, false)),
+            ("fs", "write") => (StdFn::FsWrite, vec![Type::Str, Type::Str], Type::maybe(Type::Void, true, false)),
+            ("fs", "exists") => (StdFn::FsExists, vec![Type::Str], Type::Bool),
+            ("fs", "list") => (StdFn::FsList, vec![Type::Str], Type::maybe(Type::List(Box::new(Type::Str)), true, false)),
+            ("fs", "remove") => (StdFn::FsRemove, vec![Type::Str], Type::maybe(Type::Void, true, false)),
+            ("net", "get") => (StdFn::NetGet, vec![Type::Str, Type::I64, Type::Str], Type::maybe(Type::Str, true, false)),
+            ("proc", "run") => (StdFn::ProcRun, vec![Type::Str, Type::List(Box::new(Type::Str))], Type::maybe(Type::Str, true, false)),
+            ("env", "get") => (StdFn::EnvGet, vec![Type::Str], Type::maybe(Type::Str, false, true)),
+            ("env", "args") => (StdFn::EnvArgs, vec![], Type::List(Box::new(Type::Str))),
+            _ => return None,
+        };
+        self.check_args(&full, &params, args, line);
+        let lit = |i: usize| -> Option<String> {
+            match args.get(i).map(|a| &a.value.kind) {
+                Some(ExprKind::Str(p)) => match p.as_slice() {
+                    [StrPiece::Lit(s)] => Some(s.clone()),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        let kind = match f {
+            StdFn::FsRead | StdFn::FsExists | StdFn::FsList => Some(CapKind::FsRead),
+            StdFn::FsWrite | StdFn::FsRemove => Some(CapKind::FsWrite),
+            StdFn::NetGet => Some(CapKind::Net),
+            StdFn::ProcRun => Some(CapKind::Proc),
+            StdFn::EnvGet => Some(CapKind::Env),
+            StdFn::EnvArgs => None,
+        };
+        if let Some(kind) = kind {
+            let pattern = match f {
+                StdFn::NetGet => match (lit(0), args.get(1).map(|a| &a.value.kind)) {
+                    (Some(h), Some(ExprKind::Int(p))) => Some(format!("{h}:{p}")),
+                    _ => None,
+                },
+                _ => lit(0),
+            };
+            match pattern {
+                Some(p) => self.need(Cap { kind, pattern: Some(p) }, line, &full),
+                None => self.need_kind(kind, line, &full),
+            }
+        }
+        Some((f, ret))
     }
 
     fn catch(&mut self, value: &mut Expr, bind: Option<String>, handler: &mut Handler, line: usize) -> Type {
@@ -1615,9 +1753,23 @@ impl Checker {
             ClosureBody::Block(b) => b.first().map(|s| s.line).unwrap_or(0),
         };
         let wf = match want {
-            Some(Type::Func(ps, r)) if ps.len() == c.params.len() => Some((ps.clone(), (**r).clone())),
+            Some(Type::Func(ps, r, _)) if ps.len() == c.params.len() => Some((ps.clone(), (**r).clone())),
             _ => None,
         };
+        // A closure written where a routine type is expected may use only what
+        // that type allows. Otherwise its capabilities are worked out from its body.
+        let want_caps: Option<Vec<Cap>> = match want {
+            Some(Type::Func(ps, _, caps)) if ps.len() == c.params.len() => {
+                if caps.iter().any(|k| k.kind == CapKind::Infer) { None } else { Some(caps.clone()) }
+            }
+            _ => None,
+        };
+        let who = match &want_caps {
+            Some(caps) if caps.is_empty() => "this closure (whose type allows nothing)".to_string(),
+            Some(caps) => format!("this closure (whose type allows only {})", caps_to_string(caps)),
+            None => "this closure".to_string(),
+        };
+        self.caps.push(CapCtx { declared: want_caps.clone(), who, inferred: Vec::new() });
         let mut ptys = Vec::new();
         for (i, (pname, pty)) in c.params.iter_mut().enumerate() {
             let t = match pty.clone() {
@@ -1686,6 +1838,12 @@ impl Checker {
         self.scopes.pop();
         c.captures = ctx.captures;
         c.ret = Some(ret.clone());
-        Type::Func(ptys, Box::new(ret))
+        let cctx = self.caps.pop().expect("cap ctx");
+        let caps = match cctx.declared {
+            Some(d) => d,
+            None => normalize_caps(cctx.inferred),
+        };
+        c.caps = caps.clone();
+        Type::Func(ptys, Box::new(ret), caps)
     }
 }

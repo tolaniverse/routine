@@ -1,0 +1,8 @@
+import std.io
+import std.fs
+
+rn main uses fs.read("build/tests") {
+    fs.write("build/tests/a.txt", "x") catch (e) {  # error: needs `fs.write("build/tests/a.txt")`, which `main` doesn't have
+        io.out("$e")
+    }
+}

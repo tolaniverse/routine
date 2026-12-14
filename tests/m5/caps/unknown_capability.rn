@@ -1,0 +1,6 @@
+rn work uses disk {         # error: unknown capability `disk`
+}
+
+rn main {
+    work()
+}

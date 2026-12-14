@@ -1,0 +1,11 @@
+import std.io
+import std.fs
+
+rn load <- str | error uses fs.read("build/tests/photos") {
+    return fs.read("build/tests/secret.txt")    # error: needs `fs.read("build/tests/secret.txt")`, which `load` doesn't have
+}
+
+rn main {
+    s = load() catch -> ""
+    io.out(s)
+}

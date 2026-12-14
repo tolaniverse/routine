@@ -1,0 +1,8 @@
+import std.io
+import std.fs
+
+rn main {
+    box = inbox[rn() <- str](size: 1)
+    f = rn() -> fs.read("x") catch -> ""
+    box.send(f)             # error: expected rn() <- str, found rn() <- str uses fs.read("x")
+}

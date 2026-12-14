@@ -1,0 +1,15 @@
+# expect-output:
+# from closure
+import std.io
+import std.fs
+
+rn run(rn() <- str uses fs.read("build/tests") f) <- str uses fs.read("build/tests") {
+    return f()
+}
+
+rn main <- void | error {
+    fs.write("build/tests/m5_closure.txt", "from closure")?
+    r = run(rn() -> fs.read("build/tests/m5_closure.txt") catch -> "failed")
+    io.out(r)
+    fs.remove("build/tests/m5_closure.txt")?
+}

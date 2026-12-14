@@ -1,0 +1,38 @@
+mod main
+
+import std.io
+import std.fs
+
+## A small file-size service: one routine feeds file names to a pool of
+## readers; each reader adds up the sizes of the files it is given.
+
+## Lists the input folder and sends every file name to the readers.
+rn feed(inbox[str] names) <- void | error uses fs.read("examples/data") {
+    for name in fs.list("examples/data")? {
+        names.send("examples/data/$name")
+    }
+    names.close()
+}
+
+## Reads each file it is given. It can only read inside examples/data.
+rn reader(inbox[str] names) <- i64 uses fs.read("examples/data") {
+    mut total = 0
+    for path in names {
+        text = fs.read(path) catch -> ""
+        total = total + len(text)
+    }
+    return total
+}
+
+rn main <- void | error {
+    names = inbox[str](size: 16)
+    spawn restart(on-error, max: 3) {
+        feed(names)
+        a = reader(names)
+        b = reader(names)
+    } catch (e) {
+        io.err("failed: $e")
+        return
+    }
+    io.out("read ${a + b} bytes")
+}

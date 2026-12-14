@@ -1,0 +1,11 @@
+import std.io
+import std.fs
+
+rn load(str p) <- str | error {
+    return fs.read(p)       # error: needs `fs.read`, which `load` doesn't have
+}
+
+rn main {
+    s = load("x") catch -> ""
+    io.out(s)
+}

@@ -1,0 +1,16 @@
+# expect-output:
+# hi there
+#
+# failed: `false` exited with code 1
+import std.io
+import std.proc
+
+rn main <- void | error {
+    out = proc.run("echo", ["hi", "there"])?
+    io.out(out)
+    x = proc.run("false", []) catch (e) {
+        io.out("failed: $e")
+        return
+    }
+    io.out(x)
+}

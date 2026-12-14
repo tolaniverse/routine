@@ -1,0 +1,18 @@
+# expect-output:
+# caught: crash: capability denied: fs.read Cargo.toml (line 7)
+import std.io
+import std.fs
+
+rn load(str p) <- str | error uses fs.read("build/tests") {
+    return fs.read(p)
+}
+
+rn main {
+    spawn {
+        s = load("Cargo.toml")
+    } catch (e) {
+        io.out("caught: $e")
+        return
+    }
+    io.out(s)
+}

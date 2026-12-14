@@ -69,6 +69,7 @@ pub enum Kw {
     First,
     Inbox,
     Restart,
+    Uses,
 }
 
 /// A piece of a string literal: plain text, `$name`, or `${code}`.
@@ -85,7 +86,7 @@ pub struct Token {
     pub line: usize,
 }
 
-const RESERVED: &[&str] = &["uses", "break", "continue"];
+const RESERVED: &[&str] = &["break", "continue"];
 
 fn keyword(word: &str) -> Option<Kw> {
     Some(match word {
@@ -112,6 +113,7 @@ fn keyword(word: &str) -> Option<Kw> {
         "first" => Kw::First,
         "inbox" => Kw::Inbox,
         "restart" => Kw::Restart,
+        "uses" => Kw::Uses,
         _ => return None,
     })
 }

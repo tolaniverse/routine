@@ -1,0 +1,12 @@
+# expect-crash: capability denied: proc ls
+import std.io
+import std.proc
+
+rn run(str cmd) <- str | error uses proc("echo") {
+    return proc.run(cmd, [])
+}
+
+rn main {
+    s = run("ls") catch -> ""
+    io.out(s)
+}

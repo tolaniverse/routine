@@ -1,0 +1,15 @@
+import std.io
+import std.fs
+
+rn read_any(str p) <- str | error uses fs.read {
+    return fs.read(p)
+}
+
+rn load(str p) <- str | error uses fs.read("build/tests") {
+    return read_any(p)      # error: calling `read_any` needs `fs.read`, which `load` doesn't have
+}
+
+rn main {
+    s = load("x") catch -> ""
+    io.out(s)
+}

@@ -1,0 +1,12 @@
+import std.io
+import std.net
+
+rn fetch <- str uses net("*.example.com:443") {
+    a = net.get("api.example.com", 443, "/") catch -> ""
+    b = net.get("example.org", 443, "/") catch -> ""   # error: needs `net("example.org:443")`
+    return "$a$b"
+}
+
+rn main {
+    io.out(fetch())
+}

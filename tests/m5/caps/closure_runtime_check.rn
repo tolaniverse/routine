@@ -1,0 +1,12 @@
+# expect-crash: capability denied: fs.read Cargo.toml
+import std.io
+import std.fs
+
+rn run(rn(str) <- str uses fs.read("build/tests") f, str p) <- str uses fs.read("build/tests") {
+    return f(p)
+}
+
+rn main {
+    r = run(rn(p) -> fs.read(p) catch -> "failed", "Cargo.toml")
+    io.out(r)
+}

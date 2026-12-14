@@ -482,36 +482,79 @@ rn resize_images([]str paths) <- void | error
     ...
 }
 
-rn fetch(str url) <- []u8 | error
-    uses net("*.example.com:443")
-{
-    ...
+rn fetch(str host) <- str | error uses net("*.example.com:443") {
+    return net.get(host, 443, "/")
 }
 ```
 
-| Capability | Grants |
-|---|---|
-| `fs.read(path)` / `fs.write(path)` | Files under a path |
-| `net(host:port)` | Network connections matching a pattern |
-| `proc` | Starting processes and shells |
-| `env` | Environment variables |
+| Capability | Grants | Pattern |
+|---|---|---|
+| `fs.read(path)` / `fs.write(path)` | Files at or under a path | A path; `..` can't escape it |
+| `fs(path)` | Both of the above | |
+| `net(host:port)` | Connections to matching hosts | `*.example.com:443`, `localhost`, `*` |
+| `proc(cmd)` | Running a command | The command name, exactly |
+| `env(name)` | Reading an environment variable | The variable name, exactly |
+| `all` | Everything | (the default for `main`) |
 
-1. A routine may only use what its `uses` line lists.
+Leaving out the pattern (`fs.read`, `net`, `proc`, `env`) means any path,
+host, command or variable.
+
+1. A routine may only use what its `uses` line lists. `io.out`/`io.err` and
+   `sleep` need no capability.
 2. A routine may only call or spawn routines whose capabilities fit inside its
    own. Capabilities narrow down the tree, never widen.
-3. A routine with no `uses` line is pure: it computes but cannot touch the
-   outside world.
-4. `main` defaults to `uses all`, so small scripts need no `uses` lines; only
-   routines below `main` that want narrower rights declare them.
-5. The compiler checks rules 1–3. Path and host patterns are also enforced by
-   the runtime, since actual paths and hosts are often only known at run time.
-6. `routine doc` prints the supervision tree with each routine's capabilities.
+3. A routine with no `uses` line is pure.
+4. `main` defaults to `uses all`. With an explicit `uses`, `main` is limited too.
+5. When the path/host/command is written literally, the compiler checks it.
+   When it is computed, the compiler checks that some capability of that kind
+   is declared, and the runtime checks the actual value against the patterns.
+   A runtime violation crashes with `capability denied: <cap> <value>`; inside
+   a subroutine that crash is contained like any other.
+6. Path checks are lexical (absolute, with `.` and `..` resolved). Symlinks
+   are not resolved yet, so a symlink inside an allowed folder can point out
+   of it.
+7. **Routine types carry capabilities:** `rn() <- str uses net`. A routine
+   type without `uses` is pure, so a pure parameter, list or inbox only
+   accepts pure routine values. A value with fewer capabilities fits a type
+   with more. Calling a routine value needs its capabilities.
+8. A closure written where a routine type is expected may use only what that
+   type allows. Otherwise its capabilities are worked out from its body
+   (`fs.read` with a computed path counts as `fs.read` on any path).
+9. Write `(rn() <- str uses net)` in parentheses when a routine returns a
+   routine type and also has its own `uses` line.
+
+## 8c. Standard library
+
+| Module | Routine | Capability |
+|---|---|---|
+| `std.io` | `out(str)`, `err(str)` | none |
+| `std.fs` | `read(str path) <- str \| error` | `fs.read` |
+| | `write(str path, str data) <- void \| error` | `fs.write` |
+| | `exists(str path) <- bool` | `fs.read` |
+| | `list(str dir) <- []str \| error` (sorted names) | `fs.read` |
+| | `remove(str path) <- void \| error` | `fs.write` |
+| `std.net` | `get(str host, i64 port, str path) <- str \| error` | `net` |
+| `std.proc` | `run(str cmd, []str args) <- str \| error` (stdout) | `proc` |
+| `std.env` | `get(str name) <- str \| none` | `env` |
+| | `args() <- []str` | none |
+
+- `net.get` is plain HTTP/1.0 without TLS for now. It returns the body, and
+  an error for a status outside 200–299. Timeouts are 30 seconds.
+- `proc.run` returns stdout. A non-zero exit becomes an error; stderr passes
+  through.
 
 ## 9. Docs and `routine doc`
 
-- `##` text is the human-written documentation.
-- `routine doc` adds measured data for each routine: benchmark timings, memory
-  footprint, and the supervision tree.
+- `##` comments directly above a routine or type are its documentation.
+- `routine doc file.rn` prints Markdown: the supervision tree from `main`
+  (spawns reached through plain calls included), and for every routine its
+  signature, docs, capabilities, calls and spawns.
+- `routine doc file.rn --run` also runs the program and adds measured data
+  per routine: runs, average and maximum time, peak memory (including
+  per-message scratch memory), restarts and failures. Only `main` and
+  spawned routines are measured; plain calls count toward their caller.
+- The same numbers can be collected from any run with
+  `ROUTINE_PROFILE=<file>`.
 
 ## Full example
 

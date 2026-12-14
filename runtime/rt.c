@@ -1,13 +1,26 @@
+/* POSIX + BSD APIs (Linux needs this with -std=c11; macOS ignores it). */
+#define _GNU_SOURCE
 #include "rt.h"
 
+#include <dirent.h>
+#include <errno.h>
 #include <inttypes.h>
+#include <netdb.h>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/wait.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
+
+extern char **environ;
 
 /* ---------------------------------------------------------------------------
  * Crashes
@@ -50,6 +63,27 @@ struct rt_chunk {
     int64_t size;
 };
 
+static _Thread_local struct rt_task *cur_task_for_mem;
+static int64_t main_live, main_peak; /* memory of main (outside any subroutine) */
+static pthread_mutex_t mem_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void account(rt_arena *a, int64_t delta) {
+    if (a->owner == RT_NO_OWNER) return;
+    if (!a->owner) a->owner = cur_task_for_mem ? (void *)cur_task_for_mem : (void *)&main_live;
+    if (a->owner == (void *)&main_live) {
+        pthread_mutex_lock(&mem_lock);
+        main_live += delta;
+        if (main_live > main_peak) main_peak = main_live;
+        pthread_mutex_unlock(&mem_lock);
+        return;
+    }
+    rt_task *t = a->owner;
+    pthread_mutex_lock(&mem_lock);
+    t->live_bytes += delta;
+    if (t->live_bytes > t->peak_bytes) t->peak_bytes = t->live_bytes;
+    pthread_mutex_unlock(&mem_lock);
+}
+
 static rt_arena root_arena;
 static _Thread_local rt_arena *cur_arena;
 
@@ -66,6 +100,7 @@ void *rt_alloc(int64_t size) {
         rt_chunk *c = malloc((size_t)total);
         if (!c) rt_crash("out of memory", 0);
         c->size = total;
+        account(a, total);
         c->next = a->chunks;
         a->chunks = c;
         char *start = (char *)(c + 1);
@@ -86,6 +121,11 @@ rt_arena *rt_arena_swap(rt_arena *a) {
 }
 
 void rt_arena_free(rt_arena *a) {
+    int64_t freed = 0;
+    for (rt_chunk *x = a->chunks; x; x = x->next) freed += x->size;
+    /* A task's own arena is freed by its parent after the task has ended;
+     * accounting for it no longer matters then. */
+    if (freed && a->owner && a->owner != RT_NO_OWNER) account(a, -freed);
     rt_chunk *c = a->chunks;
     while (c) {
         rt_chunk *next = c->next;
@@ -265,12 +305,18 @@ static int is_cancel(rt_task *t) {
     return t->crashed && strcmp(t->crash_kind, "cancelled") == 0;
 }
 
+static int64_t now_ns(void);
+static void profile_record(rt_task *t, int64_t ns);
+
 static void run_task(rt_task *t) {
+    int64_t started = now_ns();
     rt_arena *saved_arena = cur_arena;
     rt_task *saved_task = cur_task;
     atomic_int *saved_flag = rt_cancel_flag;
     cur_arena = &t->arena;
     cur_task = t;
+    struct rt_task *saved_mem_task = cur_task_for_mem;
+    cur_task_for_mem = t;
     rt_cancel_flag = &t->cancel;
 
     int failures = 0;
@@ -313,8 +359,10 @@ static void run_task(rt_task *t) {
 
     cur_arena = saved_arena;
     cur_task = saved_task;
+    cur_task_for_mem = saved_mem_task;
     rt_cancel_flag = saved_flag;
 
+    profile_record(t, now_ns() - started);
     if (debug_tasks) {
         fprintf(stderr, "[routine] task %p ended: %s%s (line %d), restarts %d\n", (void *)t,
                 t->crashed ? "crash: " : (t->errored ? "error" : "ok"), t->crashed ? t->crash_kind : "",
@@ -410,6 +458,10 @@ void rt_group_init(rt_group *g, rt_task *tasks, int n) {
         }
         pthread_mutex_unlock(&lock);
     }
+}
+
+void rt_set_name(rt_group *g, int i, const char *name) {
+    g->tasks[i].name = name;
 }
 
 void rt_set_restart(rt_group *g, int i, int policy, int64_t max, int64_t backoff_min, int64_t backoff_max) {
@@ -517,6 +569,7 @@ rt_inbox *rt_inbox_new(int64_t cap, int line) {
 rt_msg *rt_msg_new(void) {
     rt_msg *m = calloc(1, sizeof *m);
     if (!m) rt_crash("out of memory", 0);
+    m->arena.owner = RT_NO_OWNER;
     return m;
 }
 
@@ -633,10 +686,15 @@ void rt_inbox_close(rt_inbox *ib) {
  * Start-up, I/O, strings, errors
  * ------------------------------------------------------------------------- */
 
+static int prog_argc;
+static char **prog_argv;
+static void profile_start(void);
+
 void rt_init(int argc, char **argv) {
-    (void)argc;
-    (void)argv;
+    prog_argc = argc;
+    prog_argv = argv;
     cur_arena = &root_arena;
+    profile_start();
     debug_tasks = getenv("ROUTINE_DEBUG") != NULL;
 }
 
@@ -728,4 +786,511 @@ void rt_report_error(rt_error e) {
 
 bool rt_str_eq(rt_str a, rt_str b) {
     return a.len == b.len && memcmp(a.ptr, b.ptr, (size_t)a.len) == 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * Profiling (ROUTINE_PROFILE=<file>): per routine name, how often it ran,
+ * how long, its peak memory, and how often it was restarted. Written at exit;
+ * `routine doc --run` reads it.
+ * ------------------------------------------------------------------------- */
+
+typedef struct {
+    const char *name;
+    int64_t count, total_ns, max_ns, max_bytes, restarts, failures;
+} prof_entry;
+
+enum { MAX_PROF = 512 };
+static prof_entry prof[MAX_PROF];
+static int nprof;
+static const char *prof_path;
+static int64_t prof_started;
+static pthread_mutex_t prof_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void prof_add(const char *name, int64_t ns, int64_t bytes, int restarts, int failed) {
+    pthread_mutex_lock(&prof_lock);
+    prof_entry *e = NULL;
+    for (int i = 0; i < nprof; i++) {
+        if (strcmp(prof[i].name, name) == 0) {
+            e = &prof[i];
+            break;
+        }
+    }
+    if (!e && nprof < MAX_PROF) {
+        e = &prof[nprof++];
+        e->name = name;
+    }
+    if (e) {
+        e->count++;
+        e->total_ns += ns;
+        if (ns > e->max_ns) e->max_ns = ns;
+        if (bytes > e->max_bytes) e->max_bytes = bytes;
+        e->restarts += restarts;
+        e->failures += failed;
+    }
+    pthread_mutex_unlock(&prof_lock);
+}
+
+static void profile_record(rt_task *t, int64_t ns) {
+    if (!prof_path) return;
+    pthread_mutex_lock(&mem_lock);
+    int64_t peak = t->peak_bytes;
+    pthread_mutex_unlock(&mem_lock);
+    prof_add(t->name ? t->name : "<unnamed>", ns, peak, t->restarts, t->crashed || t->errored);
+}
+
+static void profile_write(void) {
+    pthread_mutex_lock(&mem_lock);
+    int64_t peak = main_peak;
+    pthread_mutex_unlock(&mem_lock);
+    prof_add("main", now_ns() - prof_started, peak, 0, 0);
+    FILE *f = fopen(prof_path, "w");
+    if (!f) return;
+    pthread_mutex_lock(&prof_lock);
+    for (int i = 0; i < nprof; i++) {
+        fprintf(f, "%s\t%lld\t%lld\t%lld\t%lld\t%lld\t%lld\n", prof[i].name, (long long)prof[i].count,
+                (long long)prof[i].total_ns, (long long)prof[i].max_ns, (long long)prof[i].max_bytes,
+                (long long)prof[i].restarts, (long long)prof[i].failures);
+    }
+    pthread_mutex_unlock(&prof_lock);
+    fclose(f);
+}
+
+static void profile_start(void) {
+    prof_path = getenv("ROUTINE_PROFILE");
+    if (!prof_path || !*prof_path) {
+        prof_path = NULL;
+        return;
+    }
+    prof_started = now_ns();
+    atexit(profile_write);
+}
+
+/* ---------------------------------------------------------------------------
+ * Capabilities (decision 11)
+ * ------------------------------------------------------------------------- */
+
+static char *cstr(rt_str s) {
+    char *p = malloc((size_t)s.len + 1);
+    if (!p) rt_crash("out of memory", 0);
+    memcpy(p, s.ptr, (size_t)s.len);
+    p[s.len] = 0;
+    return p;
+}
+
+static int has_nul(rt_str s) {
+    return memchr(s.ptr, 0, (size_t)s.len) != NULL;
+}
+
+/* Absolute, lexically normalized path (no `.`/`..`; symlinks not resolved). */
+static char *norm_path(const char *in) {
+    char cwd[4096] = "";
+    if (in[0] != '/' && !getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+    size_t n = strlen(cwd) + strlen(in) + 3;
+    char *full = malloc(n), *out = malloc(n);
+    if (!full || !out) rt_crash("out of memory", 0);
+    snprintf(full, n, "%s/%s", in[0] == '/' ? "" : cwd, in);
+    size_t len = 0;
+    char *save = NULL;
+    for (char *seg = strtok_r(full, "/", &save); seg; seg = strtok_r(NULL, "/", &save)) {
+        if (strcmp(seg, ".") == 0) continue;
+        if (strcmp(seg, "..") == 0) {
+            while (len > 0 && out[len - 1] != '/') len--;
+            if (len > 0) len--;
+            continue;
+        }
+        out[len++] = '/';
+        size_t sl = strlen(seg);
+        memcpy(out + len, seg, sl);
+        len += sl;
+    }
+    if (len == 0) out[len++] = '/';
+    out[len] = 0;
+    free(full);
+    return out;
+}
+
+static int path_allowed(const char *pattern, const char *path) {
+    char *a = norm_path(pattern), *b = norm_path(path);
+    size_t al = strlen(a);
+    int ok = strcmp(a, b) == 0 || strcmp(a, "/") == 0 || (strncmp(a, b, al) == 0 && b[al] == '/');
+    free(a);
+    free(b);
+    return ok;
+}
+
+static int host_allowed(const char *pattern, const char *host, int64_t port) {
+    char pat[512];
+    snprintf(pat, sizeof pat, "%s", pattern);
+    char *colon = strrchr(pat, ':');
+    if (colon) {
+        *colon = 0;
+        const char *pp = colon + 1;
+        if (strcmp(pp, "*") != 0 && strtoll(pp, NULL, 10) != port) return 0;
+    }
+    if (strcmp(pat, "*") == 0 || strcasecmp(pat, host) == 0) return 1;
+    if (pat[0] == '*' && pat[1] == '.') {
+        size_t hl = strlen(host), sl = strlen(pat + 1);
+        return hl > sl && strcasecmp(host + hl - sl, pat + 1) == 0;
+    }
+    return 0;
+}
+
+static const char *cap_name(int kind) {
+    switch (kind) {
+    case RT_CAP_FS_READ: return "fs.read";
+    case RT_CAP_FS_WRITE: return "fs.write";
+    case RT_CAP_NET: return "net";
+    case RT_CAP_PROC: return "proc";
+    default: return "env";
+    }
+}
+
+/* Crash unless `caps` allow `kind` on `what` (a path, `host:port`, command or name). */
+static void require(const rt_caps *caps, int kind, const char *what, const char *host, int64_t port, int line) {
+    if (!caps || caps->n < 0) return;
+    for (int i = 0; i < caps->n; i++) {
+        const rt_cap *c = &caps->caps[i];
+        if (c->kind != kind) continue;
+        if (!c->pattern) return;
+        int ok;
+        if (kind == RT_CAP_FS_READ || kind == RT_CAP_FS_WRITE) ok = path_allowed(c->pattern, what);
+        else if (kind == RT_CAP_NET) ok = host_allowed(c->pattern, host, port);
+        else ok = strcmp(c->pattern, what) == 0;
+        if (ok) return;
+    }
+    size_t n = strlen(what) + 64;
+    char *msg = malloc(n); /* kept: the crash text outlives this frame */
+    if (!msg) rt_crash("out of memory", line);
+    snprintf(msg, n, "capability denied: %s %s", cap_name(kind), what);
+    rt_crash(msg, line);
+}
+
+static rt_error error_text(const char *fmt, const char *a, const char *b) {
+    char buf[1024];
+    int n = snprintf(buf, sizeof buf, fmt, a, b);
+    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
+    return (rt_error){copy_out(buf, n)};
+}
+
+/* ---------------------------------------------------------------------------
+ * std.fs
+ * ------------------------------------------------------------------------- */
+
+static char *checked_path(rt_str path, int kind, const rt_caps *caps, int line) {
+    if (has_nul(path)) rt_crash("path contains a NUL byte", line);
+    char *p = cstr(path);
+    require(caps, kind, p, NULL, 0, line);
+    return p;
+}
+
+int rt_fs_read(rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, int line) {
+    char *p = checked_path(path, RT_CAP_FS_READ, caps, line);
+    FILE *f = fopen(p, "rb");
+    if (!f) {
+        *err = error_text("cannot read %s: %s", p, strerror(errno));
+        free(p);
+        return 1;
+    }
+    int64_t cap = 4096, len = 0;
+    char *buf = malloc((size_t)cap);
+    size_t got;
+    while (buf && (got = fread(buf + len, 1, (size_t)(cap - len), f)) > 0) {
+        len += (int64_t)got;
+        if (len == cap) {
+            cap *= 2;
+            char *nb = realloc(buf, (size_t)cap);
+            if (!nb) {
+                free(buf);
+                buf = NULL;
+            }
+            buf = nb;
+        }
+    }
+    int failed = ferror(f) || !buf;
+    fclose(f);
+    if (failed) {
+        *err = error_text("cannot read %s: %s", p, buf ? "read error" : "out of memory");
+        free(buf);
+        free(p);
+        return 1;
+    }
+    *out = copy_out(buf, len);
+    free(buf);
+    free(p);
+    return 0;
+}
+
+int rt_fs_write(rt_str path, rt_str data, rt_error *err, const rt_caps *caps, int line) {
+    char *p = checked_path(path, RT_CAP_FS_WRITE, caps, line);
+    FILE *f = fopen(p, "wb");
+    if (!f) {
+        *err = error_text("cannot write %s: %s", p, strerror(errno));
+        free(p);
+        return 1;
+    }
+    size_t put = fwrite(data.ptr, 1, (size_t)data.len, f);
+    int failed = fclose(f) != 0 || put != (size_t)data.len;
+    if (failed) *err = error_text("cannot write %s: %s", p, "write error");
+    free(p);
+    return failed;
+}
+
+int rt_fs_remove(rt_str path, rt_error *err, const rt_caps *caps, int line) {
+    char *p = checked_path(path, RT_CAP_FS_WRITE, caps, line);
+    int failed = remove(p) != 0;
+    if (failed) *err = error_text("cannot remove %s: %s", p, strerror(errno));
+    free(p);
+    return failed;
+}
+
+bool rt_fs_exists(rt_str path, const rt_caps *caps, int line) {
+    char *p = checked_path(path, RT_CAP_FS_READ, caps, line);
+    struct stat st;
+    bool ok = stat(p, &st) == 0;
+    free(p);
+    return ok;
+}
+
+static int cmp_str(const void *a, const void *b) {
+    const rt_str *x = a, *y = b;
+    int64_t n = x->len < y->len ? x->len : y->len;
+    int c = memcmp(x->ptr, y->ptr, (size_t)n);
+    return c ? c : (x->len > y->len) - (x->len < y->len);
+}
+
+int rt_fs_list(rt_str path, rt_strs *out, rt_error *err, const rt_caps *caps, int line) {
+    char *p = checked_path(path, RT_CAP_FS_READ, caps, line);
+    DIR *d = opendir(p);
+    if (!d) {
+        *err = error_text("cannot list %s: %s", p, strerror(errno));
+        free(p);
+        return 1;
+    }
+    int64_t cap = 16, n = 0;
+    rt_str *items = malloc(sizeof(rt_str) * (size_t)cap);
+    struct dirent *e;
+    while (items && (e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        if (n == cap) {
+            cap *= 2;
+            rt_str *ni = realloc(items, sizeof(rt_str) * (size_t)cap);
+            if (!ni) {
+                free(items);
+                items = NULL;
+                break;
+            }
+            items = ni;
+        }
+        items[n++] = copy_out(e->d_name, (int64_t)strlen(e->d_name));
+    }
+    closedir(d);
+    free(p);
+    if (!items) rt_crash("out of memory", line);
+    qsort(items, (size_t)n, sizeof(rt_str), cmp_str);
+    rt_str *arr = rt_alloc(n * (int64_t)sizeof(rt_str));
+    memcpy(arr, items, sizeof(rt_str) * (size_t)n);
+    free(items);
+    *out = (rt_strs){arr, n};
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * std.net: plain HTTP/1.0 GET over TCP (no TLS yet)
+ * ------------------------------------------------------------------------- */
+
+int rt_net_get(rt_str host_s, int64_t port, rt_str path_s, rt_str *out, rt_error *err, const rt_caps *caps, int line) {
+    if (has_nul(host_s) || has_nul(path_s)) rt_crash("host or path contains a NUL byte", line);
+    char *host = cstr(host_s), *path = cstr(path_s);
+    char what[600];
+    snprintf(what, sizeof what, "%s:%lld", host, (long long)port);
+    require(caps, RT_CAP_NET, what, host, port, line);
+    if (port < 1 || port > 65535) {
+        *err = error_text("bad port in %s%s", what, "");
+        free(host);
+        free(path);
+        return 1;
+    }
+    char portstr[16];
+    snprintf(portstr, sizeof portstr, "%lld", (long long)port);
+
+    block_begin();
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    int gai = getaddrinfo(host, portstr, &hints, &res);
+    int fd = -1;
+    const char *why = NULL;
+    if (gai != 0) {
+        why = gai_strerror(gai);
+    } else {
+        for (struct addrinfo *a = res; a; a = a->ai_next) {
+            fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+            if (fd < 0) continue;
+            struct timeval tv = {30, 0};
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+            if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
+            why = strerror(errno);
+            close(fd);
+            fd = -1;
+        }
+        freeaddrinfo(res);
+    }
+    if (fd < 0) {
+        block_end();
+        *err = error_text("cannot connect to %s: %s", what, why ? why : "no address");
+        free(host);
+        free(path);
+        return 1;
+    }
+    char req[2048];
+    int rn = snprintf(req, sizeof req, "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
+                      path[0] ? path : "/", host);
+    int failed = rn >= (int)sizeof req || send(fd, req, (size_t)rn, 0) != rn;
+    int64_t cap = 8192, len = 0;
+    char *buf = malloc((size_t)cap);
+    while (!failed && buf) {
+        if (len == cap) {
+            cap *= 2;
+            char *nb = realloc(buf, (size_t)cap);
+            if (!nb) break;
+            buf = nb;
+        }
+        ssize_t got = recv(fd, buf + len, (size_t)(cap - len), 0);
+        if (got < 0) failed = 1;
+        if (got <= 0) break;
+        len += got;
+    }
+    close(fd);
+    block_end();
+    if (failed || !buf) {
+        *err = error_text("request to %s failed: %s", what, strerror(errno));
+        free(buf);
+        free(host);
+        free(path);
+        return 1;
+    }
+    int status = 0;
+    if (len >= 12 && memcmp(buf, "HTTP/", 5) == 0) {
+        const char *sp = memchr(buf, ' ', (size_t)len);
+        if (sp) status = atoi(sp + 1);
+    }
+    const char *body = NULL;
+    for (int64_t i = 0; i + 3 < len; i++) {
+        if (memcmp(buf + i, "\r\n\r\n", 4) == 0) {
+            body = buf + i + 4;
+            break;
+        }
+    }
+    if (status < 200 || status >= 300 || !body) {
+        char code[32];
+        snprintf(code, sizeof code, "%d", status);
+        *err = error_text("%s answered HTTP %s", what, code);
+        free(buf);
+        free(host);
+        free(path);
+        return 1;
+    }
+    *out = copy_out(body, len - (int64_t)(body - buf));
+    free(buf);
+    free(host);
+    free(path);
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * std.proc: run a command, capture stdout
+ * ------------------------------------------------------------------------- */
+
+int rt_proc_run(rt_str cmd_s, rt_strs args, rt_str *out, rt_error *err, const rt_caps *caps, int line) {
+    if (has_nul(cmd_s)) rt_crash("command contains a NUL byte", line);
+    char *cmd = cstr(cmd_s);
+    require(caps, RT_CAP_PROC, cmd, NULL, 0, line);
+    char **argv = calloc((size_t)args.len + 2, sizeof(char *));
+    if (!argv) rt_crash("out of memory", line);
+    argv[0] = cmd;
+    for (int64_t i = 0; i < args.len; i++) {
+        if (has_nul(args.ptr[i])) rt_crash("argument contains a NUL byte", line);
+        argv[i + 1] = cstr(args.ptr[i]);
+    }
+    int fds[2];
+    if (pipe(fds) != 0) rt_crash("cannot create a pipe", line);
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+    posix_spawn_file_actions_addclose(&fa, fds[0]);
+    posix_spawn_file_actions_addclose(&fa, fds[1]);
+    fflush(stdout);
+    pid_t pid;
+    int rc = posix_spawnp(&pid, cmd, &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    close(fds[1]);
+    int result = 0;
+    if (rc != 0) {
+        close(fds[0]);
+        *err = error_text("cannot run `%s`: %s", cmd, strerror(rc));
+        result = 1;
+    } else {
+        block_begin();
+        int64_t cap = 4096, len = 0;
+        char *buf = malloc((size_t)cap);
+        while (buf) {
+            if (len == cap) {
+                cap *= 2;
+                char *nb = realloc(buf, (size_t)cap);
+                if (!nb) {
+                    free(buf);
+                    buf = NULL;
+                    break;
+                }
+                buf = nb;
+            }
+            ssize_t got = read(fds[0], buf + len, (size_t)(cap - len));
+            if (got < 0 && errno == EINTR) continue;
+            if (got <= 0) break;
+            len += got;
+        }
+        close(fds[0]);
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        }
+        block_end();
+        if (!buf) rt_crash("out of memory", line);
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            *out = copy_out(buf, len);
+        } else {
+            char code[32];
+            if (WIFEXITED(status)) snprintf(code, sizeof code, "code %d", WEXITSTATUS(status));
+            else snprintf(code, sizeof code, "signal %d", WTERMSIG(status));
+            *err = error_text("`%s` exited with %s", cmd, code);
+            result = 1;
+        }
+        free(buf);
+    }
+    for (int64_t i = 0; i < args.len; i++) free(argv[i + 1]);
+    free(argv);
+    free(cmd);
+    return result;
+}
+
+/* ---------------------------------------------------------------------------
+ * std.env
+ * ------------------------------------------------------------------------- */
+
+int rt_env_get(rt_str name_s, rt_str *out, const rt_caps *caps, int line) {
+    if (has_nul(name_s)) rt_crash("name contains a NUL byte", line);
+    char *name = cstr(name_s);
+    require(caps, RT_CAP_ENV, name, NULL, 0, line);
+    const char *v = getenv(name);
+    free(name);
+    if (!v) return 0;
+    *out = copy_out(v, (int64_t)strlen(v));
+    return 1;
+}
+
+rt_strs rt_env_args(void) {
+    int64_t n = prog_argc > 1 ? prog_argc - 1 : 0;
+    rt_str *arr = rt_alloc(n * (int64_t)sizeof(rt_str));
+    for (int64_t i = 0; i < n; i++) arr[i] = copy_out(prog_argv[i + 1], (int64_t)strlen(prog_argv[i + 1]));
+    return (rt_strs){arr, n};
 }

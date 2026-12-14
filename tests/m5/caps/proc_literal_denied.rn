@@ -1,0 +1,11 @@
+import std.io
+import std.proc
+
+rn list <- str | error uses proc("echo") {
+    return proc.run("ls", [])   # error: needs `proc("ls")`, which `list` doesn't have
+}
+
+rn main {
+    s = list() catch -> ""
+    io.out(s)
+}

@@ -1,0 +1,14 @@
+import std.io
+import std.fs
+
+rn load(str p) <- str | error uses fs.read("build/tests") {
+    return fs.read(p)
+}
+
+rn summary(str p) <- str {
+    return load(p) catch -> "none"  # error: calling `load` needs `fs.read("build/tests")`, which `summary` doesn't have
+}
+
+rn main {
+    io.out(summary("x"))
+}

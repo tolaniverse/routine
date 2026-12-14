@@ -265,6 +265,12 @@ impl Parser {
                 self.expect(Tok::RBracket, "`]` in a list type like `[]i64`")?;
                 Ok(Type::List(Box::new(self.base_type()?)))
             }
+            Tok::LParen => {
+                self.bump();
+                let t = self.parse_type()?;
+                self.expect(Tok::RParen, "`)`")?;
+                Ok(t)
+            }
             Tok::Kw(Kw::Inbox) => {
                 self.bump();
                 self.expect(Tok::LBracket, "`[` in `inbox[T]`")?;
@@ -287,7 +293,8 @@ impl Parser {
                     }
                 }
                 let ret = if self.eat(&Tok::LArrow) { self.parse_type()? } else { Type::Void };
-                Ok(Type::Func(ps, Box::new(ret)))
+                let caps = if self.eat(&Tok::Kw(Kw::Uses)) { normalize_caps(self.caps()?) } else { Vec::new() };
+                Ok(Type::Func(ps, Box::new(ret), caps))
             }
             Tok::Reserved(w) => err(line, format!("`{w}` is not supported yet")),
             other => err(line, format!("expected a type, found {}", describe(&other))),
@@ -347,8 +354,73 @@ impl Parser {
         let name = self.ident("a routine name")?;
         let params = if self.eat(&Tok::LParen) { self.params()? } else { Vec::new() };
         let ret = if self.eat(&Tok::LArrow) { self.parse_type()? } else { Type::Void };
+        let save = self.pos;
+        self.skip_newlines();
+        let uses = if self.eat(&Tok::Kw(Kw::Uses)) {
+            let caps = self.caps()?;
+            self.skip_newlines();
+            Some(caps)
+        } else {
+            self.pos = save;
+            None
+        };
         let body = self.block()?;
-        Ok(Routine { name, params, ret, body, line })
+        Ok(Routine { name, params, ret, uses, body, line })
+    }
+
+    /// `fs.read("./photos"), net("*.example.com:443"), proc, env, all`
+    fn caps(&mut self) -> PResult<Vec<Cap>> {
+        let mut caps = Vec::new();
+        loop {
+            let line = self.line();
+            let word = self.ident("a capability: fs, fs.read, fs.write, net, proc, env or all")?;
+            let sub = if self.peek() == &Tok::Dot {
+                self.bump();
+                Some(self.ident("`read` or `write`")?)
+            } else {
+                None
+            };
+            let pattern = if self.eat(&Tok::LParen) {
+                let p = match self.peek().clone() {
+                    Tok::Str(parts) => match parts.as_slice() {
+                        [StrPart::Lit(s)] if !s.is_empty() => s.clone(),
+                        _ => return err(line, "a capability pattern must be a plain string"),
+                    },
+                    other => return err(line, format!("expected a pattern string, found {}", describe(&other))),
+                };
+                self.bump();
+                self.expect(Tok::RParen, "`)`")?;
+                Some(p)
+            } else {
+                None
+            };
+            let kinds: Vec<CapKind> = match (word.as_str(), sub.as_deref()) {
+                ("all", None) => vec![CapKind::All],
+                ("fs", None) => vec![CapKind::FsRead, CapKind::FsWrite],
+                ("fs", Some("read")) => vec![CapKind::FsRead],
+                ("fs", Some("write")) => vec![CapKind::FsWrite],
+                ("net", None) => vec![CapKind::Net],
+                ("proc", None) => vec![CapKind::Proc],
+                ("env", None) => vec![CapKind::Env],
+                _ => {
+                    let full = match &sub {
+                        Some(s) => format!("{word}.{s}"),
+                        None => word.clone(),
+                    };
+                    return err(line, format!("unknown capability `{full}`; use fs, fs.read, fs.write, net, proc, env or all"));
+                }
+            };
+            if kinds == [CapKind::All] && pattern.is_some() {
+                return err(line, "`all` takes no pattern");
+            }
+            for kind in kinds {
+                caps.push(Cap { kind, pattern: pattern.clone() });
+            }
+            if !self.eat(&Tok::Comma) {
+                return Ok(caps);
+            }
+            self.skip_newlines();
+        }
     }
 
     // ---------- statements ----------
@@ -843,7 +915,10 @@ impl Parser {
         } else {
             return err(self.line(), "expected `->`, `<-` or `{` after the parameters");
         };
-        Ok(Expr::new(ExprKind::Closure(Box::new(Closure { params, ret, body, captures: Vec::new() })), line))
+        Ok(Expr::new(
+            ExprKind::Closure(Box::new(Closure { params, ret, body, captures: Vec::new(), caps: Vec::new() })),
+            line,
+        ))
     }
 
     fn primary(&mut self) -> PResult<Expr> {

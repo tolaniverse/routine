@@ -1,0 +1,18 @@
+# expect-output:
+# narrow ok
+import std.io
+import std.fs
+
+rn inner <- str | error uses fs.read("build/tests/m5_narrow.txt") {
+    return fs.read("build/tests/m5_narrow.txt")
+}
+
+rn load <- str | error uses fs.read("build/tests") {
+    return inner()
+}
+
+rn main <- void | error {
+    fs.write("build/tests/m5_narrow.txt", "narrow ok")?
+    io.out(load()?)
+    fs.remove("build/tests/m5_narrow.txt")?
+}

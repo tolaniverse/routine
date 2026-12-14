@@ -25,8 +25,8 @@ pub enum Type {
     Named(String),
     /// `[]T`
     List(Box<Type>),
-    /// `rn(A, B) <- R`
-    Func(Vec<Type>, Box<Type>),
+    /// `rn(A, B) <- R uses caps` (caps sorted; empty = pure)
+    Func(Vec<Type>, Box<Type>, Vec<Cap>),
     /// `inbox[T]`
     Inbox(Box<Type>),
     /// `duration`
@@ -145,11 +145,14 @@ impl fmt::Display for Type {
             Type::List(t) => write!(f, "[]{t}"),
             Type::Inbox(t) => write!(f, "inbox[{t}]"),
             Type::Duration => f.write_str("duration"),
-            Type::Func(ps, r) => {
+            Type::Func(ps, r, caps) => {
                 let ps: Vec<String> = ps.iter().map(|p| p.to_string()).collect();
                 write!(f, "rn({})", ps.join(", "))?;
                 if **r != Type::Void {
                     write!(f, " <- {r}")?;
+                }
+                if !caps.is_empty() {
+                    write!(f, " uses {}", caps_to_string(caps))?;
                 }
                 Ok(())
             }
@@ -157,6 +160,150 @@ impl fmt::Display for Type {
             t => f.write_str(t.int_name()),
         }
     }
+}
+
+/// What a capability lets code touch (decision 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CapKind {
+    /// `all`: everything (the default for `main`).
+    All,
+    FsRead,
+    FsWrite,
+    Net,
+    Proc,
+    Env,
+    /// Internal: "work out the capabilities from the closure body".
+    Infer,
+}
+
+/// `fs.read("./photos")`, `net("*.example.com:443")`, `proc("git")`, `env`.
+/// `pattern: None` means any path / host / command / variable.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Cap {
+    pub kind: CapKind,
+    pub pattern: Option<String>,
+}
+
+impl fmt::Display for Cap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self.kind {
+            CapKind::All => return f.write_str("all"),
+            CapKind::Infer => return f.write_str("<inferred>"),
+            CapKind::FsRead => "fs.read",
+            CapKind::FsWrite => "fs.write",
+            CapKind::Net => "net",
+            CapKind::Proc => "proc",
+            CapKind::Env => "env",
+        };
+        match &self.pattern {
+            Some(p) => write!(f, "{name}(\"{p}\")"),
+            None => f.write_str(name),
+        }
+    }
+}
+
+pub fn caps_to_string(caps: &[Cap]) -> String {
+    caps.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")
+}
+
+/// Sort and remove duplicates and caps already covered by others.
+pub fn normalize_caps(mut caps: Vec<Cap>) -> Vec<Cap> {
+    caps.sort();
+    caps.dedup();
+    if caps.iter().any(|c| c.kind == CapKind::All) {
+        return vec![Cap { kind: CapKind::All, pattern: None }];
+    }
+    let all = caps.clone();
+    caps.retain(|c| !all.iter().any(|o| o != c && cap_covers(o, c)));
+    caps
+}
+
+/// Lexically normalize a path: drop `.`, resolve `..`, strip trailing `/`.
+pub fn normalize_path(p: &str) -> String {
+    let abs = p.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|l| *l != "..") {
+                    parts.pop();
+                } else if !abs {
+                    parts.push("..");
+                }
+            }
+            s => parts.push(s),
+        }
+    }
+    let joined = parts.join("/");
+    if abs {
+        format!("/{joined}")
+    } else if joined.is_empty() {
+        ".".to_string()
+    } else {
+        joined
+    }
+}
+
+fn path_covers(have: &str, need: &str) -> bool {
+    let (h, n) = (normalize_path(have), normalize_path(need));
+    if h == n {
+        return true;
+    }
+    if h == "." {
+        return !n.starts_with('/') && !n.starts_with("..");
+    }
+    if h == "/" {
+        return n.starts_with('/');
+    }
+    n.starts_with(&format!("{h}/"))
+}
+
+fn split_host(p: &str) -> (&str, Option<&str>) {
+    match p.rsplit_once(':') {
+        Some((h, port)) if port != "*" => (h, Some(port)),
+        Some((h, _)) => (h, None),
+        None => (p, None),
+    }
+}
+
+/// Does host pattern `have` (like `*.example.com:443`) cover `need`?
+pub fn host_covers(have: &str, need: &str) -> bool {
+    let ((hh, hp), (nh, np)) = (split_host(have), split_host(need));
+    let port_ok = match (hp, np) {
+        (None, _) => true,
+        (Some(a), Some(b)) => a == b,
+        (Some(_), None) => false,
+    };
+    let host_ok = hh == "*" || hh == nh || (hh.starts_with("*.") && nh.ends_with(&hh[1..]) && !nh.starts_with('*'));
+    port_ok && host_ok
+}
+
+/// Does capability `have` allow everything `need` allows?
+pub fn cap_covers(have: &Cap, need: &Cap) -> bool {
+    if have.kind == CapKind::All {
+        return true;
+    }
+    if have.kind != need.kind {
+        return false;
+    }
+    match (&have.pattern, &need.pattern) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(h), Some(n)) => match have.kind {
+            CapKind::FsRead | CapKind::FsWrite => path_covers(h, n),
+            CapKind::Net => host_covers(h, n),
+            _ => h == n,
+        },
+    }
+}
+
+pub fn caps_cover(have: &[Cap], need: &Cap) -> bool {
+    have.iter().any(|h| cap_covers(h, need))
+}
+
+pub fn caps_cover_all(have: &[Cap], need: &[Cap]) -> bool {
+    need.iter().all(|n| caps_cover(have, n))
 }
 
 #[derive(Debug)]
@@ -211,8 +358,21 @@ pub struct Routine {
     pub name: String,
     pub params: Vec<Param>,
     pub ret: Type,
+    /// Declared `uses` list; `None` means pure (or `all` for `main`).
+    pub uses: Option<Vec<Cap>>,
     pub body: Block,
     pub line: usize,
+}
+
+impl Routine {
+    /// The capabilities this routine has.
+    pub fn caps(&self) -> Vec<Cap> {
+        match &self.uses {
+            Some(u) => normalize_caps(u.clone()),
+            None if self.name == "main" => vec![Cap { kind: CapKind::All, pattern: None }],
+            None => Vec::new(),
+        }
+    }
 }
 
 pub type Block = Vec<Stmt>;
@@ -404,6 +564,21 @@ pub enum Builtin {
     InboxSend,
     InboxRecv,
     InboxClose,
+    Std(StdFn),
+}
+
+/// Standard-library operations that need a capability.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StdFn {
+    FsRead,
+    FsWrite,
+    FsExists,
+    FsList,
+    FsRemove,
+    NetGet,
+    ProcRun,
+    EnvGet,
+    EnvArgs,
 }
 
 /// What a call resolved to. Filled by the checker.
@@ -447,6 +622,8 @@ pub struct Closure {
     pub body: ClosureBody,
     /// Filled by the checker: outer variables copied into the closure.
     pub captures: Vec<(String, Type)>,
+    /// Filled by the checker: the closure's capabilities.
+    pub caps: Vec<Cap>,
 }
 
 #[derive(Debug)]

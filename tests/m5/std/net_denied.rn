@@ -1,0 +1,12 @@
+# expect-crash: capability denied: net evil.com:443
+import std.io
+import std.net
+
+rn fetch(str host) <- str | error uses net("*.example.com:443") {
+    return net.get(host, 443, "/")
+}
+
+rn main {
+    s = fetch("evil.com") catch -> ""
+    io.out(s)
+}

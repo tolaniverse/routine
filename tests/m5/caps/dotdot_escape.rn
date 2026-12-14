@@ -1,0 +1,12 @@
+# expect-crash: capability denied: fs.read
+import std.io
+import std.fs
+
+rn load(str p) <- str | error uses fs.read("build/tests/photos") {
+    return fs.read(p)
+}
+
+rn main {
+    s = load("build/tests/photos/../../../Cargo.toml") catch -> ""
+    io.out(s)
+}

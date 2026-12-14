@@ -1,0 +1,11 @@
+import std.io
+import std.fs
+
+rn run(rn() <- str f) <- str {
+    return f()
+}
+
+rn main {
+    r = run(rn() -> fs.read("x") catch -> "")   # error: which this closure (whose type allows nothing) doesn't have
+    io.out(r)
+}

@@ -1,0 +1,11 @@
+# expect-output:
+# hello file
+import std.io
+import std.fs
+
+rn main <- void | error {
+    fs.write("build/tests/m5_main.txt", "hello file")?
+    s = fs.read("build/tests/m5_main.txt")?
+    io.out(s)
+    fs.remove("build/tests/m5_main.txt")?
+}

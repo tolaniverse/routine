@@ -46,7 +46,7 @@ See [tests/README.md](tests/README.md).
 | 2 | Errors, `checked`/`wrap`, structs, unions, `match`, `\| none`, lists, closures | Done (56 tests) |
 | 3 | `spawn { }`, scheduler on all cores, per-routine memory, contained crashes | Done (24 tests) |
 | 4 | Inboxes, `first`, `spawn first`, supervision, durations, scratch memory | Done (35 tests) |
-| 5 | Capabilities, `routine doc` | Next |
+| 5 | Capabilities, `fs`/`net`/`proc`/`env`, `routine doc` | Done (27 tests) |
 
 ## Runtime settings
 
@@ -54,6 +54,7 @@ See [tests/README.md](tests/README.md).
 |---|---|
 | `ROUTINE_THREADS=N` | Threads to use (default: one per core) |
 | `ROUTINE_DEBUG=1` | Report every subroutine as it ends |
+| `ROUTINE_PROFILE=file` | Write per-routine time and memory to `file` at exit |
 
 ## Building
 
@@ -63,6 +64,7 @@ Needs Rust (1.85+) and a C compiler (`cc`; override with `ROUTINE_CC`).
 cargo build
 cargo run -- test           # run the language tests
 cargo run -- run hello.rn   # compile and run a program
+cargo run -- doc examples/filesize.rn --run   # docs, capabilities, measurements
 ```
 
 Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtime/`).
@@ -73,5 +75,6 @@ Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtim
 | `src/parser.rs` | Tokens to syntax tree |
 | `src/check.rs` | Types, `mut`, unused variables, returns |
 | `src/emit.rs` | Syntax tree to C |
+| `src/doc.rs` | `routine doc` |
 | `src/testrun.rs` | `routine test` |
 | `runtime/` | Scheduler, per-routine memory, crashes, checked arithmetic, strings, I/O |
