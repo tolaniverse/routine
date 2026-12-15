@@ -33,6 +33,10 @@ jobs:
       - name: Runtime compiles cleanly
         run: cc -std=c11 -pthread -Wall -Wextra -Werror -fsyntax-only -I runtime runtime/rt.c
 
+      - name: Let normal users ping (GitHub's Linux machines forbid it)
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+
       - name: Language tests (all cores)
         run: cargo run --locked -- test
 

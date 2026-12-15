@@ -740,9 +740,9 @@ Port 0 picks a free port; `l.local()` tells which.
   unknown) and `time`. Sending probes with `ttl` 1, 2, 3... gives a traceroute:
   see `examples/traceroute.rn`.
 - "Unreachable" answers are errors that name who said so.
-- `ping` and `probe` need `net` for the host, on any port. No special rights are
-  needed on macOS, nor on most Linux systems; where the system forbids it, the
-  error says so (`net.ipv4.ping_group_range`).
+- `ping` and `probe` need `net` for the host, on any port. macOS lets every user
+  send them. Linux systems differ; where it's forbidden, the error says so, and
+  `sysctl net.ipv4.ping_group_range="0 2147483647"` (as root) allows it.
 - `net.Interface` has `name`, `up`, `loopback`, `mtu`, `mac` (empty when there is
   none, and on macOS, which hides it) and `addrs`, each with `ip` and `prefix`
   (`24` for a `/24`). It needs some `net` capability.
