@@ -201,7 +201,7 @@ static void slot_close(slot *sl) {
     sock *s = sl->s;
     sl->s = NULL;
     sl->gen = (sl->gen + 1) & 0x7fffffff;
-    atomic_fetch_sub(&live_sockets, 1);
+    atomic_fetch_sub(&rt_live_sockets, 1);
     atomic_store(&s->closed, 1);
     if (s->refs == 0) sock_free(s);
     else if (!s->tls) shutdown(s->fd, SHUT_RDWR);
@@ -240,9 +240,19 @@ static int64_t sock_add(int fd, int kind, void *tls) {
     }
     table[i].s = s;
     int64_t id = ((int64_t)table[i].gen << 32) | (i + 1);
-    atomic_fetch_add(&live_sockets, 1);
+    atomic_fetch_add(&rt_live_sockets, 1);
     pthread_mutex_unlock(&table_lock);
     return id;
+}
+
+static _Thread_local rt_arena *sock_home;
+
+void rt_sock_home(rt_arena *home) {
+    sock_home = home;
+}
+
+void rt_close_sockets_of(rt_arena *a) {
+    sockets_close_arena(a);
 }
 
 int64_t rt_sock_adopt(int64_t id) {
@@ -253,7 +263,7 @@ int64_t rt_sock_adopt(int64_t id) {
         int sending = cur_arena->owner == RT_NO_OWNER;
         /* A lent socket stays with its owner, unless it is sent away. */
         if (sending || s->task == IN_TRANSIT || s->task == cur_task) {
-            s->arena = cur_arena;
+            s->arena = sock_home && !sending ? sock_home : cur_arena;
             s->task = sending ? IN_TRANSIT : (void *)cur_task;
         }
     }

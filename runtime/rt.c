@@ -110,6 +110,7 @@ void *rt_alloc(int64_t size) {
         if (!c) rt_crash("out of memory", 0);
         c->size = total;
         account(a, total);
+        a->bytes += total;
         c->next = a->chunks;
         a->chunks = c;
         char *start = (char *)(c + 1);
@@ -130,14 +131,14 @@ rt_arena *rt_arena_swap(rt_arena *a) {
 }
 
 /* Sockets owned by finished arenas and tasks are closed (net.inc). */
-static atomic_int live_sockets;
+atomic_int rt_live_sockets;
 static void sockets_close_arena(rt_arena *a);
 static void sockets_task_end(rt_task *t, int keep);
 
 void rt_arena_free(rt_arena *a) {
-    if (atomic_load(&live_sockets) > 0) sockets_close_arena(a);
-    int64_t freed = 0;
-    for (rt_chunk *x = a->chunks; x; x = x->next) freed += x->size;
+    if (atomic_load(&rt_live_sockets) > 0) sockets_close_arena(a);
+    while (a->kids) rt_loop_free(a->kids);
+    int64_t freed = a->bytes;
     /* A task's own arena is freed by its parent after the task has ended;
      * accounting for it no longer matters then. */
     if (freed && a->owner && a->owner != RT_NO_OWNER) account(a, -freed);
@@ -150,6 +151,35 @@ void rt_arena_free(rt_arena *a) {
         c = next;
     }
     memset(a, 0, sizeof *a);
+}
+
+/* ROUTINE_LOOP_MEMORY=0 tidies up after every pass, to test exactly that. */
+static int64_t loop_min = 256 * 1024;
+
+rt_arena *rt_loop_arena(rt_arena *outer) {
+    rt_arena *a = calloc(1, sizeof *a);
+    if (!a) rt_crash("out of memory", 0);
+    a->limit = loop_min;
+    a->parent = outer;
+    a->next = outer->kids;
+    if (a->next) a->next->prev = a;
+    outer->kids = a;
+    return a;
+}
+
+void rt_loop_free(rt_arena *a) {
+    if (a->prev) a->prev->next = a->next;
+    else a->parent->kids = a->next;
+    if (a->next) a->next->prev = a->prev;
+    rt_arena_free(a);
+    free(a);
+}
+
+rt_arena *rt_loop_renew(rt_arena *old, rt_arena *fresh) {
+    /* Twice what is still needed, so the copying pays for itself. */
+    fresh->limit = fresh->bytes * 2 > loop_min ? fresh->bytes * 2 : loop_min;
+    rt_loop_free(old);
+    return fresh;
 }
 
 /* ---------------------------------------------------------------------------
@@ -366,7 +396,7 @@ static void run_task(rt_task *t) {
         }
         int failed = run_once(t);
         int again = !is_cancel(t) && (t->policy == RT_ALWAYS || (t->policy == RT_ON_ERROR && failed));
-        if (atomic_load(&live_sockets) > 0) sockets_task_end(t, t->keep_sockets && !failed && !again);
+        if (atomic_load(&rt_live_sockets) > 0) sockets_task_end(t, t->keep_sockets && !failed && !again);
         if (is_cancel(t)) break;
         if (!again) break;
         if (failed) {
@@ -760,6 +790,8 @@ void rt_init(int argc, char **argv) {
     stack_guard_thread(main_stack);
     profile_start();
     debug_tasks = getenv("ROUTINE_DEBUG") != NULL;
+    const char *lm = getenv("ROUTINE_LOOP_MEMORY");
+    if (lm) loop_min = atoll(lm);
 }
 
 void rt_io_out(rt_str s) {

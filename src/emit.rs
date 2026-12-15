@@ -8,7 +8,7 @@
 //! Maybe tags: 0 = value, 1 = error, 2 = none.
 
 use crate::ast::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
 pub fn emit(prog: &Program) -> String {
@@ -102,6 +102,11 @@ fn i128_lit(v: i128) -> String {
     if v < 0 { format!("(-(__int128){}ULL)", (-v) as u128) } else { format!("((__int128){v}ULL)") }
 }
 
+/// Does a value of this type hold no pointers, so plain assignment is enough?
+fn is_flat(t: &Type) -> bool {
+    matches!(t, Type::Bool | Type::Duration | Type::Inbox(_)) || t.is_int()
+}
+
 /// A C literal of integer type `t`.
 fn c_int(v: i128, t: &Type) -> String {
     if t.is_signed() {
@@ -185,13 +190,15 @@ struct Emitter<'a> {
     copy_done: HashSet<String>,
     /// Inbox loops being emitted: (arena outside the loop, scratch arena var).
     scratch: Vec<(String, String)>,
+    /// Per enclosing loop arena: outer variables the loop assigns, with types.
+    kept: Vec<BTreeMap<String, Type>>,
     /// Scratch depth at which each `mut` variable was declared.
     var_depth: HashMap<String, usize>,
     /// C names of the capability tables of the routines/closures being emitted.
     cap_stack: Vec<String>,
     cap_defs: String,
-    /// Enclosing loops: (break label, continue label, inbox loop's (outer arena, scratch)).
-    loops: Vec<(String, String, Option<(String, String)>)>,
+    /// Enclosing loops: (break label, continue label).
+    loops: Vec<(String, String)>,
 }
 
 impl<'a> Emitter<'a> {
@@ -417,17 +424,17 @@ impl<'a> Emitter<'a> {
                     return;
                 }
                 let depth = self.var_depth.get(name).copied().unwrap_or(self.scratch.len());
-                if depth < self.scratch.len() {
-                    // The variable outlives this message's scratch memory: copy into its arena.
-                    let outer = self.scratch[depth].0.clone();
-                    let saved = self.fresh("sv");
-                    self.line(&format!("rt_arena *{saved} = rt_arena_swap({outer});"));
-                    let v = self.copy_value(ty, &a);
-                    self.line(&format!("v_{name} = {v};"));
-                    self.line(&format!("rt_arena_swap({saved});"));
-                } else {
-                    self.line(&format!("v_{name} = {a};"));
+                if depth < self.scratch.len() && !is_flat(ty) {
+                    // The loops in between must save this value when they tidy up.
+                    for level in depth..self.scratch.len() {
+                        self.kept[level].insert(name.clone(), ty.clone());
+                    }
+                    if self.holds_socket(ty, &mut HashSet::new()) {
+                        self.keep_value(name, ty, depth, &a);
+                        return;
+                    }
                 }
+                self.line(&format!("v_{name} = {a};"));
             }
             StmtKind::Expr(e) => {
                 self.expr(e);
@@ -453,29 +460,21 @@ impl<'a> Emitter<'a> {
                 self.line("{");
                 self.indent += 1;
                 let cc = self.cancel_counter();
+                self.loop_begin();
                 self.line("for (;;) {");
                 self.indent += 1;
                 self.cancel_check(&cc);
-                self.loops.push((brk.clone(), cont.clone(), None));
+                self.loops.push((brk.clone(), cont.clone()));
                 self.block(body);
                 self.loops.pop();
-                self.line(&format!("{cont}: ;"));
-                self.indent -= 1;
-                self.line("}");
-                self.indent -= 1;
-                self.line("}");
-                self.line(&format!("{brk}: ;"));
+                self.loop_end(&brk, &cont);
             }
             StmtKind::Break => {
-                let (brk, _, inbox) = self.loops.last().cloned().expect("checked: inside a loop");
-                if let Some((outer, scr)) = inbox {
-                    self.line(&format!("rt_arena_swap({outer});"));
-                    self.line(&format!("rt_arena_free(&{scr});"));
-                }
+                let (brk, _) = self.loops.last().cloned().expect("checked: inside a loop");
                 self.line(&format!("goto {brk};"));
             }
             StmtKind::Continue => {
-                let (_, cont, _) = self.loops.last().cloned().expect("checked: inside a loop");
+                let (_, cont) = self.loops.last().cloned().expect("checked: inside a loop");
                 self.line(&format!("goto {cont};"));
             }
             StmtKind::First(arms) => self.first_stmt(arms),
@@ -513,36 +512,23 @@ impl<'a> Emitter<'a> {
                     }
                     Iter::Expr(ib) if matches!(ib.ty, Type::Inbox(_)) => {
                         let a = self.expr(ib);
-                        let (box_, outer, scr, m) = (self.fresh("ib"), self.fresh("outer"), self.fresh("scr"), self.fresh("m"));
+                        let (box_, m) = (self.fresh("ib"), self.fresh("m"));
                         self.line("{");
                         self.indent += 1;
                         self.line(&format!("rt_inbox *{box_} = {a};"));
-                        self.line(&format!("rt_arena *{outer} = rt_arena_swap(NULL);"));
-                        self.line(&format!("rt_arena_swap({outer});"));
+                        self.loop_begin();
                         self.line("for (;;) {");
                         self.indent += 1;
                         self.line("rt_check_cancel();");
                         self.line(&format!("rt_msg *{m} = rt_inbox_recv({box_});"));
                         self.line(&format!("if (!{m}) break;"));
-                        // Each message gets scratch memory, cleared after the pass (decision 5).
-                        self.line(&format!("rt_arena {scr} = {{0}};"));
-                        self.line(&format!("rt_arena_swap(&{scr});"));
                         let v = self.copy_value(var_ty, &format!("*({c} *){m}->val"));
                         self.line(&format!("{c} v_{var} = {v};"));
                         self.line(&format!("rt_msg_free({m});"));
-                        self.scratch.push((outer.clone(), format!("&{scr}")));
-                        self.loops.push((brk.clone(), cont.clone(), Some((outer.clone(), scr.clone()))));
+                        self.loops.push((brk.clone(), cont.clone()));
                         self.block(body);
                         self.loops.pop();
-                        self.scratch.pop();
-                        self.line(&format!("{cont}: ;"));
-                        self.line(&format!("rt_arena_swap({outer});"));
-                        self.line(&format!("rt_arena_free(&{scr});"));
-                        self.indent -= 1;
-                        self.line("}");
-                        self.indent -= 1;
-                        self.line("}");
-                        self.line(&format!("{brk}: ;"));
+                        self.loop_end(&brk, &cont);
                         return;
                     }
                     Iter::Expr(list) => {
@@ -561,7 +547,7 @@ impl<'a> Emitter<'a> {
                         self.line(&format!("{c} v_{var} = {arr}.ptr[{k}];"));
                     }
                 }
-                self.loops.push((brk.clone(), cont.clone(), None));
+                self.loops.push((brk.clone(), cont.clone()));
                 self.block(body);
                 self.loops.pop();
                 self.line(&format!("{cont}: ;"));
@@ -591,37 +577,95 @@ impl<'a> Emitter<'a> {
         self.line(&format!("if ((++{cc} & 1023u) == 0) rt_check_cancel();"));
     }
 
-    // ---------- leaving inbox loops ----------
+    // ---------- loops with their own memory ----------
 
-    /// Free every scratch arena and restore the routine's own arena.
-    fn leave_scratch(&mut self) {
-        if self.scratch.is_empty() {
-            return;
+    /// Enter an inbox loop or `for { }`: allocate from a fresh arena.
+    fn loop_begin(&mut self) {
+        let (outer, scr) = (self.fresh("outer"), self.fresh("scr"));
+        self.line(&format!("rt_arena *{outer} = rt_arena_swap(NULL);"));
+        self.line(&format!("rt_arena *{scr} = rt_loop_arena({outer});"));
+        self.line(&format!("rt_arena_swap({scr});"));
+        self.scratch.push((outer, scr));
+        self.kept.push(BTreeMap::new());
+    }
+
+    /// The end of a pass, and of the loop. Closes the `for` and its block.
+    fn loop_end(&mut self, brk: &str, cont: &str) {
+        let level = self.scratch.len() - 1;
+        let (outer, scr) = self.scratch[level].clone();
+        let kept = std::mem::take(&mut self.kept[level]);
+        self.line(&format!("{cont}: ;"));
+        self.line(&format!("if (rt_pass_end({scr})) {{"));
+        self.indent += 1;
+        let fresh = self.fresh("fresh");
+        self.line(&format!("rt_arena *{fresh} = rt_loop_arena({outer});"));
+        self.line(&format!("rt_arena_swap({fresh});"));
+        self.keep_all(&kept);
+        self.line(&format!("{scr} = rt_loop_renew({scr}, {fresh});"));
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.line(&format!("{brk}: ;"));
+        self.line(&format!("rt_arena_swap({outer});"));
+        if !kept.is_empty() {
+            self.line(&format!("if ({scr}->bytes) {{"));
+            self.indent += 1;
+            self.keep_all(&kept);
+            self.indent -= 1;
+            self.line("}");
         }
-        let base = self.scratch[0].0.clone();
-        self.line(&format!("rt_arena_swap({base});"));
-        let scr: Vec<String> = self.scratch.iter().rev().map(|(_, s)| s.clone()).collect();
-        for s in scr {
-            self.line(&format!("rt_arena_free({s});"));
+        self.line(&format!("rt_loop_free({scr});"));
+        self.indent -= 1;
+        self.line("}");
+        self.scratch.pop();
+        self.kept.pop();
+    }
+
+    /// Copy outer variables into the current arena.
+    fn keep_all(&mut self, kept: &BTreeMap<String, Type>) {
+        for (name, ty) in kept {
+            let depth = self.var_depth.get(name).copied().unwrap_or(0);
+            self.keep_value(name, ty, depth, &format!("v_{name}"));
         }
     }
 
-    /// `return value`, copying the value out of scratch memory if needed.
+    /// `v_name = copy of atom`; its sockets stay with the variable's own arena.
+    fn keep_value(&mut self, name: &str, ty: &Type, depth: usize, atom: &str) {
+        let sockets = self.holds_socket(ty, &mut HashSet::new());
+        if sockets {
+            let home = self.scratch[depth].0.clone();
+            self.line(&format!("rt_sock_home({home});"));
+        }
+        let v = self.copy_value(ty, atom);
+        self.line(&format!("v_{name} = {v};"));
+        if sockets {
+            self.line("rt_sock_home(NULL);");
+        }
+    }
+
+    // ---------- leaving such loops with `return` ----------
+
+    /// Free the loops' memory and go back to the routine's own.
+    fn leave_scratch(&mut self) {
+        if let Some((outer, scr)) = self.scratch.first().cloned() {
+            self.line(&format!("rt_arena_swap({outer});"));
+            self.line(&format!("rt_loop_free({scr});")); // inner loops hang off it
+        }
+    }
+
+    /// `return value`, copying the value out of a loop's memory if needed.
     fn emit_return(&mut self, atom: &str, ret: &Type) {
-        if self.scratch.is_empty() {
+        let Some((outer, scr)) = self.scratch.first().cloned() else {
             self.line(&format!("return {atom};"));
             return;
-        }
-        let base = self.scratch[0].0.clone();
-        self.line(&format!("rt_arena_swap({base});"));
+        };
+        self.line(&format!("rt_arena_swap({outer});"));
         let v = self.copy_value(ret, atom);
         let rv = self.fresh("rv");
         let c = self.ct(ret);
         self.line(&format!("{c} {rv} = {v};"));
-        let scr: Vec<String> = self.scratch.iter().rev().map(|(_, s)| s.clone()).collect();
-        for s in scr {
-            self.line(&format!("rt_arena_free({s});"));
-        }
+        self.line(&format!("rt_loop_free({scr});"));
         self.line(&format!("return {rv};"));
     }
 
@@ -1284,6 +1328,7 @@ impl<'a> Emitter<'a> {
         let saved_indent = std::mem::replace(&mut self.indent, 0);
         let saved_mode = std::mem::take(&mut self.mode);
         let saved_scratch = std::mem::take(&mut self.scratch);
+        let saved_kept = std::mem::take(&mut self.kept);
         let saved_depth = std::mem::take(&mut self.var_depth);
         let saved_loops = std::mem::take(&mut self.loops);
         self.rets.push(ret.clone());
@@ -1338,6 +1383,7 @@ impl<'a> Emitter<'a> {
         self.indent = saved_indent;
         self.mode = saved_mode;
         self.scratch = saved_scratch;
+        self.kept = saved_kept;
         self.var_depth = saved_depth;
         self.loops = saved_loops;
         self.rets.pop();
@@ -1795,6 +1841,7 @@ impl<'a> Emitter<'a> {
         let saved_indent = std::mem::replace(&mut self.indent, 0);
         let saved_mode = std::mem::take(&mut self.mode);
         let saved_scratch = std::mem::take(&mut self.scratch);
+        let saved_kept = std::mem::take(&mut self.kept);
         let saved_depth = std::mem::take(&mut self.var_depth);
         let saved_loops = std::mem::take(&mut self.loops);
         let pure = self.cap_table(&[]);
@@ -1814,6 +1861,7 @@ impl<'a> Emitter<'a> {
         self.indent = saved_indent;
         self.mode = saved_mode;
         self.scratch = saved_scratch;
+        self.kept = saved_kept;
         self.var_depth = saved_depth;
         self.loops = saved_loops;
         self.lifted.push_str(&text);

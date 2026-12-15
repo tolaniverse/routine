@@ -30,7 +30,7 @@ typedef struct {
 
 /* Per-routine memory (decision 5): a chain of chunks, freed all at once. */
 typedef struct rt_chunk rt_chunk;
-typedef struct {
+typedef struct rt_arena {
     rt_chunk *chunks;
     char *ptr;
     int64_t left;
@@ -38,6 +38,10 @@ typedef struct {
     /* For memory accounting: the task whose memory this is (set on first
      * use; RT_NO_OWNER for inbox messages, which outlive their sender). */
     void *owner;
+    int64_t bytes, limit; /* held now; when a loop should tidy up */
+    /* Arenas of running loops hang off the arena around them, so they are
+     * freed with it when a crash skips the loop's own clean-up. */
+    struct rt_arena *parent, *kids, *prev, *next;
 } rt_arena;
 #define RT_NO_OWNER ((void *)-1)
 
@@ -118,6 +122,23 @@ static inline int rt_is_cancelled(void) {
 static inline void rt_check_cancel(void) {
     if (rt_is_cancelled()) rt_cancelled();
 }
+
+/* Loop memory (decision 5). An inbox loop or `for { }` allocates from its own
+ * arena. When that has grown enough, the pass ends by copying what outer
+ * variables still hold into a fresh arena and freeing the old one. */
+rt_arena *rt_loop_arena(rt_arena *outer);
+void rt_loop_free(rt_arena *a);
+/* `fresh` takes over from `old`, which is freed. */
+rt_arena *rt_loop_renew(rt_arena *old, rt_arena *fresh);
+extern atomic_int rt_live_sockets;
+void rt_close_sockets_of(rt_arena *a);
+/* End of a pass: closes its sockets; 1 when it's time to tidy up. */
+static inline int rt_pass_end(rt_arena *a) {
+    if (atomic_load_explicit(&rt_live_sockets, memory_order_relaxed) > 0) rt_close_sockets_of(a);
+    return a->bytes > a->limit;
+}
+/* Sockets copied from now on belong to `home` instead of the current arena. */
+void rt_sock_home(rt_arena *home);
 
 /* Inboxes: bounded queues between routines. Each message carries its own
  * arena, so it outlives the sender; the receiver copies it out. */

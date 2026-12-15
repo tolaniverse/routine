@@ -1,0 +1,105 @@
+# expect-output:
+# 3000 items, last 2999, first 0
+# a2999,b2999 kept
+# log ends with 2999;
+# nested: 30 outer, 900 inner, tag t29-29
+# returned from inside: r7
+# built 5000
+import std.io
+
+type State {
+    []str items
+    str last
+}
+
+rn feed(inbox[i64] out, i64 n) {
+    for i in 0..n {
+        out.send(i)
+    }
+    out.close()
+}
+
+## State kept in outer variables must survive the loop tidying its memory.
+rn collect(inbox[i64] jobs) <- State {
+    mut s = State(items: [], last: "")
+    mut pair = ["", ""]
+    mut log = ""
+    for j in jobs {
+        s = s with (items: s.items.push("item $j"), last: "$j")
+        before = pair
+        pair = ["a$j", "b$j"]
+        if len(before[0]) > len(pair[0]) {
+            io.out("impossible")
+        }
+        log = "$log$j;"
+        if len(log) > 500 {
+            log = log[len(log) - 500..]
+        }
+    }
+    io.out("${len(s.items)} items, last ${s.last}, first ${s.items[0][5..]}")
+    io.out("${pair[0]},${pair[1]} kept")
+    io.out("log ends with ${log[len(log) - 5..]}")
+    return s
+}
+
+rn nested {
+    mut outer = 0
+    mut inner = 0
+    mut tag = ""
+    for {
+        if outer == 30 {
+            break
+        }
+        mut i = 0
+        name = "t$outer"
+        saved = tag
+        for {
+            if i == 30 {
+                break
+            }
+            tag = "$name-$i"
+            i = i + 1
+            inner = inner + 1
+        }
+        if outer > 0 and saved != "t${outer - 1}-29" {
+            io.out("lost: $saved")
+        }
+        outer = outer + 1
+    }
+    io.out("nested: $outer outer, $inner inner, tag $tag")
+}
+
+rn find <- str {
+    mut n = 0
+    for {
+        s = "r$n"
+        for {
+            if n == 7 {
+                return s
+            }
+            break
+        }
+        n = n + 1
+    }
+}
+
+rn main {
+    jobs = inbox[i64](size: 16)
+    spawn {
+        feed(jobs, 3000)
+        s = collect(jobs)
+    }
+    if len(s.items) != 3000 {
+        io.out("wrong")
+    }
+    nested()
+    io.out("returned from inside: ${find()}")
+    mut []i64 xs = []
+    for {
+        if len(xs) == 5000 {
+            break
+        }
+        xs = xs.push(len(xs))
+    }
+    io.out("built ${len(xs)}")
+}

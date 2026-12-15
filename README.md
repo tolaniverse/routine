@@ -62,6 +62,7 @@ See [tests/README.md](tests/README.md).
 | `ROUTINE_THREADS=N` | Threads to use (default: one per core) |
 | `ROUTINE_DEBUG=1` | Report every subroutine as it ends |
 | `ROUTINE_PROFILE=file` | Write per-routine time and memory to `file` at exit |
+| `ROUTINE_LOOP_MEMORY=N` | Bytes a loop may use before tidying up (default 262144) |
 | `kill -USR1 <pid>` | Print the live supervision tree to stderr |
 
 ## Building

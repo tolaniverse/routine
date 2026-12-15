@@ -234,10 +234,12 @@ match jobs.recv() {       # one message: Job | none
   crashes with `send on closed inbox`.
 - `recv()` returns `T | none`; `none` means closed and empty.
 - Any value can be sent, including routine values (closures).
-- In `for x in inbox`, each pass gets scratch memory that is cleared at the
-  end of the pass. Values assigned to outer variables, and values returned
-  from inside the loop, are copied out first. A long-running worker's memory
-  doesn't grow with the number of messages.
+- Inbox loops and `for { }` have memory of their own. When it grows past a
+  limit (256 KB, or twice what is still needed), the end of a pass moves what
+  outer variables still hold to fresh memory and frees the rest. So a
+  long-running loop's memory depends on the state it keeps, not on how many
+  passes it has made. Sockets opened in a pass close at its end.
+- `for x in list` and ranges are finite and use the routine's memory.
 - Inboxes themselves are never freed yet.
 
 ## 6a. Waiting
@@ -462,8 +464,7 @@ rn hash([]u8 data) <- u32 {
 a new list one item longer. `push` appends in place when the list ends where
 its buffer's last append ended, and copies into a buffer twice the size
 otherwise, so building a list with `push` costs O(n). Lists sharing a buffer
-never see each other's items. (Inside an inbox loop, assigning a list to an
-outer variable still copies it out of scratch memory on every pass.)
+never see each other's items.
 
 Slices share memory with what they came from; that is safe because values
 can't change, and they are copied like any other value when they leave a
@@ -477,8 +478,7 @@ stack (`main` uses the system limit).
 
 - `break` leaves the innermost loop; `continue` starts its next pass. Both
   work in every loop (`for x in ...`, ranges, inboxes, `for { }`) and stop
-  at closure boundaries. In an inbox loop the message's scratch memory is
-  freed on both.
+  at closure boundaries. Loop memory is handled on both.
 - A `for { }` that contains a `break` no longer counts as "never ends", so a
   routine still needs a `return` after it.
 - `==` and `!=` work on unions whose cases carry no fields (enum-like):
@@ -515,9 +515,8 @@ match word {
 | Small values | Always copied |
 
 - No two routines can write the same memory, so there are no data races and no locks.
-- In `for x in inbox` loops, each pass gets scratch memory that is cleared at
-  the end of the pass. Values stored outside the loop survive (found by
-  compiler escape analysis).
+- Inbox loops and `for { }` tidy up after themselves (see section 6), so a
+  long-running loop's memory doesn't grow with the number of passes.
 
 ## 8a. Shared data
 
