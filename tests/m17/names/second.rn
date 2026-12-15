@@ -1,0 +1,9 @@
+# expect-output:
+# 9
+mod main
+
+import std.io
+
+pub rn main {
+    io.out("${shared()}")
+}

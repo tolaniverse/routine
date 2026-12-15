@@ -66,8 +66,9 @@ rn main {
 - A module is a name. Files in the same folder that start with the same `mod`
   line are one module and see all of each other's names.
 - `import shop.cart` is the file `shop/cart.rn`, or the folder `shop/cart/` with
-  every file in it that starts with `mod cart`. Having both is an error. Paths
-  start from the main file's folder, in every file. There is no project file.
+  every file in it that starts with `mod cart`. Having both is an error, and so
+  is `mod cart` in several files that aren't in a folder `cart/`. Paths start
+  from the main file's folder, in every file. There is no project file.
 - Letter case must match exactly, on every system.
 - The main file can be split too: files next to it that say the same `mod` and
   have no `rn main` of their own belong to the program. So one folder can hold
@@ -75,6 +76,9 @@ rn main {
   a `mod` line stands alone.
 - Modules may import each other.
 - Each file needs its own imports.
+- Files are UTF-8. A byte-order mark at the start is ignored.
+- Code can be nested 100 levels deep, and one expression or
+  `else if` can chain 1000 steps.
 
 **Names**
 

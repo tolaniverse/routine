@@ -1,6 +1,6 @@
 [package]
 name = "routine-lang"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Compiler and language server for Routine, a small language for background work: supervised routines, per-routine memory, compiler-checked capabilities"

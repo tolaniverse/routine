@@ -61,7 +61,7 @@ impl fmt::Display for BuildFailure {
 
 /// Read, parse and check a program, or a module on its own.
 pub fn check(file: &Path) -> Result<Program, BuildFailure> {
-    let mut prog = load::load(file, &load::Open::new())
+    let mut prog = load::load(file)
         .map_err(|e| BuildFailure::Tool(format!("cannot read {}: {e}", file.display())))?;
     let diags = crate::check::check(&mut prog);
     if diags.is_empty() { Ok(prog) } else { Err(BuildFailure::Compile(diags)) }

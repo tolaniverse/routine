@@ -114,6 +114,14 @@ fn caps_text(caps: &[Cap]) -> String {
     if caps.is_empty() { "none (pure)".to_string() } else { caps.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ") }
 }
 
+/// Every routine that `r` calls or spawns.
+pub fn called(r: &Routine) -> BTreeSet<String> {
+    let mut f = Facts::default();
+    walk_block(&r.body, &mut f);
+    f.calls.extend(f.spawns.into_iter().map(|s| s.callee));
+    f.calls
+}
+
 // ---------- collecting calls and spawns ----------
 
 fn walk_block(b: &Block, f: &mut Facts) {
@@ -480,7 +488,7 @@ rn main {
 "#;
 
     fn checked() -> Program {
-        let mut prog = crate::load::load_text(Path::new("x.rn"), SRC.to_string(), &Default::default());
+        let mut prog = crate::load::load_text(Path::new("x.rn"), SRC.to_string(), &crate::load::Disk::new(&Default::default()));
         let diags = crate::check::check(&mut prog);
         assert!(diags.is_empty(), "{diags:?}");
         prog

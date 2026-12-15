@@ -7,7 +7,7 @@
 use crate::ast::*;
 use crate::compiler::Diagnostic;
 use crate::lexer::{self, Kw, StrPart, Tok, Token};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -23,11 +23,13 @@ pub struct Names {
     /// For the standard library's own types, whose names are written in full.
     prelude: bool,
     refs: RefCell<Vec<(String, usize)>>,
+    /// How deeply nested the code being parsed is.
+    depth: Cell<usize>,
 }
 
 impl Names {
     pub fn new(module: &str, users: HashMap<String, String>, std: HashSet<String>) -> Names {
-        Names { module: module.to_string(), users, std, prelude: false, refs: RefCell::default() }
+        Names { module: module.to_string(), users, std, prelude: false, refs: RefCell::default(), depth: Cell::new(0) }
     }
 
     pub fn std(module: &str) -> Names {
@@ -100,7 +102,31 @@ fn describe(t: &Tok) -> String {
     format!("`{s}`")
 }
 
+/// Limits that keep every later step from running out of stack (see `main`).
+const MAX_DEPTH: usize = 100;
+const MAX_CHAIN: usize = 1000;
+
 impl Parser {
+    fn deeper<T>(&mut self, inside: fn(&mut Self) -> PResult<T>) -> PResult<T> {
+        let depth = self.names.depth.get() + 1;
+        if depth > MAX_DEPTH {
+            return err(self.line(), "this is nested too deeply; split it up");
+        }
+        self.names.depth.set(depth);
+        let out = inside(self);
+        self.names.depth.set(depth - 1);
+        out
+    }
+
+    /// One more step in a chain like `a + b + c` or `x.f().g()`.
+    fn longer(&self, steps: &mut usize) -> PResult<()> {
+        *steps += 1;
+        if *steps > MAX_CHAIN {
+            return err(self.line(), "this chain is too long; split it up");
+        }
+        Ok(())
+    }
+
     fn peek(&self) -> &Tok {
         &self.toks[self.pos].tok
     }
@@ -315,9 +341,13 @@ impl Parser {
     }
 
     fn base_type(&mut self) -> PResult<Type> {
+        self.deeper(Self::base_type_inside)
+    }
+
+    fn base_type_inside(&mut self) -> PResult<Type> {
         let line = self.line();
         match self.peek().clone() {
-            Tok::Ident(n) if n == "map" => {
+            Tok::Ident(n) if n == "map" && self.peek_at(1) != &Tok::Dot => {
                 let (k, v) = self.map_types()?;
                 Ok(Type::Map(Box::new(k), Box::new(v)))
             }
@@ -524,6 +554,10 @@ impl Parser {
     // ---------- statements ----------
 
     fn block(&mut self) -> PResult<Block> {
+        self.deeper(Self::block_inside)
+    }
+
+    fn block_inside(&mut self) -> PResult<Block> {
         self.expect(Tok::LBrace, "`{`")?;
         let mut stmts = Vec::new();
         loop {
@@ -552,7 +586,7 @@ impl Parser {
                     StmtKind::Return(Some(self.expr()?))
                 }
             }
-            Tok::Kw(Kw::If) => return self.if_stmt(),
+            Tok::Kw(Kw::If) => return self.if_stmt(&mut 0),
             Tok::Kw(Kw::Match) => return self.match_stmt(),
             Tok::Kw(Kw::Spawn) => return self.spawn_stmt(),
             Tok::Kw(Kw::First) => return self.first_stmt(),
@@ -610,7 +644,9 @@ impl Parser {
         Ok(Stmt { kind, line })
     }
 
-    fn if_stmt(&mut self) -> PResult<Stmt> {
+    /// `steps` counts the `else if`s so far.
+    fn if_stmt(&mut self, steps: &mut usize) -> PResult<Stmt> {
+        self.longer(steps)?;
         let line = self.line();
         self.bump(); // if
         let cond = self.expr()?;
@@ -619,7 +655,7 @@ impl Parser {
         self.skip_newlines();
         let els = if self.eat(&Tok::Kw(Kw::Else)) {
             if self.peek() == &Tok::Kw(Kw::If) {
-                Some(vec![self.if_stmt()?])
+                Some(vec![self.if_stmt(steps)?])
             } else {
                 Some(self.block()?)
             }
@@ -873,6 +909,10 @@ impl Parser {
     // ---------- expressions ----------
 
     pub fn expr(&mut self) -> PResult<Expr> {
+        self.deeper(Self::expr_inside)
+    }
+
+    fn expr_inside(&mut self) -> PResult<Expr> {
         let value = self.or()?;
         if self.peek() != &Tok::Kw(Kw::Catch) {
             return Ok(value);
@@ -897,7 +937,9 @@ impl Parser {
 
     fn binary_left(&mut self, next: fn(&mut Self) -> PResult<Expr>, ops: &[(Tok, BinOp)]) -> PResult<Expr> {
         let mut left = next(self)?;
+        let mut steps = 0;
         'outer: loop {
+            self.longer(&mut steps)?;
             for (tok, op) in ops {
                 if self.peek() == tok {
                     let line = self.bump().line;
@@ -921,7 +963,7 @@ impl Parser {
     fn not(&mut self) -> PResult<Expr> {
         if self.peek() == &Tok::Kw(Kw::Not) {
             let line = self.bump().line;
-            let inner = self.not()?;
+            let inner = self.deeper(Self::not)?;
             return Ok(Expr::new(ExprKind::Unary(UnOp::Not, Box::new(inner)), line));
         }
         self.compare()
@@ -978,12 +1020,12 @@ impl Parser {
     fn unary(&mut self) -> PResult<Expr> {
         if self.peek() == &Tok::Tilde {
             let line = self.bump().line;
-            let inner = self.unary()?;
+            let inner = self.deeper(Self::unary)?;
             return Ok(Expr::new(ExprKind::Unary(UnOp::BitNot, Box::new(inner)), line));
         }
         if self.peek() == &Tok::Minus {
             let line = self.bump().line;
-            let inner = self.unary()?;
+            let inner = self.deeper(Self::unary)?;
             return Ok(Expr::new(ExprKind::Unary(UnOp::Neg, Box::new(inner)), line));
         }
         self.pow()
@@ -993,7 +1035,7 @@ impl Parser {
         let base = self.postfix()?;
         if self.peek() == &Tok::StarStar {
             let line = self.bump().line;
-            let exp = self.unary()?;
+            let exp = self.deeper(Self::unary)?;
             return Ok(Expr::new(ExprKind::Binary(BinOp::Pow, Box::new(base), Box::new(exp)), line));
         }
         Ok(base)
@@ -1028,13 +1070,15 @@ impl Parser {
 
     fn postfix(&mut self) -> PResult<Expr> {
         let mut e = self.primary()?;
+        let mut steps = 0;
         loop {
+            self.longer(&mut steps)?;
             let line = self.line();
             match self.peek() {
                 Tok::Dot => {
                     self.bump();
                     let name = self.ident("a name after `.`")?;
-                    let is_json = matches!(&e.kind, ExprKind::Name(m) if m == "json");
+                    let is_json = matches!(&e.kind, ExprKind::Name(m) if m == "json") && !self.names.users.contains_key("json");
                     if is_json && name == "parse" {
                         if !self.eat(&Tok::LBracket) {
                             return err(line, "say what to parse into: `json.parse[User](text)`");

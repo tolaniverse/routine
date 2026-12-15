@@ -1,0 +1,5 @@
+mod map
+
+pub type T {
+    i64 n
+}

@@ -1,0 +1,21 @@
+# expect-output:
+# 5
+# mine: 3
+# shared 9
+mod main
+
+import std.io
+import lib.map
+import lib.json
+
+## `map` and `json` are fine as module names.
+rn g(map.T t) <- i64 {
+    return t.n
+}
+
+rn main {
+    map.T t = map.T(n: 5)
+    io.out("${g(t)}")
+    io.out(json.parse("3"))
+    io.out("shared ${shared()}")
+}

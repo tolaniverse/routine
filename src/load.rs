@@ -16,37 +16,135 @@ use crate::check::STD_MODULES;
 use crate::compiler::Diagnostic;
 use crate::lexer::{self, Kw, Tok, Token};
 use crate::parser::{self, Names};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// Texts that replace what's on disk (files open in an editor), by full path.
 pub type Open = HashMap<PathBuf, String>;
 
+/// The full path, also for a file that isn't on disk yet.
 pub fn canonical(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
-}
-
-fn read(p: &Path, open: &Open) -> std::io::Result<String> {
-    match open.get(&canonical(p)) {
-        Some(t) => Ok(t.clone()),
-        None => std::fs::read_to_string(p),
+    if let Ok(full) = std::fs::canonicalize(p) {
+        return full;
+    }
+    match (p.parent(), p.file_name()) {
+        (Some(dir), Some(name)) if !dir.as_os_str().is_empty() => canonical(dir).join(name),
+        (Some(_), Some(name)) => canonical(Path::new(".")).join(name),
+        _ => p.to_path_buf(),
     }
 }
 
-fn is_word(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+/// What's on disk, with the texts an editor has open on top. Every folder and
+/// file is read once, so use a new one after a change.
+pub struct Disk<'a> {
+    open: &'a Open,
+    folders: RefCell<HashMap<PathBuf, Rc<Vec<OsString>>>>,
+    files: RefCell<HashMap<PathBuf, Read>>,
 }
 
-/// The name after `mod`, and whether there's an `rn main`. Works on files with
-/// syntax errors too.
+type Read = Result<Rc<Source>, Rc<Unreadable>>;
+
+struct Source {
+    text: String,
+    module: Option<String>,
+    main: bool,
+}
+
+struct Unreadable {
+    why: String,
+    /// From what could be read.
+    module: Option<String>,
+}
+
+impl Disk<'_> {
+    pub fn new(open: &Open) -> Disk<'_> {
+        Disk { open, folders: RefCell::default(), files: RefCell::default() }
+    }
+
+    fn read(&self, p: &Path) -> Read {
+        if let Some(r) = self.files.borrow().get(p) {
+            return r.clone();
+        }
+        let text = match self.open.get(&canonical(p)) {
+            Some(t) => Ok(t.clone()),
+            None => std::fs::read_to_string(p),
+        };
+        let r = match text {
+            Ok(text) => {
+                let text = text.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(text); // some editors add one
+                let (module, main) = header(&text);
+                Ok(Rc::new(Source { text, module, main }))
+            }
+            Err(e) => {
+                let module = std::fs::read(p).ok().and_then(|b| header(&String::from_utf8_lossy(&b)).0);
+                Err(Rc::new(Unreadable { why: e.to_string(), module }))
+            }
+        };
+        self.files.borrow_mut().insert(p.to_path_buf(), r.clone());
+        r
+    }
+
+    /// Names in a folder, with files that are open but not saved yet.
+    fn entries(&self, dir: &Path) -> Rc<Vec<OsString>> {
+        if let Some(names) = self.folders.borrow().get(dir) {
+            return names.clone();
+        }
+        let at = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+        let mut names: Vec<_> = std::fs::read_dir(at).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+        let full = canonical(at);
+        names.extend(self.open.keys().filter_map(|p| p.strip_prefix(&full).ok()?.iter().next().map(|n| n.to_os_string())));
+        names.sort();
+        names.dedup();
+        let names = Rc::new(names);
+        self.folders.borrow_mut().insert(dir.to_path_buf(), names.clone());
+        names
+    }
+
+    /// The files in `dir` that start with `mod name`, sorted, and what's wrong
+    /// with the ones that can't be read.
+    fn files_of(&self, dir: &Path, name: &str) -> (Vec<Found>, Vec<String>) {
+        let (mut out, mut bad) = (Vec::new(), Vec::new());
+        for n in self.entries(dir).iter() {
+            let path = dir.join(n);
+            if path.extension().is_none_or(|e| e != "rn") || path.is_dir() {
+                continue;
+            }
+            match self.read(&path) {
+                Ok(s) if s.module.as_deref() == Some(name) => out.push(Found { path, text: s.text.clone(), main: s.main }),
+                Ok(_) => {}
+                // If some of it can be read, only complain about our own.
+                Err(e) if e.module.as_deref().is_none_or(|m| m == name) => bad.push(format!("cannot read `{}`: {}", path.display(), e.why)),
+                Err(_) => {}
+            }
+        }
+        (out, bad)
+    }
+
+    /// Is `rel` there, spelled exactly like this? macOS ignores case, Linux doesn't.
+    fn spelled(&self, root: &Path, rel: &Path) -> bool {
+        let mut at = root.to_path_buf();
+        rel.iter().all(|part| {
+            let found = self.entries(&at).iter().any(|n| n == part);
+            at.push(part);
+            found
+        })
+    }
+}
+
+/// The name after `mod`, and whether there's an `rn main`.
 pub fn header(text: &str) -> (Option<String>, bool) {
-    let after = |l: &str, word: &str| -> Option<String> {
-        let rest = l.strip_prefix(word)?;
-        rest.starts_with([' ', '\t']).then(|| rest.trim_start().chars().take_while(|c| is_word(*c)).collect())
+    // Files with mistakes in them still belong to their module, so take what
+    // can be read: the whole file, or else line by line.
+    let toks = lexer::lex(text).unwrap_or_else(|_| text.lines().filter_map(|l| lexer::lex(l).ok()).flatten().collect());
+    let toks: Vec<&Tok> = toks.iter().map(|t| &t.tok).filter(|t| !matches!(t, Tok::Newline | Tok::Semi | Tok::Eof)).collect();
+    let name = match toks.as_slice() {
+        [Tok::Kw(Kw::Mod), Tok::Ident(n), ..] => Some(n.clone()),
+        _ => None,
     };
-    let first = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'));
-    let main = text.lines().any(|l| l.split(';').any(|s| after(s.trim(), "rn").is_some_and(|n| n == "main")));
-    (first.and_then(|l| after(l, "mod")).filter(|n| !n.is_empty()), main)
+    (name, toks.windows(2).any(|w| matches!(w, [Tok::Kw(Kw::Rn), Tok::Ident(n)] if n == "main")))
 }
 
 struct Found {
@@ -55,32 +153,12 @@ struct Found {
     main: bool,
 }
 
-/// The files in `dir` that start with `mod name`, sorted.
-fn files_of(dir: &Path, name: &str, open: &Open) -> Vec<Found> {
-    let at = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-    let Ok(entries) = std::fs::read_dir(at) else { return Vec::new() };
-    let mut names: Vec<_> = entries.flatten().map(|e| e.file_name()).filter(|n| Path::new(n).extension().is_some_and(|e| e == "rn")).collect();
-    names.sort();
-    let mut out = Vec::new();
-    for n in names {
-        let path = dir.join(n);
-        let Ok(text) = read(&path, open) else { continue };
-        let (module, main) = header(&text);
-        if module.as_deref() == Some(name) {
-            out.push(Found { path, text, main });
-        }
-    }
-    out
-}
-
-/// Is `rel` there, spelled exactly like this? macOS ignores case, Linux doesn't.
-fn spelled(root: &Path, rel: &Path) -> bool {
-    let mut at = if root.as_os_str().is_empty() { PathBuf::from(".") } else { root.to_path_buf() };
-    rel.iter().all(|part| {
-        let found = std::fs::read_dir(&at).is_ok_and(|d| d.flatten().any(|e| e.file_name() == part));
-        at.push(part);
-        found
-    })
+/// A module in one file next to others with the same name: is it one or many?
+fn scattered(one: &Path, others: &[Found], name: &str) -> Option<String> {
+    let other = others.iter().find(|o| !o.main && canonical(&o.path) != canonical(one))?;
+    let base = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let (a, b) = (base(one), base(&other.path));
+    Some(format!("`{a}` and `{b}` both say `mod {name}`; to make them one module, put them in a folder `{name}/`"))
 }
 
 /// Every `import a.b.c` in a file, with its line.
@@ -106,7 +184,7 @@ fn imports(toks: &[Token]) -> Vec<(Vec<String>, usize)> {
 }
 
 struct Loader<'a> {
-    open: &'a Open,
+    disk: &'a Disk<'a>,
     root: PathBuf,
     /// Modules by where they are (a file or a folder) -> full name.
     modules: HashMap<PathBuf, String>,
@@ -116,16 +194,19 @@ struct Loader<'a> {
 }
 
 /// Load the program that `file` starts, or the program or module it is part of.
-pub fn load(file: &Path, open: &Open) -> std::io::Result<Program> {
-    Ok(load_text(file, read(file, open)?, open))
+pub fn load(file: &Path) -> Result<Program, String> {
+    let open = Open::new();
+    let disk = Disk::new(&open);
+    let text = disk.read(file).map_err(|e| e.why.clone())?.text.clone();
+    Ok(load_text(file, text, &disk))
 }
 
-pub fn load_text(file: &Path, text: String, open: &Open) -> Program {
+pub fn load_text(file: &Path, text: String, disk: &Disk) -> Program {
     let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
     let (name, main) = header(&text);
     let full = canonical(file);
     let mut l = Loader {
-        open,
+        disk,
         root: dir.clone(),
         modules: HashMap::new(),
         queue: Vec::new(),
@@ -135,7 +216,8 @@ pub fn load_text(file: &Path, text: String, open: &Open) -> Program {
     let mut group = vec![Found { path: file.to_path_buf(), text, main }];
     let mut key = String::new(); // the program's own names stay as written
     if let Some(name) = name {
-        let mut others = files_of(&dir, &name, open);
+        let (mut others, bad) = disk.files_of(&dir, &name);
+        let mut wrong = None;
         others.retain(|o| canonical(&o.path) != full);
         let starts = others.iter().position(|o| o.main);
         if main {
@@ -149,7 +231,8 @@ pub fn load_text(file: &Path, text: String, open: &Open) -> Program {
         } else if name != "main" {
             let full_dir = full.parent().unwrap_or(Path::new("")).to_path_buf();
             let in_folder = full_dir.file_name().is_some_and(|n| *n == *name);
-            if !in_folder && full.file_stem().is_some_and(|n| *n == *name) {
+            if !in_folder {
+                wrong = scattered(&full, &others, &name);
                 others.clear();
             }
             let place = if in_folder { full_dir.clone() } else { full.clone() };
@@ -161,7 +244,7 @@ pub fn load_text(file: &Path, text: String, open: &Open) -> Program {
                 .filter(|(p, _)| p[0] != "std")
                 .map(|(p, _)| p.iter().collect())
                 .collect();
-            let has = |d: &Path| wanted.iter().all(|w| d.join(w).with_extension("rn").is_file() || d.join(w).is_dir());
+            let has = |d: &Path| wanted.iter().all(|w| disk.spelled(d, &w.with_extension("rn")) || disk.spelled(d, w));
             let nearest = if in_folder { full_dir.parent().unwrap_or(&full_dir) } else { &full_dir };
             let root = if wanted.is_empty() { None } else { full_dir.ancestors().take(16).find(|d| has(d)) }.unwrap_or(nearest);
             let parts = place.strip_prefix(root).map(|p| p.with_extension("")).unwrap_or_default();
@@ -178,6 +261,7 @@ pub fn load_text(file: &Path, text: String, open: &Open) -> Program {
             l.modules.insert(place, key.clone());
             l.prog.library = true;
         }
+        l.prog.problems.extend(wrong.into_iter().chain(bad).map(|w| Diagnostic::new(1, w)));
         group.extend(others);
     }
     if key.is_empty() {
@@ -252,22 +336,33 @@ impl Loader<'_> {
         let rel: PathBuf = path.iter().collect();
         let dir = self.root.join(&rel);
         let single = self.root.join(rel.with_extension("rn"));
-        let text = if spelled(&self.root, &rel.with_extension("rn")) { read(&single, self.open).ok() } else { None };
-        let is_dir = dir.is_dir() && spelled(&self.root, &rel);
-        let folder = if is_dir { files_of(&dir, &short, self.open) } else { Vec::new() };
+        let is_file = !single.is_dir() && self.disk.spelled(&self.root, &rel.with_extension("rn"));
+        let text = match is_file.then(|| self.disk.read(&single)) {
+            Some(Err(e)) => return Err(format!("cannot read `{}.rn`: {}", rel.display(), e.why)),
+            Some(Ok(s)) => Some(s),
+            None => None,
+        };
+        let is_dir = self.disk.spelled(&self.root, &rel);
+        let (folder, bad) = if is_dir { self.disk.files_of(&dir, &short) } else { Default::default() };
+        if let Some(bad) = bad.into_iter().next() {
+            return Err(bad);
+        }
         let shown = rel.display();
         let (place, files) = match (text, folder.is_empty()) {
             (Some(_), false) => return Err(format!("module `{full}` is both `{shown}.rn` and the folder `{shown}/`; keep one")),
-            (Some(text), true) => {
-                let (name, main) = header(&text);
+            (Some(source), true) => {
                 let place = canonical(&single);
                 if self.modules.get(&place).is_some_and(String::is_empty) {
                     return Err(format!("`{full}` is part of the program itself, so it can't be imported"));
                 }
-                if name.as_deref() != Some(&short) {
+                if source.module.as_deref() != Some(&short) {
                     return Err(format!("`{shown}.rn` must start with `mod {short}` to be imported"));
                 }
-                (place, vec![Found { path: single, text, main }])
+                let beside = self.disk.files_of(single.parent().unwrap_or(Path::new("")), &short).0;
+                if let Some(wrong) = scattered(&single, &beside, &short) {
+                    return Err(wrong);
+                }
+                (place, vec![Found { path: single, text: source.text.clone(), main: source.main }])
             }
             (None, false) => (canonical(&dir), folder),
             (None, true) if is_dir => return Err(format!("no file in `{shown}/` starts with `mod {short}`")),
@@ -320,7 +415,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
         }
-        let mut prog = load(&dir.join(check), &Open::new()).unwrap();
+        let mut prog = load(&dir.join(check)).unwrap();
         let root = format!("{}/", canonical(&dir).display());
         let given = format!("{}/", dir.display());
         let out = crate::check::check(&mut prog).iter().map(|d| d.to_string().replace(&root, "").replace(&given, "")).collect();
@@ -366,7 +461,36 @@ mod tests {
     }
 
     #[test]
+    fn scattered_modules() {
+        let main = "mod main\nimport lib.cart\nrn main {\n    cart.total()\n}\n";
+        let files = [("main.rn", main), ("lib/cart.rn", "mod cart\npub rn total {\n    helper()\n}\n"), ("lib/cart_more.rn", "mod cart\nrn helper {\n}\n")];
+        for (i, f) in ["main.rn", "lib/cart.rn", "lib/cart_more.rn"].iter().enumerate() {
+            let got = errors(&format!("i{i}"), &files, f);
+            assert!(got.iter().any(|e| e.contains("put them in a folder `cart/`")), "{f}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn unreadable_modules() {
+        let dir = std::env::temp_dir().join(format!("routine-load-{}-bad", std::process::id()));
+        std::fs::create_dir_all(dir.join("shop/cart")).unwrap();
+        std::fs::write(dir.join("main.rn"), MAIN).unwrap();
+        let check = || crate::check::check(&mut load(&dir.join("main.rn")).unwrap())[0].message.clone();
+        std::fs::write(dir.join("shop/cart/a.rn"), b"mod cart\n# caf\xe9\n").unwrap();
+        assert!(check().contains("cannot read"), "{}", check());
+        std::fs::remove_dir_all(dir.join("shop/cart")).unwrap();
+        std::fs::write(dir.join("shop/cart.rn"), b"mod cart\n# caf\xe9\n").unwrap();
+        assert!(check().contains("cannot read `shop/cart.rn`"), "{}", check());
+        // Some editors start files with a byte-order mark.
+        std::fs::write(dir.join("shop/cart.rn"), "\u{feff}mod cart\npub rn total <- void | error {\n}\n").unwrap();
+        assert!(crate::check::check(&mut load(&dir.join("main.rn")).unwrap()).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn headers() {
+        assert_eq!(header("mod a\n# x; rn main\nrn f {\n    x = \"; rn main\"\n}\n"), (Some("a".into()), false));
+        assert_eq!(header("mod a\npub rn main {\n"), (Some("a".into()), true));
         assert_eq!(header("# hi\n\nmod cart # x\nrn mainly {\n}\n"), (Some("cart".into()), false));
         assert_eq!(header("mod main; rn main {\n}\n"), (Some("main".into()), true));
         assert_eq!(header("import std.io\n# rn main\n"), (None, false));

@@ -25,7 +25,16 @@ usage:
   routine lsp                  language server, for editors
   routine --version";
 
+/// Code is a tree, and walking it needs stack for every level. The parser limits
+/// the levels; this much stack is enough for all of them.
+const STACK: usize = 512 << 20;
+
 fn main() -> ExitCode {
+    let work = std::thread::Builder::new().stack_size(STACK).spawn(start).expect("a thread for the compiler");
+    work.join().unwrap_or(ExitCode::from(101))
+}
+
+fn start() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("test") => {

@@ -1,0 +1,6 @@
+mod main
+
+# Used by both programs; rn main lives there. "; rn main" here means nothing.
+rn shared <- i64 {
+    return 9
+}
