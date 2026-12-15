@@ -149,9 +149,8 @@ spawn {
 - Variables assigned in the block can be read after the block.
 - Spawned recursion is allowed. Code should switch to plain loops below a
   size cutoff, because a spawn costs much more than a call.
-- The runtime caps pending subroutines (4096). When the cap is reached, the
-  spawning routine runs the new subroutine itself, still isolated with its
-  own memory (backpressure). `spawn` never fails for lack of room.
+- There is no limit on waiting subroutines. They take no memory of their own
+  until they run, and a parent that waits runs its own children first.
 
 ### Rules fixed by the milestone 3 tests
 
@@ -235,7 +234,7 @@ match jobs.recv() {       # one message: Job | none
 - `recv()` returns `T | none`; `none` means closed and empty.
 - Any value can be sent, including routine values (closures).
 - Inbox loops and `for { }` have memory of their own. When it grows past a
-  limit (256 KB, or twice what is still needed), the end of a pass moves what
+  limit (256 KB, or four times what is still needed), the end of a pass moves what
   outer variables still hold to fresh memory and frees the rest. So a
   long-running loop's memory depends on the state it keeps, not on how many
   passes it has made. Sockets opened in a pass close at its end.

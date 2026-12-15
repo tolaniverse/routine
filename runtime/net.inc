@@ -210,6 +210,15 @@ static void slot_close(slot *sl) {
 /* ---------- ownership ---------- */
 
 static int64_t sock_add(int fd, int kind, void *tls) {
+    /* Some libcurl builds can't use descriptors past 1023, so with many sockets
+     * open, ours move up and leave the low numbers to curl. */
+    if (!tls && fd >= 128 && fd < 1024) {
+        int high = fcntl(fd, F_DUPFD, 1024);
+        if (high >= 0) {
+            close(fd);
+            fd = high;
+        }
+    }
     sock *s = calloc(1, sizeof *s);
     if (!s) rt_crash("out of memory", 0);
     s->fd = fd;
@@ -1127,7 +1136,11 @@ static rt_headers parse_headers(const char *p, size_t len) {
     while (p < end) {
         const char *nl = memchr(p, '\n', (size_t)(end - p));
         const char *stop = nl ? nl : end, *colon = memchr(p, ':', (size_t)(stop - p));
-        if (colon && colon > p) {
+        if ((*p == ' ' || *p == '\t') && h.len > 0) {
+            /* An old way to continue the previous value on a new line. */
+            rt_str *v = &h.ptr[h.len - 1].f_value, more = rt_str_trim((rt_str){p, stop - p});
+            *v = rt_str_concat(3, (rt_str[]){*v, RT_STR(" ", 1), more});
+        } else if (colon && is_token((rt_str){p, colon - p})) { /* not the status line */
             rt_str v = rt_str_trim((rt_str){colon + 1, stop - colon - 1});
             h.ptr[h.len++] = (rt_header){copy_out(p, colon - p), copy_out(v.ptr, v.len)};
         }

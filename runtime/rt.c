@@ -176,8 +176,10 @@ void rt_loop_free(rt_arena *a) {
 }
 
 rt_arena *rt_loop_renew(rt_arena *old, rt_arena *fresh) {
-    /* Twice what is still needed, so the copying pays for itself. */
-    fresh->limit = fresh->bytes * 2 > loop_min ? fresh->bytes * 2 : loop_min;
+    /* The next push or set doubles a list's or map's buffer, which alone takes
+     * this to three times what was kept. Staying above that means a tidy-up
+     * copies n items only after about n were added. */
+    fresh->limit = fresh->bytes * 4 > loop_min ? fresh->bytes * 4 : loop_min;
     rt_loop_free(old);
     return fresh;
 }
@@ -194,12 +196,14 @@ rt_arena *rt_loop_renew(rt_arena *old, rt_arena *fresh) {
  * per core is running, the scheduler starts another worker, so blocked
  * routines never starve runnable ones.
  *
- * Backpressure: when too many tasks are pending, `spawn` runs the new
- * subroutine itself (still isolated, with its own memory) instead of queueing.
+ * There is no limit on pending tasks: they live on their parents' stacks, and
+ * a waiting parent runs its own children first, so deep recursion goes depth
+ * first and stays small. Running a new task right away instead would hang
+ * when it waits for a later line of the same block.
  * ------------------------------------------------------------------------- */
 
 enum { PENDING = 0, RUNNING = 1, DONE = 2 };
-enum { MAX_PENDING = 4096, MAX_THREADS = 4096 };
+enum { MAX_THREADS = 4096 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -547,12 +551,6 @@ void rt_spawn(rt_group *g, int i, int (*run)(void *), void *args) {
     t->group = g;
     pthread_mutex_lock(&lock);
     reg_add(t);
-    if (pending >= MAX_PENDING) {
-        t->state = RUNNING;
-        pthread_mutex_unlock(&lock);
-        run_task(t);
-        return;
-    }
     t->state = PENDING;
     t->prev = NULL;
     t->next = head;

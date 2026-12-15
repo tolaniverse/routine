@@ -1,0 +1,33 @@
+# expect-output:
+# 2 headers
+# X-Long = one two
+# Content-Length = 2
+import std.io
+import std.net
+
+## The status line is not a header, even with a colon in it, and an indented
+## line continues the header before it.
+rn serve(net.Listener l) <- void | error {
+    c = l.accept()?
+    c.read_until("\r\n\r\n", 4096, 5s)?
+    c.write("HTTP/1.1 200 Not: Found\r\nX-Long: one\r\n  two\r\nContent-Length: 2\r\n\r\nok".bytes(), 5s)?
+}
+
+rn ask(i64 port) <- void | error uses net("127.0.0.1") {
+    r = net.request(net.Request(url: "http://127.0.0.1:$port/"))?
+    io.out("${len(r.headers)} headers")
+    for h in r.headers {
+        io.out("${h.name} = ${h.value}")
+    }
+}
+
+rn main <- void | error {
+    l = net.listen("127.0.0.1", 0)?
+    port = l.local()?.port
+    spawn {
+        serve(l)
+        ask(port)
+    } catch (e) {
+        return e
+    }
+}

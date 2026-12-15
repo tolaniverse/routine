@@ -56,6 +56,38 @@ pub fn compile_to_c(source: &str) -> Result<String, Vec<Diagnostic>> {
     Ok(crate::emit::emit(&program))
 }
 
+/// `cc` is the system C compiler (Apple clang on macOS). Override with ROUTINE_CC.
+fn c_compiler(runtime_dir: &Path) -> Command {
+    let mut cc = Command::new(std::env::var("ROUTINE_CC").unwrap_or_else(|_| "cc".into()));
+    cc.arg("-O2").arg("-std=c11").arg("-pthread").arg("-w").arg("-I").arg(runtime_dir);
+    cc
+}
+
+/// The compiled runtime, kept in `out_dir` and rebuilt when its sources or
+/// the C compiler setting change. Falls back to the source file.
+fn runtime_object(runtime_dir: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
+    use std::hash::{Hash, Hasher};
+    let tool = |e: std::io::Error| BuildFailure::Tool(format!("cannot read the runtime in {}: {e}", runtime_dir.display()));
+    let mut files: Vec<PathBuf> = std::fs::read_dir(runtime_dir).map_err(tool)?.flatten().map(|e| e.path()).collect();
+    files.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::env::var("ROUTINE_CC").ok().hash(&mut h);
+    for f in &files {
+        std::fs::read(f).map_err(tool)?.hash(&mut h);
+    }
+    let object = out_dir.join(format!("runtime-{:016x}.o", h.finish()));
+    let source = runtime_dir.join("rt.c");
+    if !object.exists() {
+        // Build under another name first: several builds may run at once.
+        let mine = out_dir.join(format!("runtime-{}.tmp.o", std::process::id()));
+        let built = c_compiler(runtime_dir).arg("-c").arg(&source).arg("-o").arg(&mine).output();
+        if !built.is_ok_and(|o| o.status.success()) || std::fs::rename(&mine, &object).is_err() {
+            return Ok(source); // the real build will show what's wrong
+        }
+    }
+    Ok(object)
+}
+
 /// Compile `file` into a native binary inside `out_dir`. Returns the binary path.
 pub fn build(file: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
     let source = std::fs::read_to_string(file)
@@ -74,18 +106,9 @@ pub fn build(file: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
         .map_err(|e| BuildFailure::Tool(format!("cannot write {}: {e}", c_path.display())))?;
 
     let runtime_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
-    // `cc` is the system C compiler (Apple clang on macOS). Override with ROUTINE_CC.
-    let mut cc = Command::new(std::env::var("ROUTINE_CC").unwrap_or_else(|_| "cc".into()));
-    cc.arg("-O2").arg("-std=c11").arg("-pthread").arg("-w").arg("-I").arg(&runtime_dir);
+    let mut cc = c_compiler(&runtime_dir);
     cc.arg(&c_path);
-    if let Ok(entries) = std::fs::read_dir(&runtime_dir) {
-        let mut runtime_sources: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|ext| ext == "c"))
-            .collect();
-        runtime_sources.sort();
-        cc.args(runtime_sources);
-    }
+    cc.arg(runtime_object(&runtime_dir, out_dir)?);
     // dlopen lives in libdl on older Linux systems (and is harmless elsewhere).
     if cfg!(target_os = "linux") {
         cc.arg("-ldl").arg("-lm");

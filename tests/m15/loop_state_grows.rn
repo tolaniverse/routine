@@ -1,0 +1,31 @@
+# expect-output:
+# 60000 60000 59999
+import std.io
+
+rn feed(inbox[i64] out) {
+    for i in 0..60000 {
+        out.send(i)
+    }
+    out.close()
+}
+
+## Tidying a loop's memory must not copy a growing list or map on every pass:
+## that would take minutes here.
+rn main {
+    box = inbox[i64](size: 64)
+    spawn {
+        feed(box)
+        r = collect(box)
+    }
+    io.out(r)
+}
+
+rn collect(inbox[i64] box) <- str {
+    mut []str xs = []
+    mut m = map[str, i64]()
+    for i in box {
+        xs = xs.push("item $i")
+        m = m.set("key $i", i)
+    }
+    return "${len(xs)} ${len(m)} ${m.get_or("key 59999", 0)}"
+}
