@@ -1,0 +1,15 @@
+# expect-output:
+# cannot connect
+import std.io
+import std.net
+
+## Host names ignore case, at compile time as well as at run time.
+rn call <- void | error uses net("LocalHost:1") {
+    net.dial("localhost", 1, 1s)?.close()
+}
+
+rn main {
+    call() catch (e) {
+        io.out("$e"[..14])
+    }
+}

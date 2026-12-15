@@ -56,7 +56,7 @@ See [tests/README.md](tests/README.md).
 | 12 | `std.json`: parse into your own types, write them back | Done (13 tests) |
 | 13 | Steady memory in long-running loops; language server | Done (1 test, plus unit tests) |
 | 14 | `f64` and `map[K, V]`, also in JSON | Done (16 tests) |
-| 15 | Fixes from bug hunting: name clashes with C, characters in `${...}`, nested options in `match` | Done (5 tests) |
+| 15 | Fixes from bug hunting: name clashes with C, characters in `${...}`, nested options in `match`, file checks that links could escape | Done (9 tests) |
 
 ## Editors
 

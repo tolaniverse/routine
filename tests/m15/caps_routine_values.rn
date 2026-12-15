@@ -1,0 +1,50 @@
+import std.io
+import std.fs
+import std.net
+
+type Holder {
+    rn() <- str f
+}
+
+type U = Has(rn() <- str f) | Not
+
+rn read <- str uses fs.read {
+    return fs.read("Cargo.toml") catch -> ""
+}
+
+## However a routine value travels, its capabilities go with it.
+rn struct_field <- Holder {
+    return Holder(f: read)              # error: expected rn() <- str, found rn() <- str uses fs.read
+}
+
+rn union_case <- U {
+    return Has(read)                    # error: expected rn() <- str, found rn() <- str uses fs.read
+}
+
+rn spawned <- str {
+    f = read
+    spawn {
+        r = f()                         # error: needs `fs.read`, which `spawned` doesn't have
+    }
+    return r
+}
+
+rn from_map(map[str, rn() <- str uses fs.read] m) <- str {
+    for _, f in m {
+        return f()                      # error: needs `fs.read`, which `from_map` doesn't have
+    }
+    return ""
+}
+
+rn optional((rn() <- str uses fs.read) | none g) <- str {
+    match g {
+        (rn() <- str uses fs.read) f -> return f()  # error: needs `fs.read`, which `optional` doesn't have
+        none -> return ""
+    }
+}
+
+rn main {
+    struct_field()
+    union_case()
+    io.out("${spawned()}${from_map(map[str, rn() <- str uses fs.read]())}${optional(none)}")
+}

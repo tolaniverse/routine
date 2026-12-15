@@ -1,0 +1,25 @@
+# expect-output:
+# same folder: inside
+# follows a link inside: inside
+# expect-crash: capability denied: fs.read build/tests/m15_a/box/out/../secret.txt
+import std.io
+import std.fs
+import std.proc
+
+rn load(str p) <- str | error uses fs.read("build/tests/m15_a/box") {
+    return fs.read(p)
+}
+
+## The system follows `out` first and then takes its parent, so this path
+## leaves the box even though it looks as if it stayed inside.
+rn main <- void | error {
+    proc.run("rm", ["-rf", "build/tests/m15_a"])?
+    proc.run("mkdir", ["-p", "build/tests/m15_a/box/sub", "build/tests/m15_a/other"])?
+    fs.write("build/tests/m15_a/secret.txt", "SECRET")?
+    fs.write("build/tests/m15_a/box/a.txt", "inside")?
+    proc.run("ln", ["-s", "../other", "build/tests/m15_a/box/out"])?
+    proc.run("ln", ["-s", "sub", "build/tests/m15_a/box/in"])?
+    io.out("same folder: ${load("build/tests/m15_a/box/sub/../a.txt")?}")
+    io.out("follows a link inside: ${load("build/tests/m15_a/box/in/../a.txt")?}")
+    io.out(load("build/tests/m15_a/box/out/../secret.txt")?)
+}

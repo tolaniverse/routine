@@ -978,65 +978,80 @@ static int has_nul(rt_str s) {
     return memchr(s.ptr, 0, (size_t)s.len) != NULL;
 }
 
-/* Absolute, lexically normalized path (no `.`/`..`; symlinks not resolved). */
-static char *norm_path(const char *in) {
-    char cwd[4096] = "";
-    if (in[0] != '/' && !getcwd(cwd, sizeof cwd)) cwd[0] = 0;
-    size_t n = strlen(cwd) + strlen(in) + 3;
-    char *full = malloc(n), *out = malloc(n);
-    if (!full || !out) rt_crash("out of memory", 0);
-    snprintf(full, n, "%s/%s", in[0] == '/' ? "" : cwd, in);
+/* The absolute path the system would really reach for `in`: symlinks are
+ * followed step by step, and `..` leaves the folder a link led to, as the
+ * system does it. Parts that don't exist yet are kept as written. With
+ * `keep_last`, a link at the very end is not followed (for removing it).
+ * NULL if there are too many links or the path is too long. Caller frees. */
+static char *resolve_path(const char *in, int keep_last) {
+    enum { MAX = 4096 };
+    char out[MAX], rest[MAX * 2], link[MAX];
     size_t len = 0;
-    char *save = NULL;
-    for (char *seg = strtok_r(full, "/", &save); seg; seg = strtok_r(NULL, "/", &save)) {
-        if (strcmp(seg, ".") == 0) continue;
-        if (strcmp(seg, "..") == 0) {
-            while (len > 0 && out[len - 1] != '/') len--;
-            if (len > 0) len--;
+    int links = 0;
+    out[0] = 0;
+    if (in[0] != '/' && !getcwd(out, sizeof out)) return NULL;
+    len = strcmp(out, "/") == 0 ? 0 : strlen(out);
+    if (strlen(in) >= MAX) return NULL;
+    strcpy(rest, in);
+    for (char *p = rest;;) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        size_t n = strcspn(p, "/");
+        char *next = p + n;
+        if (n == 1 && p[0] == '.') {
+            p = next;
             continue;
         }
+        if (n == 2 && p[0] == '.' && p[1] == '.') {
+            while (len > 0 && out[--len] != '/') {
+            }
+            p = next;
+            continue;
+        }
+        if (len + n + 2 > MAX) return NULL;
+        size_t before = len;
         out[len++] = '/';
-        size_t sl = strlen(seg);
-        memcpy(out + len, seg, sl);
-        len += sl;
+        memcpy(out + len, p, n);
+        len += n;
+        out[len] = 0;
+        p = next;
+        ssize_t l = keep_last && !*p ? -1 : readlink(out, link, sizeof link - 1);
+        if (l < 0) continue; /* not a link, or not there yet */
+        link[l] = 0;
+        size_t left = strlen(p);
+        if (++links > 40 || (size_t)l + left + 2 > sizeof rest) return NULL;
+        memmove(rest + l, p, left + 1);
+        memcpy(rest, link, (size_t)l);
+        p = rest;
+        len = link[0] == '/' ? 0 : before;
     }
     if (len == 0) out[len++] = '/';
     out[len] = 0;
-    free(full);
-    return out;
-}
-
-/* Resolve symlinks in the longest existing prefix of a path, then append the
- * rest. Paths that don't exist yet (a file about to be written) still get
- * their existing parent folders resolved. */
-static char *resolve_path(const char *in) {
-    char *p = norm_path(in);
-    size_t len = strlen(p);
-    for (size_t cut = len; cut > 0; cut--) {
-        if (cut != len && p[cut] != '/') continue;
-        char saved = p[cut];
-        p[cut] = 0;
-        char real[4096];
-        int ok = realpath(cut ? p : "/", real) != NULL;
-        p[cut] = saved;
-        if (ok) {
-            size_t n = strlen(real) + strlen(p + cut) + 2;
-            char *out = malloc(n);
-            if (!out) rt_crash("out of memory", 0);
-            snprintf(out, n, "%s%s", strcmp(real, "/") == 0 && p[cut] == '/' ? "" : real, p + cut);
-            free(p);
-            return out;
-        }
+    /* No links are left, but the disk may ignore case: use its spelling. */
+    for (size_t cut = len; cut > 0 && !(keep_last && cut == len); cut--) {
+        if (cut != len && out[cut] != '/') continue;
+        char saved = out[cut], *real;
+        out[cut] = 0;
+        real = realpath(out, NULL);
+        out[cut] = saved;
+        if (!real) continue;
+        size_t size = strlen(real) + (len - cut) + 1;
+        char *r = malloc(size);
+        if (!r) rt_crash("out of memory", 0);
+        snprintf(r, size, "%s%s", strcmp(real, "/") == 0 && out[cut] ? "" : real, out + cut);
+        free(real);
+        return r;
     }
-    return p;
+    return strdup(out);
 }
 
+/* Is `path`, already resolved, the pattern's path or below it? */
 static int path_allowed(const char *pattern, const char *path) {
-    char *a = resolve_path(pattern), *b = resolve_path(path);
+    char *a = resolve_path(pattern, 0);
+    if (!a) return 0;
     size_t al = strlen(a);
-    int ok = strcmp(a, b) == 0 || strcmp(a, "/") == 0 || (strncmp(a, b, al) == 0 && b[al] == '/');
+    int ok = strcmp(a, path) == 0 || strcmp(a, "/") == 0 || (strncmp(a, path, al) == 0 && path[al] == '/');
     free(a);
-    free(b);
     return ok;
 }
 
@@ -1085,13 +1100,16 @@ static int allowed(const rt_caps *caps, int kind, const char *what, const char *
     return 0;
 }
 
-static void require(const rt_caps *caps, int kind, const char *what, const char *host, int64_t port, int line) {
-    if (allowed(caps, kind, what, host, port)) return;
+_Noreturn static void deny(int kind, const char *what, int line) {
     size_t n = strlen(what) + 64;
     char *msg = malloc(n); /* kept: the crash text outlives this frame */
     if (!msg) rt_crash("out of memory", line);
     snprintf(msg, n, "capability denied: %s %s", cap_name(kind), what);
     rt_crash(msg, line);
+}
+
+static void require(const rt_caps *caps, int kind, const char *what, const char *host, int64_t port, int line) {
+    if (!allowed(caps, kind, what, host, port)) deny(kind, what, line);
 }
 
 static rt_error error_text(const char *fmt, const char *a, const char *b) {
@@ -1105,16 +1123,27 @@ static rt_error error_text(const char *fmt, const char *a, const char *b) {
  * std.fs
  * ------------------------------------------------------------------------- */
 
-static char *checked_path(rt_str path, int kind, const rt_caps *caps, int line) {
+/* Check a path argument. Returns it (free it) for messages, and in *real the
+ * path to open: for limited routines the very path that was checked. */
+static char *checked_path(rt_str path, int kind, int keep_last, const rt_caps *caps, int line, const char **real) {
     if (has_nul(path)) rt_crash("path contains a NUL byte", line);
     char *p = cstr(path);
-    require(caps, kind, p, NULL, 0, line);
+    *real = p;
+    if (!caps || caps->n < 0) return p;
+    char *r = resolve_path(p, keep_last);
+    if (!r || !allowed(caps, kind, r, NULL, 0)) {
+        free(r);
+        deny(kind, p, line);
+    }
+    *real = rt_str_concat(2, (rt_str[]){{r, (int64_t)strlen(r)}, {"", 1}}).ptr;
+    free(r);
     return p;
 }
 
 int rt_fs_read(rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, int line) {
-    char *p = checked_path(path, RT_CAP_FS_READ, caps, line);
-    FILE *f = fopen(p, "rb");
+    const char *real;
+    char *p = checked_path(path, RT_CAP_FS_READ, 0, caps, line, &real);
+    FILE *f = fopen(real, "rb");
     if (!f) {
         *err = error_text("cannot read %s: %s", p, strerror(errno));
         free(p);
@@ -1150,8 +1179,9 @@ int rt_fs_read(rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, int
 }
 
 int rt_fs_write(rt_str path, rt_str data, rt_error *err, const rt_caps *caps, int line) {
-    char *p = checked_path(path, RT_CAP_FS_WRITE, caps, line);
-    FILE *f = fopen(p, "wb");
+    const char *real;
+    char *p = checked_path(path, RT_CAP_FS_WRITE, 0, caps, line, &real);
+    FILE *f = fopen(real, "wb");
     if (!f) {
         *err = error_text("cannot write %s: %s", p, strerror(errno));
         free(p);
@@ -1165,17 +1195,19 @@ int rt_fs_write(rt_str path, rt_str data, rt_error *err, const rt_caps *caps, in
 }
 
 int rt_fs_remove(rt_str path, rt_error *err, const rt_caps *caps, int line) {
-    char *p = checked_path(path, RT_CAP_FS_WRITE, caps, line);
-    int failed = remove(p) != 0;
+    const char *real;
+    char *p = checked_path(path, RT_CAP_FS_WRITE, 1, caps, line, &real);
+    int failed = remove(real) != 0;
     if (failed) *err = error_text("cannot remove %s: %s", p, strerror(errno));
     free(p);
     return failed;
 }
 
 bool rt_fs_exists(rt_str path, const rt_caps *caps, int line) {
-    char *p = checked_path(path, RT_CAP_FS_READ, caps, line);
+    const char *real;
+    char *p = checked_path(path, RT_CAP_FS_READ, 0, caps, line, &real);
     struct stat st;
-    bool ok = stat(p, &st) == 0;
+    bool ok = stat(real, &st) == 0;
     free(p);
     return ok;
 }
@@ -1188,8 +1220,9 @@ static int cmp_str(const void *a, const void *b) {
 }
 
 int rt_fs_list(rt_str path, rt_strs *out, rt_error *err, const rt_caps *caps, int line) {
-    char *p = checked_path(path, RT_CAP_FS_READ, caps, line);
-    DIR *d = opendir(p);
+    const char *real;
+    char *p = checked_path(path, RT_CAP_FS_READ, 0, caps, line, &real);
+    DIR *d = opendir(real);
     if (!d) {
         *err = error_text("cannot list %s: %s", p, strerror(errno));
         free(p);

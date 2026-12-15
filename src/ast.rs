@@ -290,6 +290,7 @@ pub fn host_covers(have: &str, need: &str) -> bool {
         (Some(a), Some(b)) => a == b,
         (Some(_), None) => false,
     };
+    let (hh, nh) = (hh.to_ascii_lowercase(), nh.to_ascii_lowercase()); // hosts ignore case
     let host_ok = hh == "*" || hh == nh || (hh.starts_with("*.") && nh.ends_with(&hh[1..]) && !nh.starts_with('*'));
     port_ok && host_ok
 }

@@ -637,11 +637,10 @@ host, command or variable.
    is declared, and the runtime checks the actual value against the patterns.
    A runtime violation crashes with `capability denied: <cap> <value>`; inside
    a subroutine that crash is contained like any other.
-6. Path checks resolve symlinks: both the pattern and the actual path are
-   made absolute and resolved through their longest existing prefix, so a
-   link inside an allowed folder can't reach outside it, and a new file is
-   checked through its existing parent folders. (A link swapped in between
-   the check and the open is not caught.)
+6. Path checks follow symlinks and `..` the way the system does, also through
+   links to files that don't exist yet, and the file that is opened is the one
+   that was checked. So a link inside an allowed folder can't reach outside
+   it. (A link swapped in between the check and the open is not caught.)
 7. **Routine types carry capabilities:** `rn() <- str uses net`. A routine
    type without `uses` is pure, so a pure parameter, list or inbox only
    accepts pure routine values. A value with fewer capabilities fits a type

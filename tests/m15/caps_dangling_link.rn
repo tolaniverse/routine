@@ -1,0 +1,33 @@
+# expect-output:
+# caught: crash: capability denied: fs.write build/tests/m15_b/box/new (line 10)
+# created outside: false
+# the link is gone: true, its target stays: true
+import std.io
+import std.fs
+import std.proc
+
+rn save(str p) <- void | error uses fs.write("build/tests/m15_b/box") {
+    fs.write(p, "x")?
+}
+
+rn drop(str p) <- void | error uses fs.write("build/tests/m15_b/box") {
+    fs.remove(p)?
+}
+
+## A link whose target doesn't exist yet must not let a write out, and
+## removing a link removes the link itself.
+rn main <- void | error {
+    proc.run("rm", ["-rf", "build/tests/m15_b"])?
+    proc.run("mkdir", ["-p", "build/tests/m15_b/box"])?
+    fs.write("build/tests/m15_b/keep.txt", "keep")?
+    proc.run("ln", ["-s", "../created.txt", "build/tests/m15_b/box/new"])?
+    proc.run("ln", ["-s", "../keep.txt", "build/tests/m15_b/box/old"])?
+    spawn {
+        save("build/tests/m15_b/box/new")
+    } catch (e) {
+        io.out("caught: $e")
+    }
+    io.out("created outside: ${fs.exists("build/tests/m15_b/created.txt")}")
+    drop("build/tests/m15_b/box/old")?
+    io.out("the link is gone: ${not fs.exists("build/tests/m15_b/box/old")}, its target stays: ${fs.exists("build/tests/m15_b/keep.txt")}")
+}
