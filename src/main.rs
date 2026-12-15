@@ -13,13 +13,16 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
+Routine: a small language for background work
+
 usage:
-  routine test [path]     run the language tests (default: tests)
-  routine build <file>    compile a .rn file to a binary
-  routine check <file>    report errors without building
-  routine run <file>      compile and run a .rn file
-  routine doc <file>      print documentation (add --run to measure it too)
-  routine lsp             language server, for editors";
+  routine run <file> [args]    compile and run a .rn file
+  routine build <file>         compile to a binary in ./build
+  routine check <file>         report errors without building
+  routine doc <file> [--run]   print documentation (--run measures it too)
+  routine test [path]          run .rn tests (default: tests)
+  routine lsp                  language server, for editors
+  routine --version";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,6 +32,14 @@ fn main() -> ExitCode {
             testrun::run_all(Path::new(dir))
         }
         Some("lsp") => lsp::run(),
+        Some("--version" | "-V" | "version") => {
+            println!("routine {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Some("--help" | "-h" | "help") => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
         Some("doc") => {
             let run = args.iter().any(|a| a == "--run");
             match args.iter().skip(1).find(|a| !a.starts_with("--")) {
@@ -50,7 +61,7 @@ fn main() -> ExitCode {
             None => usage(),
         },
         Some("build") | Some("run") => match args.get(1) {
-            Some(file) => build_or_run(&args[0], Path::new(file)),
+            Some(file) => build_or_run(&args[0], Path::new(file), &args[2..]),
             None => usage(),
         },
         _ => usage(),
@@ -75,7 +86,7 @@ fn check(file: &Path) -> ExitCode {
     }
 }
 
-fn build_or_run(cmd: &str, file: &Path) -> ExitCode {
+fn build_or_run(cmd: &str, file: &Path, args: &[String]) -> ExitCode {
     let out_dir = Path::new("build");
     let binary = match compiler::build(file, out_dir) {
         Ok(binary) => binary,
@@ -88,7 +99,7 @@ fn build_or_run(cmd: &str, file: &Path) -> ExitCode {
         println!("{}", binary.display());
         return ExitCode::SUCCESS;
     }
-    match std::process::Command::new(&binary).status() {
+    match std::process::Command::new(&binary).args(args).status() {
         Ok(status) => match status.code() {
             Some(code) => ExitCode::from(code.clamp(0, 255) as u8),
             None => ExitCode::FAILURE, // killed by a signal

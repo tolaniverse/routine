@@ -1,9 +1,15 @@
 [package]
-name = "routine"
-version = "0.0.1"
+name = "routine-lang"
+version = "0.1.0"
 edition = "2024"
-description = "Compiler for the Routine language"
+rust-version = "1.88"
+description = "Compiler and language server for Routine, a small language for background work: supervised routines, per-routine memory, compiler-checked capabilities"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/tolaniverse/routine"
+readme = "README.md"
+keywords = ["language", "compiler", "concurrency", "capabilities", "lsp"]
+categories = ["compilers", "command-line-utilities", "concurrency"]
+include = ["/src", "/runtime", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
 
 [[bin]]
 name = "routine"

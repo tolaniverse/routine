@@ -35,6 +35,26 @@ rn double(i8 x, i8 y) <- i8 | error {
 
 The full design is in [SPEC.md](SPEC.md).
 
+## Install
+
+```
+cargo install routine-lang
+```
+
+You need Rust and a C compiler (`cc`): `xcode-select --install` on macOS,
+`apt install gcc libc6-dev` on Debian and Ubuntu. Works on macOS and Linux. Then:
+
+```
+cat > hello.rn <<'END'
+import std.io
+
+rn main {
+    io.out("Hello from Routine")
+}
+END
+routine run hello.rn
+```
+
 ## Status
 
 Pre-alpha. The compiler is being built milestone by milestone, test-first.
@@ -73,7 +93,7 @@ other LSP editor, and compiler feedback for OpenCode's agent: see [editors/READM
 | `ROUTINE_LOOP_MEMORY=N` | Bytes a loop may use before tidying up (default 262144) |
 | `kill -USR1 <pid>` | Print the live supervision tree to stderr |
 
-## Building
+## Building from source
 
 Needs Rust (1.85+) and a C compiler (`cc`; override with `ROUTINE_CC`).
 

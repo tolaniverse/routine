@@ -63,29 +63,81 @@ fn c_compiler(runtime_dir: &Path) -> Command {
     cc
 }
 
-/// The compiled runtime, kept in `out_dir` and rebuilt when its sources or
-/// the C compiler setting change. Falls back to the source file.
-fn runtime_object(runtime_dir: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
+/// The runtime's C sources, part of this program so that it works wherever it
+/// is installed.
+const RUNTIME: &[(&str, &str)] = &[
+    ("rt.h", include_str!("../runtime/rt.h")),
+    ("rt.c", include_str!("../runtime/rt.c")),
+    ("net.inc", include_str!("../runtime/net.inc")),
+    ("json.inc", include_str!("../runtime/json.inc")),
+    ("float.inc", include_str!("../runtime/float.inc")),
+    ("map.inc", include_str!("../runtime/map.inc")),
+];
+
+fn no_compiler(e: std::io::Error) -> BuildFailure {
+    let cc = std::env::var("ROUTINE_CC").unwrap_or_else(|_| "cc".into());
+    let hint = if cfg!(target_os = "macos") {
+        "install it with `xcode-select --install`"
+    } else {
+        "install it with your package manager, e.g. `apt install gcc libc6-dev`"
+    };
+    BuildFailure::Tool(format!("Routine needs a C compiler, but `{cc}` can't be run ({e}); {hint}, or set ROUTINE_CC"))
+}
+
+/// Where compiled runtimes are kept between builds.
+fn cache_dir() -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|h| h.join(".cache"))).map(|c| c.join("routine"))
+}
+
+/// The folder with the runtime's sources, and the runtime ready to link.
+/// Compiled once per version and C compiler setting, then reused.
+fn runtime(out_dir: &Path) -> Result<(PathBuf, PathBuf), BuildFailure> {
     use std::hash::{Hash, Hasher};
-    let tool = |e: std::io::Error| BuildFailure::Tool(format!("cannot read the runtime in {}: {e}", runtime_dir.display()));
-    let mut files: Vec<PathBuf> = std::fs::read_dir(runtime_dir).map_err(tool)?.flatten().map(|e| e.path()).collect();
-    files.sort();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     std::env::var("ROUTINE_CC").ok().hash(&mut h);
-    for f in &files {
-        std::fs::read(f).map_err(tool)?.hash(&mut h);
-    }
-    let object = out_dir.join(format!("runtime-{:016x}.o", h.finish()));
-    let source = runtime_dir.join("rt.c");
-    if !object.exists() {
-        // Build under another name first: several builds may run at once.
-        let mine = out_dir.join(format!("runtime-{}.tmp.o", std::process::id()));
-        let built = c_compiler(runtime_dir).arg("-c").arg(&source).arg("-o").arg(&mine).output();
-        if !built.is_ok_and(|o| o.status.success()) || std::fs::rename(&mine, &object).is_err() {
-            return Ok(source); // the real build will show what's wrong
+    RUNTIME.hash(&mut h);
+    let name = format!("runtime-{:016x}", h.finish());
+    // Build in a folder of our own, then move it into place: several builds
+    // may run at once.
+    let prepare = |base: &Path| -> std::io::Result<PathBuf> {
+        let tmp = base.join(format!("{name}.{}", std::process::id()));
+        std::fs::create_dir_all(&tmp)?;
+        for (file, text) in RUNTIME {
+            std::fs::write(tmp.join(file), text)?;
         }
+        Ok(tmp)
+    };
+    let mut failure = None;
+    for base in cache_dir().iter().map(PathBuf::as_path).chain([out_dir]) {
+        let dir = base.join(&name);
+        let object = dir.join("rt.o");
+        if object.exists() {
+            return Ok((dir, object));
+        }
+        let tmp = match prepare(base) {
+            Ok(tmp) => tmp,
+            Err(e) => {
+                failure = Some(format!("cannot write to {}: {e}", base.display()));
+                continue; // e.g. a read-only home folder
+            }
+        };
+        let out = c_compiler(&tmp).arg("-c").arg(tmp.join("rt.c")).arg("-o").arg(tmp.join("rt.o")).output().map_err(no_compiler)?;
+        if !out.status.success() {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(BuildFailure::Tool(format!(
+                "the C compiler can't build Routine's runtime:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            )));
+        }
+        if std::fs::rename(&tmp, &dir).is_err() {
+            let _ = std::fs::remove_dir_all(&tmp); // another build was first
+        }
+        // A ROUTINE_CC that only checks syntax makes no object file.
+        let ready = if object.exists() { object } else { dir.join("rt.c") };
+        return Ok((dir, ready));
     }
-    Ok(object)
+    Err(BuildFailure::Tool(failure.unwrap_or_default()))
 }
 
 /// Compile `file` into a native binary inside `out_dir`. Returns the binary path.
@@ -105,10 +157,9 @@ pub fn build(file: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
     std::fs::write(&c_path, c_code)
         .map_err(|e| BuildFailure::Tool(format!("cannot write {}: {e}", c_path.display())))?;
 
-    let runtime_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    let (runtime_dir, runtime) = runtime(out_dir)?;
     let mut cc = c_compiler(&runtime_dir);
-    cc.arg(&c_path);
-    cc.arg(runtime_object(&runtime_dir, out_dir)?);
+    cc.arg(&c_path).arg(runtime);
     // dlopen lives in libdl on older Linux systems (and is harmless elsewhere).
     if cfg!(target_os = "linux") {
         cc.arg("-ldl").arg("-lm");
@@ -117,7 +168,7 @@ pub fn build(file: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
 
     let out = cc
         .output()
-        .map_err(|e| BuildFailure::Tool(format!("cannot run C compiler: {e}")))?;
+        .map_err(no_compiler)?;
     if !out.status.success() {
         return Err(BuildFailure::Tool(format!(
             "C compiler failed (this is a bug in the Routine compiler):\n{}{}",

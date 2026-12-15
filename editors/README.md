@@ -4,14 +4,13 @@
 colors, hover docs, completion, go to definition and a file outline. It works
 on single files, like the compiler does today.
 
-First put `routine` on your PATH, from the repo root:
+First install the `routine` command:
 
 ```
-cargo install --path .
+cargo install routine-lang
 ```
 
-Run that again after updating. (Keep the repo where it is: compiling programs
-uses its `runtime/` folder.)
+The plugins below come from this repository, so you need a copy of it.
 
 ## Neovim (0.11 or newer)
 

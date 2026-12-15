@@ -74,3 +74,12 @@ jobs:
           curl -s http://127.0.0.1:18080/crash || true
           curl -sf http://127.0.0.1:18080/ | grep -q "routine is up"
           kill $pid
+
+      - name: Installed copy works without the source
+        run: |
+          cargo install --locked --path . --root "$RUNNER_TEMP/inst"
+          mkdir "$RUNNER_TEMP/else" && cd "$RUNNER_TEMP/else"
+          mv "$GITHUB_WORKSPACE/runtime" "$GITHUB_WORKSPACE/runtime.away"
+          cp "$GITHUB_WORKSPACE/tests/m1/basics/hello.rn" .
+          XDG_CACHE_HOME="$RUNNER_TEMP/cache" "$RUNNER_TEMP/inst/bin/routine" run hello.rn | grep -q "Hello, world"
+          mv "$GITHUB_WORKSPACE/runtime.away" "$GITHUB_WORKSPACE/runtime"
