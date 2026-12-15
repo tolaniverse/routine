@@ -1,6 +1,8 @@
 //! Syntax tree. The checker fills in `ty`, `coerce`, and the resolution fields.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Type {
@@ -377,23 +379,74 @@ impl Handle {
     }
 }
 
-#[derive(Debug)]
-pub struct Program {
-    pub imports: Vec<Import>,
-    pub types: Vec<TypeDecl>,
-    pub routines: Vec<Routine>,
-}
+/// Lines count on from file to file: line 3 of file 2 is `2 * FILE_LINES + 3`.
+/// The runtime splits them the same way (`RT_FILE_LINES`).
+pub const FILE_LINES: usize = 1 << 20;
+pub const MAX_FILES: usize = 2000;
+/// Where the lines of the standard library's own types start.
+pub const STD_LINE: usize = 2047 * FILE_LINES;
 
 #[derive(Debug)]
-pub struct Import {
-    pub path: Vec<String>,
-    pub line: usize,
+pub struct SourceFile {
+    pub path: PathBuf,
+    /// The path from the program's folder, for messages.
+    pub name: String,
+    /// Full name of the file's module; empty for the program's own.
+    pub module: String,
+    /// Standard modules it imports: `io`, `net`...
+    pub std: HashSet<String>,
+    /// Other modules it imports: `cart` -> (`shop.cart`, line).
+    pub users: HashMap<String, (String, usize)>,
+    pub text: String,
+}
+
+/// A whole program, or a module on its own. The first file is the one asked for.
+#[derive(Debug, Default)]
+pub struct Program {
+    pub files: Vec<SourceFile>,
+    pub types: Vec<TypeDecl>,
+    pub routines: Vec<Routine>,
+    /// Types named through a module, like `cart.Item`: full name and line.
+    pub refs: Vec<(String, usize)>,
+    /// A module checked on its own, so `rn main` isn't needed.
+    pub library: bool,
+    /// Errors found while loading.
+    pub problems: Vec<crate::compiler::Diagnostic>,
+    /// A file has a syntax error, so only `problems` means anything.
+    pub broken: bool,
+}
+
+impl Program {
+    /// The text a line is in, and its number there.
+    pub fn source(&self, line: usize) -> (&str, usize) {
+        (self.files.get(line / FILE_LINES).map_or("", |f| f.text.as_str()), line % FILE_LINES)
+    }
+
+    /// Turn program-wide lines into a file and a line in it.
+    pub fn locate(&self, diags: &mut [crate::compiler::Diagnostic]) {
+        for d in diags {
+            let file = d.line / FILE_LINES;
+            d.file = (file > 0).then(|| self.files.get(file).map(|f| f.path.clone())).flatten();
+            d.line %= FILE_LINES;
+        }
+    }
+}
+
+/// `shop.cart.total` -> (`shop.cart`, `total`).
+pub fn split_name(full: &str) -> (&str, &str) {
+    full.rsplit_once('.').unwrap_or(("", full))
+}
+
+pub fn join_name(module: &str, name: &str) -> String {
+    if module.is_empty() { name.to_string() } else { format!("{module}.{name}") }
 }
 
 #[derive(Debug)]
 pub struct TypeDecl {
+    /// In full, like `shop.cart.Item`.
     pub name: String,
     pub kind: TypeDeclKind,
+    pub public: bool,
     pub line: usize,
 }
 
@@ -430,7 +483,9 @@ pub struct Param {
 
 #[derive(Debug)]
 pub struct Routine {
+    /// In full, like `shop.cart.total`.
     pub name: String,
+    pub public: bool,
     pub params: Vec<Param>,
     pub ret: Type,
     /// Declared `uses` list; `None` means pure (or `all` for `main`).

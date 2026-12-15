@@ -41,7 +41,7 @@ Working name: **Routine**. Source files: `.rn` (proposed).
 - Strings interpolate `$name` and `${expr}`.
 - `.` is the only path separator: `std.io`, `io.out`, `conn.send`.
 
-Keywords (so far): `mod`, `import`, `rn`, `spawn`, `restart`, `return`,
+Keywords (so far): `mod`, `import`, `pub`, `rn`, `spawn`, `restart`, `return`,
 `catch`, `if`, `else`, `for`, `in`, `error`, `inbox`, `mut`, `first`,
 `type`, `match`, `with`, `none`, `uses`.
 
@@ -50,13 +50,52 @@ Built-ins (so far): `checked`, `wrap`, `len`, `error`, `sleep`, `after`. Planned
 ## 2. Modules
 
 ```
-mod net
+mod main
+
 import std.io
+import shop.cart
+
+rn main {
+    pen = cart.Item(name: "pen", price: 250)
+    io.out("${cart.total([pen])}")
+}
 ```
 
-- A module is a name. Every file starting with `mod net` belongs to module `net`.
-- All files of a module live in the same folder.
-- `import a.b` makes `b` available by its last segment.
+**Files and folders**
+
+- A module is a name. Files in the same folder that start with the same `mod`
+  line are one module and see all of each other's names.
+- `import shop.cart` is the file `shop/cart.rn`, or the folder `shop/cart/` with
+  every file in it that starts with `mod cart`. Having both is an error. Paths
+  start from the main file's folder, in every file. There is no project file.
+- Letter case must match exactly, on every system.
+- The main file can be split too: files next to it that say the same `mod` and
+  have no `rn main` of their own belong to the program. So one folder can hold
+  several programs, which share the files that have no `rn main`. A file without
+  a `mod` line stands alone.
+- Modules may import each other.
+- Each file needs its own imports.
+
+**Names**
+
+- An imported module is used by its last segment: `cart.total(items)`,
+  `cart.Item(name: "pen")`, and `cart.Item` as a type. Two imports in one file
+  can't have the same last segment, and a module can't be named like a standard
+  one (`net`, `io`...) at the top level.
+- `pub rn` and `pub type` can be used by other modules; everything else is
+  private to its module. A `pub` type's fields and cases are public.
+- A `pub` routine or type can't mention a private type of its module.
+- `x.f(y)` finds `f` in this module first, then in the module `x`'s type comes
+  from. So `item.label()` works without writing `cart.label(item)`.
+- A union's cases are written `cart.Open` as values, but without the module in
+  `match` arms: `Open -> ...`.
+
+**Capabilities** work across modules as they do within one: calling a routine
+needs what its `uses` line says.
+
+**Errors and crashes** name the file when it isn't the main one:
+`crash: overflow (shop/cart.rn line 47)`. `routine check` also accepts a file
+that belongs to a module, and then checks that module on its own.
 
 ## 3. Routines
 

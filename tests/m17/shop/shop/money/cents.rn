@@ -1,0 +1,10 @@
+mod money
+
+## Two files, one module: `pad` is in the other one.
+pub type Cents {
+    i64 n
+}
+
+pub rn text(Cents c) <- str {
+    return "${c.n / 100}.${pad(c.n % 100)} EUR"
+}

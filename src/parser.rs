@@ -7,33 +7,49 @@
 use crate::ast::*;
 use crate::compiler::Diagnostic;
 use crate::lexer::{self, Kw, StrPart, Tok, Token};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 type PResult<T> = Result<T, Diagnostic>;
 
-pub fn parse(src: &str) -> PResult<Program> {
-    let toks = lexer::lex(src)?;
-    let mut prog = Parser { toks, pos: 0 }.program()?;
-    if let Some(t) = prog.types.iter().find(|t| t.name.contains('.')) {
-        return err(t.line, format!("`{}`: a type name can't contain `.`", t.name));
+/// What names mean in one file.
+pub struct Names {
+    /// Full name of the file's module; empty for the program's own.
+    module: String,
+    /// `cart` -> `shop.cart`.
+    users: HashMap<String, String>,
+    std: HashSet<String>,
+    /// For the standard library's own types, whose names are written in full.
+    prelude: bool,
+    refs: RefCell<Vec<(String, usize)>>,
+}
+
+impl Names {
+    pub fn new(module: &str, users: HashMap<String, String>, std: HashSet<String>) -> Names {
+        Names { module: module.to_string(), users, std, prelude: false, refs: RefCell::default() }
     }
-    if prog.imports.iter().any(|i| i.path == ["std", "net"]) {
-        let toks = lexer::lex(crate::netlib::PRELUDE)?;
-        prog.types.extend(Parser { toks, pos: 0 }.program()?.types);
+
+    pub fn std(module: &str) -> Names {
+        Names { prelude: true, ..Names::new("", HashMap::new(), HashSet::from([module.to_string()])) }
     }
-    if prog.imports.iter().any(|i| i.path == ["std", "json"]) {
-        let toks = lexer::lex("type json.Raw {\n    str text\n}\n")?;
-        prog.types.extend(Parser { toks, pos: 0 }.program()?.types);
-    }
+}
+
+pub fn parse_tokens(toks: Vec<Token>, names: Names) -> PResult<Program> {
+    let names = Rc::new(names);
+    let mut prog = Parser { toks, pos: 0, names: names.clone() }.program()?;
+    prog.refs = names.refs.take();
     Ok(prog)
 }
 
 struct Parser {
     toks: Vec<Token>,
     pos: usize,
+    names: Rc<Names>,
 }
 
 fn err<T>(line: usize, message: impl Into<String>) -> PResult<T> {
-    Err(Diagnostic { line, message: message.into() })
+    Err(Diagnostic::new(line, message))
 }
 
 fn describe(t: &Tok) -> String {
@@ -161,7 +177,7 @@ impl Parser {
     // ---------- top level ----------
 
     fn program(&mut self) -> PResult<Program> {
-        let mut prog = Program { imports: Vec::new(), types: Vec::new(), routines: Vec::new() };
+        let mut prog = Program::default();
         self.skip_separators();
         if self.eat(&Tok::Kw(Kw::Mod)) {
             self.ident("a module name")?;
@@ -169,20 +185,20 @@ impl Parser {
         }
         loop {
             self.skip_separators();
+            let public = self.eat(&Tok::Kw(Kw::Pub));
             match self.peek() {
+                Tok::Kw(Kw::Rn) => prog.routines.push(self.routine(public)?),
+                Tok::Kw(Kw::Type) => prog.types.push(self.type_decl(public)?),
+                other if public => return err(self.line(), format!("expected `rn` or `type` after `pub`, found {}", describe(other))),
                 Tok::Eof => break,
                 Tok::Kw(Kw::Import) => {
-                    let line = self.line();
-                    self.bump();
-                    let mut path = vec![self.ident("a module path")?];
+                    self.bump(); // the loader has read the path
+                    self.ident("a module path")?;
                     while self.eat(&Tok::Dot) {
-                        path.push(self.ident("a module path")?);
+                        self.ident("a module path")?;
                     }
                     self.end_stmt()?;
-                    prog.imports.push(Import { path, line });
                 }
-                Tok::Kw(Kw::Rn) => prog.routines.push(self.routine()?),
-                Tok::Kw(Kw::Type) => prog.types.push(self.type_decl()?),
                 Tok::Kw(Kw::Mod) => return err(self.line(), "`mod` must be the first line of the file"),
                 other => {
                     return err(
@@ -195,13 +211,17 @@ impl Parser {
         Ok(prog)
     }
 
-    fn type_decl(&mut self) -> PResult<TypeDecl> {
+    fn type_decl(&mut self, public: bool) -> PResult<TypeDecl> {
         let line = self.line();
         self.bump(); // type
         let mut name = self.ident("a type name")?;
         if self.eat(&Tok::Dot) {
-            name = format!("{name}.{}", self.ident("a type name")?); // std types only
+            name = format!("{name}.{}", self.ident("a type name")?);
+            if !self.names.prelude {
+                return err(line, format!("`{name}`: a type name can't contain `.`"));
+            }
         }
+        let name = join_name(&self.names.module, &name);
         if self.eat(&Tok::Assign) {
             self.skip_newlines();
             self.eat(&Tok::Pipe);
@@ -218,7 +238,7 @@ impl Parser {
                 }
             }
             self.end_stmt()?;
-            return Ok(TypeDecl { name, kind: TypeDeclKind::Union(variants), line });
+            return Ok(TypeDecl { name, kind: TypeDeclKind::Union(variants), public, line });
         }
         self.expect(Tok::LBrace, "`{` or `=`")?;
         let mut fields = Vec::new();
@@ -239,7 +259,7 @@ impl Parser {
                 return err(self.line(), format!("expected end of line, found {}", describe(self.peek())));
             }
         }
-        Ok(TypeDecl { name, kind: TypeDeclKind::Struct(fields), line })
+        Ok(TypeDecl { name, kind: TypeDeclKind::Struct(fields), public, line })
     }
 
     fn variant(&mut self) -> PResult<Variant> {
@@ -304,15 +324,27 @@ impl Parser {
             Tok::Ident(n) if self.peek_at(1) == &Tok::Dot => {
                 self.bump();
                 self.bump();
-                let full = format!("{n}.{}", self.ident("a type name")?);
-                Ok(Handle::from_name(&full).map(Type::Handle).unwrap_or(Type::Named(full)))
+                let name = self.ident("a type name")?;
+                if let Some(module) = self.names.users.get(&n) {
+                    let full = join_name(module, &name);
+                    self.names.refs.borrow_mut().push((full.clone(), line));
+                    return Ok(Type::Named(full));
+                }
+                let full = format!("{n}.{name}");
+                if let Some(h) = Handle::from_name(&full) {
+                    return Ok(Type::Handle(h));
+                }
+                if !self.names.std.contains(&n) {
+                    return err(line, format!("unknown type `{full}`; `{n}` is not imported"));
+                }
+                Ok(Type::Named(full))
             }
             Tok::Ident(n) => {
                 self.bump();
                 match Type::from_name(&n) {
                     Some(t) => Ok(t),
                     None if n == "f32" => err(line, "there is no `f32`; use `f64`"),
-                    None => Ok(Type::Named(n)),
+                    None => Ok(Type::Named(join_name(&self.names.module, &n))),
                 }
             }
             Tok::Kw(Kw::None) => {
@@ -412,10 +444,11 @@ impl Parser {
         }
     }
 
-    fn routine(&mut self) -> PResult<Routine> {
+    fn routine(&mut self, public: bool) -> PResult<Routine> {
         let line = self.line();
         self.bump(); // rn
         let name = self.ident("a routine name")?;
+        let name = join_name(&self.names.module, &name);
         let params = if self.eat(&Tok::LParen) { self.params()? } else { Vec::new() };
         let ret = if self.eat(&Tok::LArrow) { self.parse_type()? } else { Type::Void };
         let save = self.pos;
@@ -429,7 +462,7 @@ impl Parser {
             None
         };
         let body = self.block()?;
-        Ok(Routine { name, params, ret, uses, body, line })
+        Ok(Routine { name, public, params, ret, uses, body, line })
     }
 
     /// `fs.read("./photos"), net("*.example.com:443"), proc, env, all`
@@ -749,7 +782,7 @@ impl Parser {
             Tok::Str(parts) => {
                 self.bump();
                 match parts.as_slice() {
-                    [StrPart::Lit(_)] => Ok(Expr::new(ExprKind::Str(string_pieces(parts, line)?), line)),
+                    [StrPart::Lit(_)] => Ok(Expr::new(ExprKind::Str(string_pieces(parts, line, &self.names)?), line)),
                     _ => err(line, "a pattern string can't contain `$`"),
                 }
             }
@@ -821,6 +854,12 @@ impl Parser {
             Tok::Ident(name) if self.peek_at(1) == &Tok::RArrow => {
                 self.bump();
                 Ok(Pattern::Variant { name, binds: Vec::new() })
+            }
+            Tok::Ident(m)
+                if self.peek_at(1) == &Tok::Dot && matches!(self.peek_at(3), Tok::LParen | Tok::RArrow | Tok::Pipe) =>
+            {
+                let case = describe(self.peek_at(2));
+                err(line, format!("write a union's cases without their module: {case}, not `{m}.{}`", case.trim_matches('`')))
             }
             Tok::Ident(_) | Tok::LBracket | Tok::LParen | Tok::Kw(Kw::Rn | Kw::Inbox) => {
                 let ty = self.base_type()?;
@@ -1150,7 +1189,7 @@ impl Parser {
             Tok::Kw(Kw::Rn) => self.closure(),
             Tok::Str(parts) => {
                 self.bump();
-                Ok(Expr::new(ExprKind::Str(string_pieces(parts, line)?), line))
+                Ok(Expr::new(ExprKind::Str(string_pieces(parts, line, &self.names)?), line))
             }
             Tok::Ident(name) => {
                 self.bump();
@@ -1187,18 +1226,18 @@ impl Parser {
 }
 
 /// Turn lexed string parts into pieces, parsing `$name` and `${code}`.
-fn string_pieces(parts: Vec<StrPart>, line: usize) -> PResult<Vec<StrPiece>> {
+fn string_pieces(parts: Vec<StrPart>, line: usize, names: &Rc<Names>) -> PResult<Vec<StrPiece>> {
     let mut out = Vec::new();
     for part in parts {
         match part {
             StrPart::Lit(s) => out.push(StrPiece::Lit(s)),
             StrPart::Var(name) => out.push(StrPiece::Expr(Expr::new(ExprKind::Name(name), line))),
             StrPart::Code(code) => {
-                let mut toks = lexer::lex(&code).map_err(|d| Diagnostic { line, message: d.message })?;
+                let mut toks = lexer::lex(&code).map_err(|d| Diagnostic::new(line, d.message))?;
                 for t in &mut toks {
                     t.line = line;
                 }
-                let mut p = Parser { toks, pos: 0 };
+                let mut p = Parser { toks, pos: 0, names: names.clone() };
                 let e = p.expr()?;
                 p.skip_newlines();
                 if p.peek() != &Tok::Eof {

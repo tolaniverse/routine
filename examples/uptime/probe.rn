@@ -1,0 +1,36 @@
+mod probe
+
+import std.net
+
+pub type State = Up(i64 status, duration took) | Down(str why)
+
+pub type Result {
+    str site
+    State state
+}
+
+## Checks one site over HTTPS.
+pub rn one(str site) <- Result uses net {
+    res = net.request(net.Request(url: "https://$site/", timeout: 10s)) catch (e) {
+        return Result(site: site, state: Down("$e"))
+    }
+    return Result(site: site, state: Up(res.status, res.timing.total))
+}
+
+## Checks the first half of the sites while checking the second half.
+pub rn all([]str sites) <- []Result uses net {
+    n = len(sites)
+    if n == 0 {
+        return []
+    }
+    if n == 1 {
+        return [one(sites[0])]
+    }
+    spawn {
+        a = all(sites[..n / 2])
+        b = all(sites[n / 2..])
+    } catch (e) {
+        return [Result(site: "all", state: Down("$e"))]
+    }
+    return a.concat(b)
+}

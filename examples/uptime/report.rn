@@ -1,0 +1,10 @@
+mod report
+
+import probe
+
+pub rn line(probe.Result r) <- str {
+    match r.state {
+        Up(status, took) -> return "${r.site}  up, HTTP $status, ${took.ms()} ms"
+        Down(why)        -> return "${r.site}  DOWN: $why"
+    }
+}

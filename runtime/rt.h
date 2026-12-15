@@ -105,6 +105,15 @@ int rt_wait_first(rt_group *g);
 /* Free the memory of every task in the group. */
 void rt_group_free(rt_group *g);
 /* The error value a `catch` sees for a crashed subroutine. */
+/* Lines count on from file to file: line 3 of file 2 is 2 * RT_FILE_LINES + 3.
+ * The program defines the names of its files (none if it has only one). */
+#define RT_FILE_LINES (1 << 20)
+typedef struct {
+    const char *const *names;
+    int count;
+} rt_file_names;
+extern const rt_file_names rt_files;
+
 rt_error rt_crash_error(const char *kind, int line);
 
 rt_str rt_str_copy(rt_str s);

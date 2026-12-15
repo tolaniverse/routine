@@ -54,6 +54,7 @@ pub enum Tok {
 pub enum Kw {
     Mod,
     Import,
+    Pub,
     Rn,
     Return,
     If,
@@ -100,6 +101,7 @@ fn keyword(word: &str) -> Option<Kw> {
     Some(match word {
         "mod" => Kw::Mod,
         "import" => Kw::Import,
+        "pub" => Kw::Pub,
         "rn" => Kw::Rn,
         "return" => Kw::Return,
         "if" => Kw::If,
@@ -129,7 +131,7 @@ fn keyword(word: &str) -> Option<Kw> {
 }
 
 fn err(line: usize, message: impl Into<String>) -> Diagnostic {
-    Diagnostic { line, message: message.into() }
+    Diagnostic::new(line, message)
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -141,10 +143,15 @@ fn is_ident_char(c: char) -> bool {
 }
 
 pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
+    lex_from(src, 0)
+}
+
+/// Lex with lines counting on from `base`.
+pub fn lex_from(src: &str, base: usize) -> Result<Vec<Token>, Diagnostic> {
     let c: Vec<char> = src.chars().collect();
     let mut out: Vec<Token> = Vec::new();
     let mut i = 0;
-    let mut line = 1;
+    let mut line = base + 1;
     // Innermost open bracket decides whether newlines end statements:
     // inside `(` or `[` they don't; inside `{` (or at top level) they do.
     let mut brackets: Vec<char> = Vec::new();

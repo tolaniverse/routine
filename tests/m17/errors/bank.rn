@@ -1,0 +1,29 @@
+mod bank
+
+pub type Account {
+    i64 balance
+}
+
+type Secret {
+    i64 code
+}
+
+pub type Status = Good | Bad
+
+type Mode = Hidden | Shown
+
+rn pin <- i64 {
+    return 1234
+}
+
+rn drain(Account a) <- i64 {
+    return a.balance
+}
+
+pub rn open <- Account {
+    return Account(balance: pin())
+}
+
+pub rn status <- Status {
+    return Good
+}

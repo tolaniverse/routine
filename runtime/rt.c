@@ -50,6 +50,14 @@ static _Thread_local sigjmp_buf *cur_jmp;
 static _Thread_local const char *crash_kind;
 static _Thread_local int crash_line;
 
+/* "line 3", or "shop/cart.rn line 3" for a file that isn't the main one. */
+static const char *place(int line, char *buf, size_t n) {
+    int file = line / RT_FILE_LINES, at = line % RT_FILE_LINES;
+    if (file > 0 && file < rt_files.count) snprintf(buf, n, "%s line %d", rt_files.names[file], at);
+    else snprintf(buf, n, "line %d", at);
+    return buf;
+}
+
 _Noreturn void rt_crash(const char *kind, int line) {
     if (cur_jmp) {
         crash_kind = kind;
@@ -57,14 +65,15 @@ _Noreturn void rt_crash(const char *kind, int line) {
         siglongjmp(*cur_jmp, 1);
     }
     fflush(stdout);
-    if (line > 0) fprintf(stderr, "crash: %s (line %d)\n", kind, line);
+    char at[300];
+    if (line > 0) fprintf(stderr, "crash: %s (%s)\n", kind, place(line, at, sizeof at));
     else fprintf(stderr, "crash: %s\n", kind);
     exit(101);
 }
 
 rt_error rt_crash_error(const char *kind, int line) {
-    char buf[160];
-    int n = line > 0 ? snprintf(buf, sizeof buf, "crash: %s (line %d)", kind, line)
+    char buf[460], at[300];
+    int n = line > 0 ? snprintf(buf, sizeof buf, "crash: %s (%s)", kind, place(line, at, sizeof at))
                      : snprintf(buf, sizeof buf, "crash: %s", kind);
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
     char *p = rt_alloc(n);
@@ -416,9 +425,10 @@ static void run_task(rt_task *t) {
             failures++;
             if (failures > t->max_restarts) break;
             fflush(stdout);
+            char at[300];
             if (t->crashed)
-                fprintf(stderr, "restart: crash: %s (line %d), restart %d of %lld\n", t->crash_kind,
-                        t->crash_line, failures, (long long)t->max_restarts);
+                fprintf(stderr, "restart: crash: %s (%s), restart %d of %lld\n", t->crash_kind,
+                        place(t->crash_line, at, sizeof at), failures, (long long)t->max_restarts);
             else
                 fprintf(stderr, "restart: returned an error, restart %d of %lld\n", failures,
                         (long long)t->max_restarts);
@@ -445,9 +455,10 @@ static void run_task(rt_task *t) {
 
     profile_record(t, now_ns() - started);
     if (debug_tasks) {
-        fprintf(stderr, "[routine] task %p ended: %s%s (line %d), restarts %d\n", (void *)t,
+        char at[300];
+        fprintf(stderr, "[routine] task %p ended: %s%s (%s), restarts %d\n", (void *)t,
                 t->crashed ? "crash: " : (t->errored ? "error" : "ok"), t->crashed ? t->crash_kind : "",
-                t->crash_line, t->restarts);
+                place(t->crash_line, at, sizeof at), t->restarts);
     }
 
     int cancelled_siblings = 0;

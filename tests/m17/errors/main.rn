@@ -1,0 +1,31 @@
+mod main
+
+import std.io
+import bank
+import bank.vault
+import nowhere              # error: unknown module `nowhere`; there is no `nowhere.rn` or folder `nowhere/`
+import std.nothing          # error: unknown module `std.nothing`
+import net                  # error: `net` is the name of a standard module
+import misnamed             # error: `misnamed.rn` must start with `mod misnamed`
+import empty                # error: no file in `empty/` starts with `mod empty`
+import twice                # error: module `twice` is both `twice.rn` and the folder `twice/`
+import other.vault          # error: two imports are both called `vault`
+import errors_two           # error: `errors_two` is part of the program itself
+
+rn peek(bank.Secret s) <- i64 {          # error: `bank.Secret` is private to `bank`
+    return s.code
+}
+
+rn odd(bank.Missing m) <- bool {         # error: unknown type `bank.Missing`
+    return true
+}
+
+rn main {
+    a = bank.open()
+    io.out("${a.balance}")
+    io.out("${bank.pin()}")              # error: `bank.pin` is private to `bank`; mark `pin` with `pub` there
+    io.out("${bank.nothing(1)}")         # error: `bank` has no `nothing`
+    io.out("${a.drain()}")               # error: `bank.drain` is private to `bank`
+    h = bank.Hidden                      # error: `bank.Hidden` is private to `bank`; mark `Mode` with `pub`
+    io.out(bank)                         # error: `bank` is a module
+}

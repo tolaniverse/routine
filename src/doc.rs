@@ -49,9 +49,12 @@ pub fn parse_profile(text: &str) -> HashMap<String, Measured> {
     out
 }
 
-pub fn doc_comment(lines: &[&str], decl_line: usize) -> String {
+/// The `##` lines above a declaration.
+pub fn doc_comment(prog: &Program, line: usize) -> String {
+    let (text, decl_line) = prog.source(line);
+    let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
-    let mut i = decl_line.saturating_sub(1); // index of the declaration line
+    let mut i = decl_line.saturating_sub(1).min(lines.len()); // index of the declaration line
     while i > 0 {
         i -= 1;
         let t = lines[i].trim();
@@ -66,7 +69,7 @@ pub fn doc_comment(lines: &[&str], decl_line: usize) -> String {
 
 pub fn signature(r: &Routine) -> String {
     let ps: Vec<String> = r.params.iter().map(|p| format!("{} {}", p.ty, p.name)).collect();
-    let mut s = format!("rn {}", r.name);
+    let mut s = format!("{}rn {}", if r.public { "pub " } else { "" }, r.name);
     if !ps.is_empty() {
         write!(s, "({})", ps.join(", ")).unwrap();
     }
@@ -328,8 +331,7 @@ fn tree(
 }
 
 /// Render documentation for a checked program.
-pub fn render(file: &str, source: &str, prog: &Program, measured: Option<&HashMap<String, Measured>>) -> String {
-    let lines: Vec<&str> = source.lines().collect();
+pub fn render(file: &str, prog: &Program, measured: Option<&HashMap<String, Measured>>) -> String {
     let mut facts: BTreeMap<String, Facts> = BTreeMap::new();
     let mut caps: BTreeMap<String, Vec<Cap>> = BTreeMap::new();
     for r in &prog.routines {
@@ -342,11 +344,12 @@ pub fn render(file: &str, source: &str, prog: &Program, measured: Option<&HashMa
     let mut out = String::new();
     writeln!(out, "# {file}\n").unwrap();
 
-    writeln!(out, "## Supervision tree\n\n```").unwrap();
-    let main_caps = caps.get("main").cloned().unwrap_or_default();
-    writeln!(out, "main  [uses {}]", caps_to_string(&main_caps)).unwrap();
-    tree("main", &facts, &caps, "", &mut vec!["main".to_string()], &mut out);
-    writeln!(out, "```\n").unwrap();
+    if let Some(main_caps) = caps.get("main") {
+        writeln!(out, "## Supervision tree\n\n```").unwrap();
+        writeln!(out, "main  [uses {}]", caps_to_string(main_caps)).unwrap();
+        tree("main", &facts, &caps, "", &mut vec!["main".to_string()], &mut out);
+        writeln!(out, "```\n").unwrap();
+    }
 
     if let Some(m) = measured {
         writeln!(out, "## Measured\n").unwrap();
@@ -375,7 +378,7 @@ pub fn render(file: &str, source: &str, prog: &Program, measured: Option<&HashMa
     writeln!(out, "## Routines\n").unwrap();
     for r in &prog.routines {
         writeln!(out, "### `{}`\n", signature(r)).unwrap();
-        let d = doc_comment(&lines, r.line);
+        let d = doc_comment(prog, r.line);
         if !d.is_empty() {
             writeln!(out, "{d}\n").unwrap();
         }
@@ -414,12 +417,12 @@ pub fn render(file: &str, source: &str, prog: &Program, measured: Option<&HashMa
         writeln!(out).unwrap();
     }
 
-    if prog.types.iter().any(|t| !t.name.contains('.')) {
+    if prog.types.iter().any(|t| t.line < STD_LINE) {
         writeln!(out, "## Types\n").unwrap();
-        for t in prog.types.iter().filter(|t| !t.name.contains('.')) {
+        for t in prog.types.iter().filter(|t| t.line < STD_LINE) {
             let body = type_text(t);
             writeln!(out, "### `{body}`\n").unwrap();
-            let d = doc_comment(&lines, t.line);
+            let d = doc_comment(prog, t.line);
             if !d.is_empty() {
                 writeln!(out, "{d}\n").unwrap();
             }
@@ -430,12 +433,7 @@ pub fn render(file: &str, source: &str, prog: &Program, measured: Option<&HashMa
 
 /// `routine doc <file> [--run]`
 pub fn doc(file: &Path, run: bool) -> Result<String, String> {
-    let source = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    let mut prog = crate::parser::parse(&source).map_err(|d| format!("error: {d}"))?;
-    let diags = crate::check::check(&mut prog);
-    if !diags.is_empty() {
-        return Err(diags.iter().map(|d| format!("error: {d}")).collect::<Vec<_>>().join("\n"));
-    }
+    let prog = crate::compiler::check(file).map_err(|e| e.to_string())?;
     let measured = if run {
         let binary = crate::compiler::build(file, Path::new("build")).map_err(|e| e.to_string())?;
         let profile = binary.with_extension("profile");
@@ -452,7 +450,7 @@ pub fn doc(file: &Path, run: bool) -> Result<String, String> {
         None
     };
     let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    Ok(render(&name, &source, &prog, measured.as_ref()))
+    Ok(render(&name, &prog, measured.as_ref()))
 }
 
 #[cfg(test)]
@@ -482,7 +480,7 @@ rn main {
 "#;
 
     fn checked() -> Program {
-        let mut prog = crate::parser::parse(SRC).expect("parses");
+        let mut prog = crate::load::load_text(Path::new("x.rn"), SRC.to_string(), &Default::default());
         let diags = crate::check::check(&mut prog);
         assert!(diags.is_empty(), "{diags:?}");
         prog
@@ -490,7 +488,7 @@ rn main {
 
     #[test]
     fn renders_docs_caps_calls_and_tree() {
-        let out = render("x.rn", SRC, &checked(), None);
+        let out = render("x.rn", &checked(), None);
         assert!(out.contains("### `rn load(str path) <- str | error uses fs.read(\"./photos\")`"), "{out}");
         assert!(out.contains("Reads one photo."), "{out}");
         assert!(out.contains("- **Capabilities:** `fs.read(\"./photos\")`"), "{out}");
@@ -503,7 +501,7 @@ rn main {
     #[test]
     fn renders_measurements() {
         let m = parse_profile("main\t1\t2000000\t2000000\t8192\t0\t0\nworker\t3\t3000\t1500\t4096\t2\t2\n");
-        let out = render("x.rn", SRC, &checked(), Some(&m));
+        let out = render("x.rn", &checked(), Some(&m));
         assert!(out.contains("| `worker` | 3 | 1.0 µs | 1.5 µs | 4.0 KB | 2 | 2 |"), "{out}");
         assert!(out.contains("3 run(s), avg 1.0 µs, peak memory 4.0 KB, 2 restart(s)"), "{out}");
     }

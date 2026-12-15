@@ -6,10 +6,11 @@
 
 use crate::ast::*;
 use crate::compiler::Diagnostic;
-use crate::{doc, netlib};
+use crate::{doc, load, netlib};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const TOKEN_TYPES: &[&str] = &[
@@ -34,7 +35,7 @@ enum Kind {
 }
 
 const KEYWORDS: &[&str] = &[
-    "mod", "import", "rn", "return", "if", "else", "for", "in", "mut", "and", "or", "not", "true", "false", "type",
+    "mod", "import", "pub", "rn", "return", "if", "else", "for", "in", "mut", "and", "or", "not", "true", "false", "type",
     "match", "with", "none", "catch", "spawn", "first", "inbox", "restart", "uses", "break", "continue",
 ];
 
@@ -416,7 +417,27 @@ fn vars_expr(e: &Expr, v: &mut Vec<Var>) {
 struct Meaning {
     code: String,
     note: String,
-    line: Option<usize>, // from 1
+    line: Option<usize>, // from 1, program-wide (see `FILE_LINES`)
+}
+
+/// Errors in other files are shown where this file imports them, one per file.
+fn here(prog: &Program, diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut out = Vec::new();
+    for d in diags {
+        let Some(path) = &d.file else {
+            out.push(d);
+            continue;
+        };
+        if seen.contains(path) {
+            continue;
+        }
+        seen.push(path.clone());
+        let Some(f) = prog.files.iter().find(|f| &f.path == path) else { continue };
+        let line = prog.files[0].users.values().find(|u| u.0 == f.module).map_or(1, |u| u.1);
+        out.push(Diagnostic::new(line, format!("error in {} line {}: {}", f.name, d.line, d.message)));
+    }
+    out
 }
 
 #[derive(Default)]
@@ -428,15 +449,15 @@ struct Doc {
 }
 
 impl Doc {
-    fn update(&mut self, text: String) {
+    /// `path` and the texts in `open` decide what its imports mean.
+    fn update(&mut self, path: &Path, text: String, open: &load::Open) {
         self.toks = scan(&text);
         // A half-typed program must never take the server down.
-        let parsed = std::panic::catch_unwind(|| match crate::parser::parse(&text) {
-            Ok(mut prog) => {
-                let diags = crate::check::check(&mut prog);
-                (Some(prog), diags)
-            }
-            Err(d) => (None, vec![d]),
+        let parsed = std::panic::catch_unwind(|| {
+            let mut prog = load::load_text(path, text.clone(), open);
+            let diags = crate::check::check(&mut prog);
+            let diags = here(&prog, diags);
+            ((!prog.broken).then_some(prog), diags)
         });
         let (prog, diags) = parsed.unwrap_or((None, Vec::new()));
         self.diags = diags;
@@ -448,6 +469,29 @@ impl Doc {
 
     fn lines(&self) -> Vec<&str> {
         self.text.lines().collect()
+    }
+
+    fn file(&self) -> Option<&SourceFile> {
+        self.prog.as_ref()?.files.first()
+    }
+
+    /// The full name of something in this file's module.
+    fn full(&self, name: &str) -> String {
+        join_name(self.file().map_or("", |f| &f.module), name)
+    }
+
+    /// `cart` -> `shop.cart`, when this file imports it.
+    fn user_module(&self, name: &str) -> Option<&str> {
+        self.file()?.users.get(name).map(|u| u.0.as_str())
+    }
+
+    /// `x.f(y)` is `f(x, y)`: from this module, or the one `x`'s type is in.
+    fn method_routine(&self, ty: &Type, name: &str) -> Option<&Routine> {
+        let takes = |r: &&Routine| r.params.first().is_some_and(|p| p.ty == *ty);
+        self.routine(&self.full(name)).filter(takes).or_else(|| {
+            let Type::Named(n) = ty else { return None };
+            self.routine(&join_name(split_name(n).0, name)).filter(takes)
+        })
     }
 
     fn user_types(&self) -> impl Iterator<Item = &TypeDecl> {
@@ -479,7 +523,9 @@ impl Doc {
 
     fn variant(&self, name: &str) -> Option<(&TypeDecl, &Variant)> {
         self.user_types().find_map(|d| match &d.kind {
-            TypeDeclKind::Union(vs) => vs.iter().find(|v| v.name == name).map(|v| (d, v)),
+            TypeDeclKind::Union(vs) if split_name(&d.name).0 == split_name(name).0 => {
+                vs.iter().find(|v| v.name == split_name(name).1).map(|v| (d, v))
+            }
             _ => None,
         })
     }
@@ -501,6 +547,11 @@ impl Doc {
         self.toks.iter().position(hit)
     }
 
+    /// Can this file use the name?
+    fn usable(&self, full: &str, public: bool) -> bool {
+        public || self.full(split_name(full).1) == full
+    }
+
     /// Classify token `i` for coloring.
     fn kind(&self, i: usize, in_uses: bool) -> Kind {
         let t = &self.toks[i];
@@ -517,7 +568,10 @@ impl Doc {
             return Kind::Namespace;
         }
         if prev == "." {
-            return if upper {
+            let module = i.checked_sub(2).and_then(|j| self.user_module(&self.toks[j].text));
+            return if module.is_some_and(|m| self.variant(&join_name(m, name)).is_some()) {
+                Kind::EnumMember
+            } else if upper {
                 Kind::Type
             } else if in_uses {
                 Kind::Namespace
@@ -552,21 +606,21 @@ impl Doc {
         if let Some(v) = self.var_at(name, t.line) {
             return if v.param { Kind::Parameter } else { Kind::Variable };
         }
-        if next == "." && MODULES.contains(&name) {
+        if next == "." && (MODULES.contains(&name) || self.user_module(name).is_some()) {
             return Kind::Namespace;
         }
-        if self.variant(name).is_some() {
+        if self.variant(&self.full(name)).is_some() {
             return Kind::EnumMember;
         }
         if upper {
             return Kind::Type;
         }
-        if next == "(" || self.routine(name).is_some() {
+        if next == "(" || self.routine(&self.full(name)).is_some() {
             return Kind::Function;
         }
         // Field names in a type declaration.
         let in_type = self.toks[..i].iter().rev().find(|p| p.start == 0 && p.kind == Kind::Variable);
-        if t.start > 0 && in_type.is_some_and(|p| p.text == "type") {
+        if t.start > 0 && in_type.is_some_and(|p| p.text == "type" || p.text == "pub") {
             return Kind::Property;
         }
         Kind::Variable
@@ -590,17 +644,31 @@ impl Doc {
             .collect()
     }
 
+    /// What a full name like `shop.cart.total` is.
+    fn named(&self, full: &str) -> Option<Meaning> {
+        let prog = self.prog.as_ref()?;
+        if let Some(r) = self.routine(full) {
+            return Some(Meaning { code: doc::signature(r), note: doc::doc_comment(prog, r.line), line: Some(r.line) });
+        }
+        if let Some(d) = self.user_types().find(|d| d.name == full) {
+            let line = (d.line < STD_LINE).then_some(d.line);
+            return Some(Meaning { code: doc::type_text(d), note: doc::doc_comment(prog, d.line), line });
+        }
+        let (d, v) = self.variant(full)?;
+        Some(Meaning { code: doc::type_text(d), note: format!("A case of `{}`.", d.name), line: Some(v.line) })
+    }
+
     fn meaning(&self, i: usize) -> Option<Meaning> {
         let t = &self.toks[i];
         let name = t.text.as_str();
-        let lines = self.lines();
         let plain = |code: String, note: &str| Some(Meaning { code, note: note.to_string(), line: None });
-        let routine = |r: &Routine| Meaning { code: doc::signature(r), note: doc::doc_comment(&lines, r.line), line: Some(r.line) };
-        let decl = |d: &TypeDecl| Meaning { code: doc::type_text(d), note: doc::doc_comment(&lines, d.line), line: Some(d.line) };
 
         if i >= 2 && self.toks[i - 1].text == "." && self.toks[i - 2].line == t.line {
             let of = &self.toks[i - 2];
             if self.var_at(&of.text, t.line).is_none() {
+                if let Some(m) = self.user_module(&of.text) {
+                    return self.named(&join_name(m, name));
+                }
                 if let Some(s) = STD.iter().find(|s| s.0 == of.text && s.1 == name) {
                     return plain(s.2.to_string(), s.3);
                 }
@@ -610,27 +678,29 @@ impl Doc {
             }
             if let Some(ty) = self.chain_type(i - 2) {
                 if let Some(f) = self.fields(&ty).iter().find(|f| f.name == name) {
-                    let own = !ty.to_string().contains('.');
-                    return Some(Meaning { code: format!("{} {name}", f.ty), note: format!("A field of `{ty}`."), line: own.then_some(f.line) });
+                    let line = (f.line < STD_LINE).then_some(f.line);
+                    return Some(Meaning { code: format!("{} {name}", f.ty), note: format!("A field of `{ty}`."), line });
                 }
                 if let Some((_, sig)) = methods_of(&ty).into_iter().find(|m| m.0 == name) {
                     return plain(sig, &format!("On `{ty}`."));
                 }
+                if let Some(r) = self.method_routine(&ty, name) {
+                    return self.named(&r.name);
+                }
             }
-            return self.routine(name).map(routine); // x.f(y) is f(x, y)
+            return self.named(&self.full(name)); // `x` is something longer
         }
         if let Some(v) = self.var_at(name, t.line) {
             let code = format!("{}{} {name}", if v.mutable { "mut " } else { "" }, v.ty);
             return Some(Meaning { code, note: if v.param { "A parameter.".into() } else { String::new() }, line: Some(v.line) });
         }
-        if let Some(r) = self.routine(name) {
-            return Some(routine(r));
+        if let Some(m) = self.named(&self.full(name)) {
+            return Some(m);
         }
-        if let Some(d) = self.user_types().find(|d| d.name == name) {
-            return Some(decl(d));
-        }
-        if let Some((d, v)) = self.variant(name) {
-            return Some(Meaning { code: doc::type_text(d), note: format!("A case of `{}`.", d.name), line: Some(v.line) });
+        if let Some(m) = self.user_module(name) {
+            let f = self.prog.as_ref()?.files.iter().position(|f| f.module == m)?;
+            let note = self.prog.as_ref().map_or(String::new(), |p| format!("In `{}`.", p.files[f].name));
+            return Some(Meaning { code: format!("mod {m}"), note, line: Some(f * FILE_LINES + 1) });
         }
         let b = BUILTINS.iter().find(|b| b.0 == name)?;
         plain(b.1.to_string(), b.2)
@@ -692,8 +762,16 @@ impl Doc {
         let Some(i) = self.token_at(line, col) else { return Value::Null };
         let Some(at) = self.meaning(i).and_then(|m| m.line) else { return Value::Null };
         let name = &self.toks[i].text;
-        let (a, b) = self.toks.iter().find(|t| t.line + 1 == at && &t.text == name).map_or((0, 0), |t| (t.start, t.end));
-        json!({ "uri": uri, "range": range(at - 1, a, b) })
+        let find = |toks: &[Tok], at: usize| {
+            let (a, b) = toks.iter().find(|t| t.line + 1 == at && &t.text == name).map_or((0, 0), |t| (t.start, t.end));
+            range(at - 1, a, b)
+        };
+        let (file, line) = (at / FILE_LINES, at % FILE_LINES);
+        if file == 0 {
+            return json!({ "uri": uri, "range": find(&self.toks, line) });
+        }
+        let Some(f) = self.prog.as_ref().and_then(|p| p.files.get(file)) else { return Value::Null };
+        json!({ "uri": uri_of(&f.path), "range": find(&scan(&f.text), line) })
     }
 
     fn symbols(&self) -> Value {
@@ -701,6 +779,7 @@ impl Doc {
         let lines = self.lines();
         let end_of = |start: usize| (start..lines.len()).find(|&n| lines[n].starts_with('}')).unwrap_or(start);
         let item = |name: &str, kind: usize, line: usize, detail: String| {
+            let name = split_name(name).1;
             let l = line - 1;
             let end = if lines.get(l).is_some_and(|t| t.contains('}') || t.contains('=')) { l } else { end_of(l) };
             let (a, b) = self.toks.iter().find(|t| t.line == l && t.text == name).map_or((0, 0), |t| (t.start, t.end));
@@ -710,8 +789,8 @@ impl Doc {
                 "selectionRange": range(l, a, b),
             })
         };
-        let mut out: Vec<(usize, Value)> = p.routines.iter().map(|r| (r.line, item(&r.name, 12, r.line, doc::signature(r)))).collect();
-        for d in p.types.iter().filter(|d| !d.name.contains('.')) {
+        let mut out: Vec<(usize, Value)> = p.routines.iter().filter(|r| r.line < FILE_LINES).map(|r| (r.line, item(&r.name, 12, r.line, doc::signature(r)))).collect();
+        for d in p.types.iter().filter(|d| d.line < FILE_LINES) {
             let kind = if matches!(d.kind, TypeDeclKind::Union(_)) { 10 } else { 23 };
             out.push((d.line, item(&d.name, kind, d.line, String::new())));
         }
@@ -747,8 +826,23 @@ impl Doc {
                     self.fields(&ty).iter().for_each(|f| add(&f.name, 5, &format!("{} {}", f.ty, f.name)));
                     methods_of(&ty).iter().for_each(|(n, s)| add(n, 2, s));
                     for r in self.prog.iter().flat_map(|p| &p.routines) {
-                        if r.params.first().is_some_and(|p| p.ty == ty) {
-                            add(&r.name, 2, &doc::signature(r));
+                        let short = split_name(&r.name).1;
+                        if self.method_routine(&ty, short).is_some_and(|m| std::ptr::eq(m, r)) && self.usable(&r.name, r.public) {
+                            add(short, 2, &doc::signature(r));
+                        }
+                    }
+                }
+                None if self.user_module(&of.text).is_some() => {
+                    let module = self.user_module(&of.text).unwrap_or_default();
+                    let Some(p) = &self.prog else { return json!([]) };
+                    let of_it = |full: &str| split_name(full).0 == module;
+                    for r in p.routines.iter().filter(|r| r.public && of_it(&r.name)) {
+                        add(split_name(&r.name).1, 3, &doc::signature(r));
+                    }
+                    for d in p.types.iter().filter(|d| d.public && of_it(&d.name)) {
+                        add(split_name(&d.name).1, 22, "type");
+                        if let TypeDeclKind::Union(vs) = &d.kind {
+                            vs.iter().for_each(|v| add(&v.name, 20, &d.name));
                         }
                     }
                 }
@@ -770,17 +864,20 @@ impl Doc {
                 }
             }
         }
-        for r in self.prog.iter().flat_map(|p| &p.routines) {
-            add(&r.name, 3, &doc::signature(r));
+        let own = |full: &str, line: usize| line < STD_LINE && self.full(split_name(full).1) == full;
+        for r in self.prog.iter().flat_map(|p| &p.routines).filter(|r| own(&r.name, r.line)) {
+            add(split_name(&r.name).1, 3, &doc::signature(r));
         }
-        for d in self.user_types().filter(|d| !d.name.contains('.')) {
-            add(&d.name, 22, "type");
+        for d in self.user_types().filter(|d| own(&d.name, d.line)) {
+            add(split_name(&d.name).1, 22, "type");
             if let TypeDeclKind::Union(vs) = &d.kind {
                 vs.iter().for_each(|v| add(&v.name, 20, &d.name));
             }
         }
-        for i in self.prog.iter().flat_map(|p| &p.imports) {
-            i.path.last().into_iter().for_each(|m| add(m, 9, "module"));
+        if let Some(f) = self.file() {
+            let mut names: Vec<&String> = f.std.iter().chain(f.users.keys()).collect();
+            names.sort();
+            names.iter().for_each(|m| add(m, 9, "module"));
         }
         BUILTINS.iter().for_each(|b| add(b.0, 3, b.1));
         KEYWORDS.iter().for_each(|k| add(k, 14, "keyword"));
@@ -793,6 +890,39 @@ impl Doc {
 
 fn range(line: usize, a: usize, b: usize) -> Value {
     json!({ "start": { "line": line, "character": a }, "end": { "line": line, "character": b } })
+}
+
+/// `file:///a%20b.rn` -> `/a b.rn`
+fn path_of(uri: &str) -> PathBuf {
+    let rest = uri.strip_prefix("file://").unwrap_or(uri).as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        let hex = rest.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(b) if rest[i] == b'%' => {
+                out.push(b);
+                i += 3;
+            }
+            _ => {
+                out.push(rest[i]);
+                i += 1;
+            }
+        }
+    }
+    PathBuf::from(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn uri_of(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for b in load::canonical(path).to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out += &format!("%{b:02X}");
+        }
+    }
+    out
 }
 
 // ---------- the protocol ----------
@@ -823,10 +953,27 @@ fn read_message(input: &mut impl BufRead) -> Option<Value> {
 #[derive(Default)]
 struct Server {
     docs: HashMap<String, Doc>,
+    open: load::Open,
     shutdown: bool,
 }
 
 impl Server {
+    /// A change in one file can matter to every open one.
+    fn refresh(&mut self) -> Vec<Value> {
+        let mut uris: Vec<&String> = self.docs.keys().collect();
+        uris.sort();
+        let uris: Vec<String> = uris.into_iter().cloned().collect();
+        uris.iter()
+            .map(|uri| {
+                let path = path_of(uri);
+                let doc = self.docs.get_mut(uri).expect("listed");
+                let text = self.open.get(&load::canonical(&path)).cloned().unwrap_or_default();
+                doc.update(&path, text, &self.open);
+                publish(uri, doc.diagnostics())
+            })
+            .collect()
+    }
+
     /// Handle one message; returns the messages to send back.
     fn handle(&mut self, msg: &Value) -> Vec<Value> {
         let method = msg["method"].as_str().unwrap_or("");
@@ -860,13 +1007,16 @@ impl Server {
                     _ => p["contentChanges"].as_array().and_then(|c| c.last()).and_then(|c| c["text"].as_str()),
                 };
                 let Some(text) = text else { return Vec::new() };
-                let doc = self.docs.entry(uri.clone()).or_default();
-                doc.update(text.to_string());
-                return vec![publish(&uri, doc.diagnostics())];
+                self.docs.entry(uri.clone()).or_default();
+                self.open.insert(load::canonical(&path_of(&uri)), text.to_string());
+                return self.refresh();
             }
             "textDocument/didClose" => {
                 self.docs.remove(&uri);
-                return vec![publish(&uri, json!([]))];
+                self.open.remove(&load::canonical(&path_of(&uri)));
+                let mut out = vec![publish(&uri, json!([]))];
+                out.extend(self.refresh());
+                return out;
             }
             "textDocument/hover" => doc.map_or(Value::Null, |d| d.hover(line, col)),
             "textDocument/definition" => doc.map_or(Value::Null, |d| d.definition(&uri, line, col)),
@@ -942,7 +1092,7 @@ rn main {
 
     fn doc(src: &str) -> Doc {
         let mut d = Doc::default();
-        d.update(src.to_string());
+        d.update(Path::new("x.rn"), src.to_string(), &load::Open::new());
         d
     }
 
@@ -1013,7 +1163,7 @@ rn main {
     fn completion_survives_broken_code() {
         let mut d = doc(SRC);
         let broken = SRC.replace("io.out(job.describe(2))", "job.");
-        d.update(broken.clone());
+        d.update(Path::new("x.rn"), broken.clone(), &load::Open::new());
         assert!(!d.diags.is_empty());
         let labels = |l, c| {
             let v = d.completion(l, c);
@@ -1034,6 +1184,44 @@ rn main {
         }
     }
 
+    #[test]
+    fn several_files() {
+        let dir = std::env::temp_dir().join(format!("routine lsp {}", std::process::id()));
+        std::fs::create_dir_all(dir.join("shop")).unwrap();
+        let cart = "mod cart\n\npub type Item {\n    i64 price\n}\n\n## Adds up.\npub rn total([]Item items) <- i64 {\n    return len(items)\n}\n\npub rn twice(Item i) <- i64 {\n    return i.price * 2 + hidden()\n}\n\nrn hidden <- i64 {\n    return 1\n}\n";
+        let main = "mod main\n\nimport std.io\nimport shop.cart\n\nrn main {\n    i = cart.Item(price: 2)\n    io.out(\"${cart.total([i])} ${i.twice()}\")\n}\n";
+        std::fs::write(dir.join("shop/cart.rn"), cart).unwrap();
+        std::fs::write(dir.join("main.rn"), main).unwrap();
+        let (mu, cu) = (uri_of(&dir.join("main.rn")), uri_of(&dir.join("shop/cart.rn")));
+        assert!(mu.contains("routine%20lsp") && path_of(&mu) == load::canonical(&dir.join("main.rn")));
+        let mut s = Server::default();
+        let mut open = |uri: &str, text: &str| {
+            s.handle(&json!({ "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri, "text": text } } }))
+        };
+        assert_eq!(open(&mu, main)[0]["params"]["diagnostics"], json!([]));
+        // Unsaved text in one file shows up in the other.
+        let out = open(&cu, &cart.replace("    return 1", "    x = 1\n    return 1"));
+        let of = |uri: &str| out.iter().find(|m| m["params"]["uri"] == uri).unwrap()["params"]["diagnostics"].clone();
+        assert_eq!(of(&cu)[0]["message"], "`x` is never used");
+        assert_eq!(of(&mu)[0]["message"], "error in shop/cart.rn line 17: `x` is never used");
+        assert_eq!(of(&mu)[0]["range"]["start"]["line"], 3);
+        open(&cu, cart);
+        let d = &s.docs[&mu];
+        let (l, c) = at(main, "total", 0);
+        let h = d.hover(l, c).to_string();
+        assert!(h.contains("pub rn shop.cart.total") && h.contains("Adds up."), "{h}");
+        assert_eq!(d.definition(&mu, l, c), json!({ "uri": cu, "range": range(7, 7, 12) }));
+        let (l, c) = at(main, "twice", 0);
+        assert_eq!(d.definition(&mu, l, c), json!({ "uri": cu, "range": range(11, 7, 12) }));
+        let labels = |l, c| d.completion(l, c).as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let (l, c) = at(main, "total", 0);
+        assert_eq!(labels(l, c), ["total", "twice", "Item"]);
+        let (l, c) = at(main, "twice", 0);
+        assert_eq!(labels(l, c), ["price", "twice"]);
+        assert_eq!(s.docs[&cu].symbols().as_array().unwrap().len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Typing a file character by character must never crash or misbehave.
     #[test]
     fn every_prefix_is_handled() {
@@ -1042,7 +1230,7 @@ rn main {
         let ends: Vec<usize> = all.char_indices().map(|(i, _)| i).collect();
         for end in ends {
             let text = &all[..end];
-            d.update(text.to_string());
+            d.update(Path::new("x.rn"), text.to_string(), &load::Open::new());
             d.semantic_tokens();
             d.symbols();
             d.diagnostics();

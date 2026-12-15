@@ -1,0 +1,19 @@
+mod money
+
+import shop.cart
+
+pub rn double(Cents c) <- Cents {
+    return Cents(n: c.n * 2)
+}
+
+rn pad(i64 n) <- str {
+    if n < 10 {
+        return "0$n"
+    }
+    return "$n"
+}
+
+## Modules may import each other.
+pub rn of(cart.Item i) <- Cents {
+    return Cents(n: i.price)
+}

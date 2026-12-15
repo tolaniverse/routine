@@ -1,0 +1,5 @@
+mod head
+
+pub rn of([]str xs) <- str {
+    return xs[0]
+}

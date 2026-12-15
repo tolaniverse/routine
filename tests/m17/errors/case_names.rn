@@ -1,0 +1,9 @@
+import std.io
+import bank
+
+rn main {
+    match bank.status() {
+        bank.Good -> io.out("good")      # error: write a union's cases without their module: `Good`, not `bank.Good`
+        _         -> {}
+    }
+}

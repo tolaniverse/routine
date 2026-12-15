@@ -1,0 +1,9 @@
+# expect-crash: index out of bounds (list/head.rn line 4)
+mod main
+
+import std.io
+import list.head
+
+rn main {
+    io.out(head.of([]))
+}

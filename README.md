@@ -78,6 +78,7 @@ See [tests/README.md](tests/README.md).
 | 14 | `f64` and `map[K, V]`, also in JSON | Done (16 tests) |
 | 15 | Fixes from bug hunting: name clashes with C, characters in `${...}`, nested options in `match`, file checks that links could escape, slow loops with large state | Done (11 tests) |
 | 16 | Ping, ICMP probes, network interfaces; installable with cargo | Done (6 tests) |
+| 17 | Programs of several files: modules, `pub`, imports | Done (11 tests) |
 
 ## Editors
 
@@ -107,6 +108,7 @@ cargo run -- run examples/github.rn            # call a JSON API
 cargo run -- run examples/netcheck.rn          # check a host layer by layer
 cargo run -- run examples/traceroute.rn github.com
 cargo run -- run examples/interfaces.rn
+cargo run -- run examples/uptime/main.rn       # a program of several files
 cargo run -- doc examples/filesize.rn --run   # docs, capabilities, measurements
 ```
 

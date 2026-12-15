@@ -55,6 +55,13 @@ pub fn emit(prog: &Program) -> String {
     c.push_str(&em.wrappers);
     c.push_str(&em.lifted);
     c.push_str(&em.out);
+    if prog.files.len() > 1 {
+        let names: Vec<String> = prog.files.iter().map(|f| c_quoted(&f.name)).collect();
+        writeln!(c, "static const char *const files[] = {{{}}};", names.join(", ")).unwrap();
+        c.push_str("const rt_file_names rt_files = {files, (int)(sizeof files / sizeof *files)};\n\n");
+    } else {
+        c.push_str("const rt_file_names rt_files = {NULL, 0};\n\n");
+    }
     write!(c, "int main(int argc, char **argv) {{\n    rt_init(argc, argv);\n{main_call}    return 0;\n}}\n").unwrap();
     c
 }
@@ -155,8 +162,8 @@ fn ctype_simple(t: &Type) -> &'static str {
     }
 }
 
-/// A C `rt_str` literal holding exactly the UTF-8 bytes of `s`.
-fn c_str(s: &str) -> String {
+/// A C string literal holding exactly the UTF-8 bytes of `s`.
+fn c_quoted(s: &str) -> String {
     let mut lit = String::new();
     for b in s.bytes() {
         match b {
@@ -167,7 +174,11 @@ fn c_str(s: &str) -> String {
             _ => write!(lit, "\\{:03o}", b).unwrap(),
         }
     }
-    format!("RT_STR(\"{}\", {})", lit, s.len())
+    format!("\"{lit}\"")
+}
+
+fn c_str(s: &str) -> String {
+    format!("RT_STR({}, {})", c_quoted(s), s.len())
 }
 
 #[derive(Clone, Default)]
@@ -318,7 +329,7 @@ impl<'a> Emitter<'a> {
             }
             v.join(", ")
         };
-        format!("static {} rn_{}({})", self.ct(ret), name, ps)
+        format!("static {} rn_{}({})", self.ct(ret), c_ident(name), ps)
     }
 
     // ---------- output ----------
@@ -978,7 +989,7 @@ impl<'a> Emitter<'a> {
                         atoms.push(format!("s->a{i}"));
                     }
                     call_expr = match res {
-                        CallRes::Routine(name) => format!("rn_{name}({})", atoms.join(", ")),
+                        CallRes::Routine(name) => format!("rn_{}({})", c_ident(name), atoms.join(", ")),
                         _ => {
                             let Type::Func(ps, r, _) = concrete(&callee.ty) else { unreachable!() };
                             let rc = self.ct(&r);
@@ -1004,7 +1015,7 @@ impl<'a> Emitter<'a> {
                         fields.push((format!("a{}", i + 1), ty, at));
                         atoms.push(format!("s->a{}", i + 1));
                     }
-                    call_expr = format!("rn_{name}({})", atoms.join(", "));
+                    call_expr = format!("rn_{}({})", c_ident(name), atoms.join(", "));
                 }
                 _ => unreachable!("checker only allows routine calls in spawn"),
             }
@@ -1362,7 +1373,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn routine_ref(&mut self, name: &str) -> String {
-        let wrapper = format!("rnw_{name}");
+        let wrapper = format!("rnw_{}", c_ident(name));
         if self.wrapper_done.insert(wrapper.clone()) {
             let (params, ret) = self.sigs[name].clone();
             let rc = self.ct(&ret);
@@ -1373,7 +1384,7 @@ impl<'a> Emitter<'a> {
                 write!(ps, ", {pc} v_{}", p.name).unwrap();
                 call_args.push(format!("v_{}", p.name));
             }
-            let call = format!("rn_{name}({})", call_args.join(", "));
+            let call = format!("rn_{}({})", c_ident(name), call_args.join(", "));
             let body = if ret == Type::Void { format!("{call};") } else { format!("return {call};") };
             writeln!(self.wrappers, "static {rc} {wrapper}({ps}) {{ (void)env_; {body} }}\n").unwrap();
         }
@@ -2294,7 +2305,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn direct_call(&mut self, name: &str, ty: &Type, atoms: &[String]) -> String {
-        let call = format!("rn_{name}({})", atoms.join(", "));
+        let call = format!("rn_{}({})", c_ident(name), atoms.join(", "));
         if *ty == Type::Void {
             self.line(&format!("{call};"));
             String::new()

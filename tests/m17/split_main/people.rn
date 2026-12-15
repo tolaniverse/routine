@@ -1,0 +1,9 @@
+mod main
+
+type Person {
+    str name
+}
+
+rn greet(Person p) <- str {
+    return "Hello, ${p.name}! (${len(p.name)})"
+}

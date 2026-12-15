@@ -1,0 +1,14 @@
+# expect-output:
+# another program in the same folder
+mod main
+
+import std.io
+
+## `main.rn` has its own `rn main`, so it isn't part of this one.
+rn main {
+    io.out(text())
+}
+
+rn text <- str {
+    return "another program in the same folder"
+}

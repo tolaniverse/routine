@@ -1,0 +1,29 @@
+mod main
+
+import std.io
+import files.store
+
+rn pure_look <- str | error {
+    return store.load("notes.txt")      # error: calling `files.store.load` needs `fs.read("./data")`
+}
+
+rn too_narrow <- str | error uses fs.read("./other") {
+    return store.load("notes.txt")      # error: which `too_narrow` doesn't have
+}
+
+rn passes_it_on <- str | error {
+    f = store.load
+    return f("notes.txt")               # error: calling this routine value needs
+}
+
+rn method(store.Note n) <- void | error {
+    n.save()?                           # error: needs `fs.write("./data")`
+}
+
+rn fine <- str | error uses fs.read("./data") {
+    return store.load("notes.txt")
+}
+
+rn main <- void | error {
+    io.out(fine()?)
+}

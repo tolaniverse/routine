@@ -1,0 +1,6 @@
+import std.io
+import Bank            # error: unknown module `Bank`
+
+rn main {
+    io.out("x")
+}

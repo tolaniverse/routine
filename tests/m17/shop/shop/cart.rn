@@ -1,0 +1,48 @@
+mod cart
+
+import shop.money
+
+pub type Item {
+    str name
+    i64 price = one()
+}
+
+pub type Card {
+    str last
+}
+
+pub type State = Open | Paid(Card by)
+
+rn one <- i64 {
+    return 1
+}
+
+pub rn label(Card c) <- str {
+    return "card ${c.last}"
+}
+
+pub rn is_cheap(Item i) <- bool {
+    return i.price < 300
+}
+
+pub rn total([]Item items) <- money.Cents {
+    mut sum = 0
+    for i in items {
+        sum = sum + i.price
+    }
+    return money.Cents(n: sum)
+}
+
+pub rn count([]Item items, rn(Item) <- bool want) <- i64 {
+    mut n = 0
+    for i in items {
+        if want(i) {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+pub rn overflow(i64 n) <- i64 {
+    return n + one()
+}

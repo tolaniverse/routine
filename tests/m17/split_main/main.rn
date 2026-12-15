@@ -1,0 +1,9 @@
+# expect-output:
+# Hello, Ada! (3)
+mod main
+
+import std.io
+
+rn main {
+    io.out(greet(Person(name: "Ada")))
+}

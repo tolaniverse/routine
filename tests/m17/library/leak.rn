@@ -1,0 +1,17 @@
+mod leak
+
+type Inner {
+    i64 n
+}
+
+pub type Outer {
+    []Inner all                     # error: `Outer` is `pub`, but its type `Inner` isn't
+}
+
+pub rn get <- Inner | none {        # error: `get` is `pub`, but its type `Inner` isn't
+    return none
+}
+
+rn fine(Inner i) <- i64 {
+    return i.n
+}

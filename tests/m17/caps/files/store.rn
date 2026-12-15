@@ -1,0 +1,15 @@
+mod store
+
+import std.fs
+
+pub type Note {
+    str text
+}
+
+pub rn load(str name) <- str | error uses fs.read("./data") {
+    return fs.read("./data/$name")
+}
+
+pub rn save(Note n) <- void | error uses fs.write("./data") {
+    return fs.write("./data/note.txt", n.text)
+}

@@ -89,10 +89,8 @@ fn run_one(file: &Path, out_dir: &Path) -> Outcome {
         );
     }
 
-    let built = compiler::build(file, out_dir);
-
     if !expect.errors.is_empty() {
-        let diags = match built {
+        let diags = match compiler::check(file) {
             Ok(_) => return Outcome::Fail("expected a compile error, but it compiled".into()),
             Err(BuildFailure::Tool(msg)) => return Outcome::Fail(msg),
             Err(BuildFailure::Compile(diags)) => diags,
@@ -101,7 +99,7 @@ fn run_one(file: &Path, out_dir: &Path) -> Outcome {
         for (line, msg) in &expect.errors {
             let found = diags
                 .iter()
-                .any(|d| d.line == *line && d.message.contains(msg.as_str()));
+                .any(|d| d.file.is_none() && d.line == *line && d.message.contains(msg.as_str()));
             if !found {
                 problems.push(format!("expected on line {line}: {msg}"));
             }
@@ -113,7 +111,7 @@ fn run_one(file: &Path, out_dir: &Path) -> Outcome {
         return Outcome::Fail(format!("{}\n{}", problems.join("\n"), got.join("\n")));
     }
 
-    let binary = match built {
+    let binary = match compiler::build(file, out_dir) {
         Ok(b) => b,
         Err(failure) => return Outcome::Fail(format!("expected to compile, but:\n{failure}")),
     };
@@ -200,6 +198,11 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
             }
             collect(&path, files);
         } else if path.extension().is_some_and(|e| e == "rn") {
+            // Parts of other tests: no `rn main`, and nothing to expect.
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            if !crate::load::header(&text).1 && !text.contains("# expect-") && !text.contains("# error:") {
+                continue;
+            }
             files.push(path);
         }
     }

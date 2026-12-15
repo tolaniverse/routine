@@ -1,0 +1,5 @@
+mod main
+
+rn unused_helper <- i64 {
+    return 1
+}

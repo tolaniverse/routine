@@ -1,0 +1,9 @@
+import std.io
+
+rn size(net.Addr a) <- i64 {      # error: `net` is not imported
+    return a.port
+}
+
+rn main {
+    io.out("x")
+}

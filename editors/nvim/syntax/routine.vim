@@ -1,7 +1,7 @@
 " Routine: colors that work without the language server.
 if exists("b:current_syntax") | finish | endif
 
-syn keyword routineKeyword mod import rn return type with uses mut as
+syn keyword routineKeyword mod import pub rn return type with uses mut as
 syn keyword routineConditional if else match
 syn keyword routineRepeat for in break continue
 syn keyword routineConcurrency spawn first inbox restart

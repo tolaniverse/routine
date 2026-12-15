@@ -1,8 +1,10 @@
 //! Routine compiler: `.rn` source -> C -> native binary.
 //!
-//! Pipeline (to be built milestone by milestone):
-//!   lex -> parse -> check (types, mut, unused, capabilities) -> emit C -> clang
+//! Pipeline: load every file (lex, parse) -> check (types, mut, unused,
+//! capabilities) -> emit C -> clang
 
+use crate::ast::Program;
+use crate::load;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,12 +12,23 @@ use std::process::Command;
 /// A compile error pointing at a source line (1-based).
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
+    /// `None` for the file the compiler was asked about.
+    pub file: Option<PathBuf>,
     pub line: usize,
     pub message: String,
 }
 
+impl Diagnostic {
+    pub fn new(line: usize, message: impl Into<String>) -> Diagnostic {
+        Diagnostic { file: None, line, message: message.into() }
+    }
+}
+
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(file) = &self.file {
+            write!(f, "{} ", file.display())?;
+        }
         write!(f, "line {}: {}", self.line, self.message)
     }
 }
@@ -46,14 +59,12 @@ impl fmt::Display for BuildFailure {
     }
 }
 
-/// Translate Routine source into C source.
-pub fn compile_to_c(source: &str) -> Result<String, Vec<Diagnostic>> {
-    let mut program = crate::parser::parse(source).map_err(|d| vec![d])?;
-    let diags = crate::check::check(&mut program);
-    if !diags.is_empty() {
-        return Err(diags);
-    }
-    Ok(crate::emit::emit(&program))
+/// Read, parse and check a program, or a module on its own.
+pub fn check(file: &Path) -> Result<Program, BuildFailure> {
+    let mut prog = load::load(file, &load::Open::new())
+        .map_err(|e| BuildFailure::Tool(format!("cannot read {}: {e}", file.display())))?;
+    let diags = crate::check::check(&mut prog);
+    if diags.is_empty() { Ok(prog) } else { Err(BuildFailure::Compile(diags)) }
 }
 
 /// `cc` is the system C compiler (Apple clang on macOS). Override with ROUTINE_CC.
@@ -143,9 +154,12 @@ fn runtime(out_dir: &Path) -> Result<(PathBuf, PathBuf), BuildFailure> {
 
 /// Compile `file` into a native binary inside `out_dir`. Returns the binary path.
 pub fn build(file: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
-    let source = std::fs::read_to_string(file)
-        .map_err(|e| BuildFailure::Tool(format!("cannot read {}: {e}", file.display())))?;
-    let c_code = compile_to_c(&source).map_err(BuildFailure::Compile)?;
+    let prog = check(file)?;
+    if prog.library {
+        let what = format!("no `rn main` found; this file is module `{}`, so run the program that imports it", prog.files[0].module);
+        return Err(BuildFailure::Compile(vec![Diagnostic::new(1, what)]));
+    }
+    let c_code = crate::emit::emit(&prog);
 
     let stem = file
         .with_extension("")

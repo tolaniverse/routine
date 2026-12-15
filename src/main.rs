@@ -4,6 +4,7 @@ mod compiler;
 mod doc;
 mod emit;
 mod lexer;
+mod load;
 mod lsp;
 mod netlib;
 mod parser;
@@ -74,10 +75,7 @@ fn usage() -> ExitCode {
 }
 
 fn check(file: &Path) -> ExitCode {
-    let result = std::fs::read_to_string(file)
-        .map_err(|e| compiler::BuildFailure::Tool(format!("cannot read {}: {e}", file.display())))
-        .and_then(|s| compiler::compile_to_c(&s).map_err(compiler::BuildFailure::Compile));
-    match result {
+    match compiler::check(file) {
         Ok(_) => ExitCode::SUCCESS,
         Err(failure) => {
             eprintln!("{failure}");

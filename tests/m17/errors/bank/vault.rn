@@ -1,0 +1,5 @@
+mod vault
+
+pub rn size <- i64 {
+    return 1
+}

@@ -7,7 +7,7 @@ use crate::netlib;
 use std::collections::{HashMap, HashSet};
 
 /// Standard modules that exist, by import path -> short name.
-const STD_MODULES: &[(&str, &str)] =
+pub const STD_MODULES: &[(&str, &str)] =
     &[("std.io", "io"), ("std.fs", "fs"), ("std.net", "net"), ("std.proc", "proc"), ("std.env", "env"), ("std.json", "json")];
 
 const CAN_FAIL: &str = "this can fail; handle the error with `catch` or `?`";
@@ -58,12 +58,22 @@ struct ClosureCtx {
     captures: Vec<(String, Type)>,
 }
 
+struct FileNames {
+    module: String,
+    std: HashSet<String>,
+    users: HashMap<String, String>,
+}
+
 struct Checker {
     sigs: HashMap<String, Sig>,
     structs: HashMap<String, Vec<FieldInfo>>,
     unions: HashMap<String, Vec<VariantInfo>>,
     variants: HashMap<String, (String, u32)>,
-    modules: HashSet<String>,
+    /// Names that other modules may use.
+    public: HashSet<String>,
+    /// What each file imports, and which one is being checked.
+    files: Vec<FileNames>,
+    file: usize,
     scopes: Vec<Vec<Var>>,
     closures: Vec<ClosureCtx>,
     caps: Vec<CapCtx>,
@@ -74,12 +84,25 @@ struct Checker {
 }
 
 pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
+    let mut diags = std::mem::take(&mut prog.problems);
+    if !prog.broken {
+        diags.extend(check_names(prog));
+    }
+    diags.sort_by_key(|d| d.line);
+    diags.dedup_by(|a, b| a.line == b.line && a.message == b.message);
+    prog.locate(&mut diags);
+    diags
+}
+
+fn check_names(prog: &mut Program) -> Vec<Diagnostic> {
     let mut ck = Checker {
         sigs: HashMap::new(),
         structs: HashMap::new(),
         unions: HashMap::new(),
         variants: HashMap::new(),
-        modules: HashSet::new(),
+        public: HashSet::new(),
+        files: prog.files.iter().map(|f| FileNames { module: f.module.clone(), std: f.std.clone(), users: f.users.iter().map(|(k, v)| (k.clone(), v.0.clone())).collect() }).collect(),
+        file: 0,
         scopes: Vec::new(),
         closures: Vec::new(),
         caps: Vec::new(),
@@ -87,16 +110,6 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
         ret: Type::Void,
         diags: Vec::new(),
     };
-
-    for imp in &prog.imports {
-        let path = imp.path.join(".");
-        match STD_MODULES.iter().find(|(p, _)| *p == path) {
-            Some((_, short)) => {
-                ck.modules.insert(short.to_string());
-            }
-            None => ck.error(imp.line, format!("unknown module `{path}`")),
-        }
-    }
 
     ck.collect_types(prog);
 
@@ -107,9 +120,22 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
         }
         let sig = Sig { params: r.params.iter().map(|p| p.ty.clone()).collect(), ret: r.ret.clone(), caps: r.caps() };
         ck.sigs.insert(r.name.clone(), sig);
+        if r.public {
+            ck.public.insert(r.name.clone());
+        }
     }
 
+    for (name, line) in &prog.refs {
+        ck.enter(*line);
+        ck.visible(name, *line);
+    }
+    ck.check_public(prog);
+
     for r in &prog.routines {
+        ck.enter(r.line);
+        if split_name(&r.name).1 == "main" && r.name != "main" {
+            ck.error(r.line, "only the program's own files can have `rn main`");
+        }
         for p in &r.params {
             ck.valid_type(&p.ty, r.line, false);
         }
@@ -117,6 +143,7 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
     }
 
     match prog.routines.iter().find(|r| r.name == "main") {
+        None if prog.library => {}
         None => ck.error(1, "no `rn main` found"),
         Some(m) => {
             if !m.params.is_empty() {
@@ -132,11 +159,10 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
     ck.check_defaults(prog);
 
     for r in &mut prog.routines {
+        ck.enter(r.line);
         ck.routine(r);
     }
 
-    ck.diags.sort_by_key(|d| d.line);
-    ck.diags.dedup_by(|a, b| a.line == b.line && a.message == b.message);
     ck.diags
 }
 
@@ -185,18 +211,137 @@ fn fits_into(got: &Type, want: &Type) -> bool {
     false
 }
 
+/// Every struct and union a type mentions.
+fn names_in(t: &Type, out: &mut Vec<String>) {
+    match t {
+        Type::Named(n) => out.push(n.clone()),
+        Type::Maybe { inner: x, .. } | Type::List(x) | Type::Inbox(x) => names_in(x, out),
+        Type::Map(k, v) => {
+            names_in(k, out);
+            names_in(v, out);
+        }
+        Type::Func(ps, r, _) => {
+            ps.iter().for_each(|p| names_in(p, out));
+            names_in(r, out);
+        }
+        _ => {}
+    }
+}
+
 impl Checker {
     fn error(&mut self, line: usize, message: impl Into<String>) {
-        self.diags.push(Diagnostic { line, message: message.into() });
+        self.diags.push(Diagnostic::new(line, message));
+    }
+
+    // ---------- modules ----------
+
+    /// Names now mean what they mean in the file of this line.
+    fn enter(&mut self, line: usize) {
+        self.file = line / FILE_LINES;
+    }
+
+    fn here(&self) -> &str {
+        self.files.get(self.file).map_or("", |f| f.module.as_str())
+    }
+
+    /// The full name of something in the current module. Names that are
+    /// already full (they contain a `.`) stay as they are.
+    fn full(&self, name: &str) -> String {
+        if name.contains('.') { name.to_string() } else { join_name(self.here(), name) }
+    }
+
+    fn has_std(&self, module: &str) -> bool {
+        self.files.get(self.file).is_some_and(|f| f.std.contains(module))
+    }
+
+    /// The module a name stands for, unless a variable has that name.
+    fn user_module(&self, e: &Expr) -> Option<String> {
+        let ExprKind::Name(n) = &e.kind else { return None };
+        if self.find(n).is_some() {
+            return None;
+        }
+        self.files.get(self.file)?.users.get(n).cloned()
+    }
+
+    fn exists(&self, full: &str) -> bool {
+        self.sigs.contains_key(full) || self.structs.contains_key(full) || self.unions.contains_key(full) || self.variants.contains_key(full)
+    }
+
+    /// Report the use of another module's private name.
+    fn visible(&mut self, full: &str, line: usize) -> bool {
+        let (module, name) = split_name(full);
+        if module == self.here() || self.public.contains(full) || !self.exists(full) {
+            return true;
+        }
+        let of = self.variants.get(full).map(|(u, _)| split_name(u).1.to_string()).unwrap_or(name.to_string());
+        let msg = format!("`{full}` is private to `{module}`; mark `{of}` with `pub` there to use it here");
+        self.error(line, msg);
+        false
+    }
+
+    /// `cart.total(x)` -> a call of `shop.cart.total`, `cart.Paid` -> its name.
+    /// Returns false if the name can't be used (reported).
+    fn through_module(&mut self, e: &mut Expr) -> bool {
+        let (recv, name) = match &e.kind {
+            ExprKind::Method { recv, name, .. } | ExprKind::Field(recv, name) => (recv, name),
+            _ => return true,
+        };
+        let Some(module) = self.user_module(recv) else { return true };
+        let full = join_name(&module, name);
+        let ok = if self.exists(&full) {
+            self.visible(&full, e.line)
+        } else {
+            self.error(e.line, format!("`{module}` has no `{name}`"));
+            false
+        };
+        let callee = Expr::new(ExprKind::Name(full), e.line);
+        e.kind = match std::mem::replace(&mut e.kind, ExprKind::NoneLit) {
+            ExprKind::Method { args, .. } => ExprKind::Call { callee: Box::new(callee), args, res: CallRes::Unresolved },
+            _ => callee.kind,
+        };
+        if !ok {
+            if let ExprKind::Call { args, .. } = &mut e.kind {
+                for a in args.iter_mut() {
+                    self.expr(&mut a.value, None);
+                }
+            }
+        }
+        ok
+    }
+
+    /// Whoever can use a public name must be able to name its types.
+    fn check_public(&mut self, prog: &Program) {
+        let mut uses: Vec<(&str, &Type, usize)> = Vec::new();
+        for r in prog.routines.iter().filter(|r| r.public) {
+            uses.extend(r.params.iter().map(|p| (r.name.as_str(), &p.ty, r.line)));
+            uses.push((&r.name, &r.ret, r.line));
+        }
+        for d in prog.types.iter().filter(|d| d.public) {
+            match &d.kind {
+                TypeDeclKind::Struct(fs) => uses.extend(fs.iter().map(|f| (d.name.as_str(), &f.ty, f.line))),
+                TypeDeclKind::Union(vs) => {
+                    uses.extend(vs.iter().flat_map(|v| v.fields.iter().map(|p| (d.name.as_str(), &p.ty, v.line))));
+                }
+            }
+        }
+        for (name, ty, line) in uses {
+            let module = split_name(name).0;
+            let mut named = Vec::new();
+            names_in(ty, &mut named);
+            for t in named {
+                if !module.is_empty() && split_name(&t).0 == module && self.exists(&t) && !self.public.contains(&t) {
+                    let (n, t) = (split_name(name).1, split_name(&t).1);
+                    self.error(line, format!("`{n}` is `pub`, but its type `{t}` isn't; mark `{t}` with `pub` too"));
+                }
+            }
+        }
     }
 
     fn name_taken(&self, name: &str) -> bool {
-        self.sigs.contains_key(name)
-            || self.structs.contains_key(name)
-            || self.unions.contains_key(name)
-            || self.variants.contains_key(name)
-            || Type::from_name(name).is_some()
-            || ["checked", "wrap", "len", "sleep", "after"].contains(&name)
+        let short = split_name(name).1;
+        self.exists(name)
+            || Type::from_name(short).is_some()
+            || ["checked", "wrap", "len", "sleep", "after"].contains(&short)
     }
 
     // ---------- capabilities ----------
@@ -252,6 +397,9 @@ impl Checker {
                 self.error(d.line, format!("`{}` is already declared", d.name));
                 continue;
             }
+            if d.public {
+                self.public.insert(d.name.clone());
+            }
             match &d.kind {
                 TypeDeclKind::Struct(fields) => {
                     let mut infos = Vec::new();
@@ -269,7 +417,8 @@ impl Checker {
                 TypeDeclKind::Union(variants) => {
                     let mut infos = Vec::new();
                     for (tag, v) in variants.iter().enumerate() {
-                        if self.name_taken(&v.name) || v.name == d.name {
+                        let full = join_name(split_name(&d.name).0, &v.name);
+                        if self.name_taken(&full) || full == d.name {
                             self.error(v.line, format!("`{}` is already declared", v.name));
                             // Keep its place, so the other cases' tags stay right.
                             infos.push(VariantInfo { name: v.name.clone(), fields: v.fields.iter().map(|p| p.ty.clone()).collect() });
@@ -280,7 +429,10 @@ impl Checker {
                                 self.error(v.line, format!("field `{}` is declared twice", f.name));
                             }
                         }
-                        self.variants.insert(v.name.clone(), (d.name.clone(), tag as u32));
+                        if d.public {
+                            self.public.insert(full.clone());
+                        }
+                        self.variants.insert(full, (d.name.clone(), tag as u32));
                         infos.push(VariantInfo { name: v.name.clone(), fields: v.fields.iter().map(|p| p.ty.clone()).collect() });
                     }
                     let names = variants.iter().map(|v| (v.wire.as_ref().unwrap_or(&v.name), v.line));
@@ -290,6 +442,10 @@ impl Checker {
             }
         }
         for d in &prog.types {
+            self.enter(d.line);
+            if d.line >= STD_LINE {
+                continue; // fine, and not from a file
+            }
             match &d.kind {
                 TypeDeclKind::Struct(fields) => {
                     for f in fields {
@@ -346,7 +502,7 @@ impl Checker {
                     false
                 }
             }
-            Type::Handle(_) if !self.modules.contains("net") => {
+            Type::Handle(_) if !self.has_std("net") => {
                 self.error(line, format!("`{t}` needs `import std.net`"));
                 false
             }
@@ -422,6 +578,7 @@ impl Checker {
 
     fn check_defaults(&mut self, prog: &mut Program) {
         for d in &mut prog.types {
+            self.enter(d.line);
             if let TypeDeclKind::Struct(fields) = &mut d.kind {
                 for f in fields.iter_mut() {
                     if let Some(def) = &mut f.default {
@@ -1167,6 +1324,10 @@ impl Checker {
 
     fn expr(&mut self, e: &mut Expr, want: Option<&Type>) -> Type {
         let line = e.line;
+        if !self.through_module(e) {
+            e.ty = Type::Error;
+            return Type::Error;
+        }
         let int_want = match want {
             Some(Type::Maybe { inner, .. }) => Some((**inner).clone()),
             Some(t) => Some(t.clone()),
@@ -1221,12 +1382,13 @@ impl Checker {
             }
             ExprKind::Name(name) => {
                 let name = name.clone();
+                let full = self.full(&name);
                 if let Some(t) = self.use_var(&name, line) {
                     t
-                } else if let Some(sig) = self.sigs.get(&name).cloned() {
-                    replace = Some(ExprKind::RoutineRef(name));
+                } else if let Some(sig) = self.sigs.get(&full).cloned() {
+                    replace = Some(ExprKind::RoutineRef(full));
                     Type::Func(sig.params, Box::new(sig.ret), sig.caps)
-                } else if let Some((u, tag)) = self.variants.get(&name).cloned() {
+                } else if let Some((u, tag)) = self.variants.get(&full).cloned() {
                     let nfields = self.unions[&u][tag as usize].fields.len();
                     if nfields > 0 {
                         self.error(line, format!("`{name}` needs {nfields} value(s): `{name}(...)`"));
@@ -1239,10 +1401,10 @@ impl Checker {
                         });
                         Type::Named(u)
                     }
-                } else if self.structs.contains_key(&name) {
+                } else if self.structs.contains_key(&full) {
                     self.error(line, format!("`{name}` is a type; build one with `{name}(field: value)`"));
                     Type::Error
-                } else if self.modules.contains(&name) {
+                } else if self.has_std(&name) || self.files.get(self.file).is_some_and(|f| f.users.contains_key(&name)) {
                     self.error(line, format!("`{name}` is a module"));
                     Type::Error
                 } else {
@@ -1463,7 +1625,7 @@ impl Checker {
             ExprKind::JsonParse(t, text) => {
                 let t = t.clone();
                 self.expect_ty(text, &Type::Str);
-                if !self.modules.contains("json") {
+                if !self.has_std("json") {
                     self.error(line, "`json` is not imported");
                     Type::Error
                 } else if !self.valid_type(&t, line, false) {
@@ -1673,8 +1835,9 @@ impl Checker {
         if let ExprKind::Name(name) = &callee.kind {
             let name = name.clone();
             if self.find(&name).is_none() {
-                if let Some(sig) = self.sigs.get(&name).cloned() {
-                    *res = CallRes::Routine(name.clone());
+                let full = self.full(&name);
+                if let Some(sig) = self.sigs.get(&full).cloned() {
+                    *res = CallRes::Routine(full);
                     self.check_args(&format!("`{name}`"), &sig.params, args, line);
                     self.need_all(&sig.caps, line, &format!("calling `{name}`"));
                     return sig.ret;
@@ -1685,11 +1848,11 @@ impl Checker {
                         return self.conversion(t, args, line);
                     }
                 }
-                if self.structs.contains_key(&name) {
-                    *res = CallRes::Struct(name.clone());
-                    return self.construct(&name, args, line);
+                if self.structs.contains_key(&full) {
+                    *res = CallRes::Struct(full.clone());
+                    return self.construct(&full, args, line);
                 }
-                if let Some((u, tag)) = self.variants.get(&name).cloned() {
+                if let Some((u, tag)) = self.variants.get(&full).cloned() {
                     *res = CallRes::Variant { union: u.clone(), tag };
                     let fields = self.unions[&u][tag as usize].fields.clone();
                     self.check_args(&format!("`{name}`"), &fields, args, line);
@@ -1835,7 +1998,7 @@ impl Checker {
             let m = m.clone();
             let is_std = STD_MODULES.iter().any(|(_, short)| *short == m);
             if is_std && self.find(&m).is_none() {
-                if !self.modules.contains(&m) {
+                if !self.has_std(&m) {
                     self.error(line, format!("`{m}` is not imported"));
                     for a in args.iter_mut() {
                         self.expr(&mut a.value, None);
@@ -2015,11 +2178,19 @@ impl Checker {
                 return rt.clone();
             }
         }
-        if let Some(sig) = self.sigs.get(name).cloned() {
+        // `x.f(y)` is `f(x, y)`: this module's `f`, or else the one that comes
+        // with the type of `x`.
+        let mut places = vec![self.full(name)];
+        if let Type::Named(n) = &rt {
+            places.push(join_name(split_name(n).0, name));
+        }
+        for full in places {
+            let Some(sig) = self.sigs.get(&full).cloned() else { continue };
             if sig.params.first() == Some(&rt) {
-                *res = CallRes::Routine(name.to_string());
+                self.visible(&full, line);
+                *res = CallRes::Routine(full.clone());
                 self.check_args(&format!("`{name}`"), &sig.params[1..], args, line);
-                self.need_all(&sig.caps, line, &format!("calling `{name}`"));
+                self.need_all(&sig.caps, line, &format!("calling `{full}`"));
                 return sig.ret;
             }
         }

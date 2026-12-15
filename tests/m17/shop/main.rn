@@ -1,0 +1,68 @@
+# expect-output:
+# total 7.50 EUR
+# two of them 15.00 EUR
+# paid by card 4242
+# open
+# 2 cheap, 1 big
+# cents: 5.00 EUR 2.50 EUR
+# default 1
+# parsed pen
+# crash: overflow (shop/cart.rn line 47)
+mod main
+
+import std.io
+import std.json
+import shop.cart
+import shop.money
+
+type Order {
+    []cart.Item items
+    cart.State state = cart.Open
+}
+
+## The same name as in `shop.cart`; each module means its own.
+rn total(i64 x) <- i64 {
+    return x
+}
+
+rn show(cart.State s) <- str {
+    match s {
+        Open    -> return "open"
+        Paid(p) -> return "paid by ${p.label()}"
+    }
+}
+
+rn main {
+    pen = cart.Item(name: "pen", price: 250)
+    items = [pen, cart.Item(name: "book", price: 500)]
+    order = Order(items: items)
+    t = cart.total(order.items)
+    io.out("total ${money.text(t)}")
+    io.out("two of them ${t.double().text()}")
+    paid = order with (state: cart.Paid(cart.Card(last: "4242")))
+    io.out(show(paid.state))
+    io.out(show(order.state))
+
+    spawn {
+        cheap = cart.count(items, cart.is_cheap)
+        big = cart.count(items, rn(cart.Item i) <- bool { return not i.is_cheap() })
+    }
+    io.out("${cheap + total(1)} cheap, $big big")
+    prices = items.map(rn(i) -> money.text(money.Cents(n: i.price)))
+    io.out("cents: ${prices[1]} ${prices[0]}")
+    io.out("default ${cart.Item(name: "x").price}")
+
+    got = json.parse[cart.Item]("{\"name\": \"pen\", \"price\": 3}") catch (e) {
+        io.out(e)
+        return
+    }
+    io.out("parsed ${got.name}")
+
+    spawn {
+        n = cart.overflow(9223372036854775807)
+    } catch (e) {
+        io.out(e)
+        return
+    }
+    io.out("no crash? $n")
+}
