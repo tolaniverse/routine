@@ -1,0 +1,28 @@
+{
+  "name": "routine-lang",
+  "displayName": "Routine",
+  "description": "Colors, errors, hover and completion for the Routine language",
+  "version": "0.0.1",
+  "publisher": "tolaniverse",
+  "license": "MIT OR Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/tolaniverse/routine" },
+  "engines": { "vscode": "^1.82.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:routine"],
+  "contributes": {
+    "languages": [
+      { "id": "routine", "aliases": ["Routine"], "extensions": [".rn"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "routine", "scopeName": "source.routine", "path": "./syntaxes/routine.tmLanguage.json" }
+    ],
+    "configuration": {
+      "title": "Routine",
+      "properties": {
+        "routine.path": { "type": "string", "default": "routine", "description": "The `routine` command." }
+      }
+    }
+  },
+  "dependencies": { "vscode-languageclient": "^9.0.1" }
+}

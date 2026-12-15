@@ -76,6 +76,7 @@ stderr contains the text.
 | `m10/` | `net.fetch` URL and capability checks, leaving loops from `catch` |
 | `m11/` | Sockets, ownership, UDP, DNS, HTTP requests, `net.listen` |
 | `m12/` | `std.json`, pure default values |
+| `m13/` | Memory of long-running loops |
 | `net/` | `net.fetch` against a local server; run `tests/net/run.sh` (needs python3, openssl, internet) |
 
 When you find a bug, add a test file for it before it gets fixed.

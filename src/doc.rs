@@ -49,7 +49,7 @@ pub fn parse_profile(text: &str) -> HashMap<String, Measured> {
     out
 }
 
-fn doc_comment(lines: &[&str], decl_line: usize) -> String {
+pub fn doc_comment(lines: &[&str], decl_line: usize) -> String {
     let mut out = Vec::new();
     let mut i = decl_line.saturating_sub(1); // index of the declaration line
     while i > 0 {
@@ -64,7 +64,7 @@ fn doc_comment(lines: &[&str], decl_line: usize) -> String {
     out.join("\n")
 }
 
-fn signature(r: &Routine) -> String {
+pub fn signature(r: &Routine) -> String {
     let ps: Vec<String> = r.params.iter().map(|p| format!("{} {}", p.ty, p.name)).collect();
     let mut s = format!("rn {}", r.name);
     if !ps.is_empty() {
@@ -81,6 +81,30 @@ fn signature(r: &Routine) -> String {
 
 fn wire_text(wire: &Option<String>) -> String {
     wire.as_ref().map(|w| format!(" as {w:?}")).unwrap_or_default()
+}
+
+/// A type declaration on one line.
+pub fn type_text(t: &TypeDecl) -> String {
+    match &t.kind {
+        TypeDeclKind::Struct(fs) => {
+            let f: Vec<String> = fs.iter().map(|f| format!("{} {}{}", f.ty, f.name, wire_text(&f.wire))).collect();
+            format!("type {} {{ {} }}", t.name, f.join("; "))
+        }
+        TypeDeclKind::Union(vs) => {
+            let v: Vec<String> = vs
+                .iter()
+                .map(|v| {
+                    if v.fields.is_empty() {
+                        format!("{}{}", v.name, wire_text(&v.wire))
+                    } else {
+                        let p: Vec<String> = v.fields.iter().map(|p| format!("{} {}", p.ty, p.name)).collect();
+                        format!("{}({})", v.name, p.join(", "))
+                    }
+                })
+                .collect();
+            format!("type {} = {}", t.name, v.join(" | "))
+        }
+    }
 }
 
 fn caps_text(caps: &[Cap]) -> String {
@@ -389,26 +413,7 @@ pub fn render(file: &str, source: &str, prog: &Program, measured: Option<&HashMa
     if prog.types.iter().any(|t| !t.name.contains('.')) {
         writeln!(out, "## Types\n").unwrap();
         for t in prog.types.iter().filter(|t| !t.name.contains('.')) {
-            let body = match &t.kind {
-                TypeDeclKind::Struct(fs) => {
-                    let f: Vec<String> = fs.iter().map(|f| format!("{} {}{}", f.ty, f.name, wire_text(&f.wire))).collect();
-                    format!("type {} {{ {} }}", t.name, f.join("; "))
-                }
-                TypeDeclKind::Union(vs) => {
-                    let v: Vec<String> = vs
-                        .iter()
-                        .map(|v| {
-                            if v.fields.is_empty() {
-                                format!("{}{}", v.name, wire_text(&v.wire))
-                            } else {
-                                let p: Vec<String> = v.fields.iter().map(|p| format!("{} {}", p.ty, p.name)).collect();
-                                format!("{}({})", v.name, p.join(", "))
-                            }
-                        })
-                        .collect();
-                    format!("type {} = {}", t.name, v.join(" | "))
-                }
-            };
+            let body = type_text(t);
             writeln!(out, "### `{body}`\n").unwrap();
             let d = doc_comment(&lines, t.line);
             if !d.is_empty() {

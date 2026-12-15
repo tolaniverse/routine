@@ -1,0 +1,1027 @@
+//! `routine lsp`: a language server over stdin/stdout.
+//!
+//! Errors come from the compiler itself. Colors, hover, completion and "go to
+//! definition" use a small position-aware scanner (the compiler's own lexer
+//! only tracks lines) plus the last version of the file that parsed.
+
+use crate::ast::*;
+use crate::compiler::Diagnostic;
+use crate::{doc, netlib};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
+use std::process::ExitCode;
+
+const TOKEN_TYPES: &[&str] = &[
+    "keyword", "type", "function", "variable", "parameter", "property", "string", "number", "comment", "operator",
+    "namespace", "enumMember",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Keyword,
+    Type,
+    Function,
+    Variable,
+    Parameter,
+    Property,
+    Str,
+    Number,
+    Comment,
+    Operator,
+    Namespace,
+    EnumMember,
+}
+
+const KEYWORDS: &[&str] = &[
+    "mod", "import", "rn", "return", "if", "else", "for", "in", "mut", "and", "or", "not", "true", "false", "type",
+    "match", "with", "none", "catch", "spawn", "first", "inbox", "restart", "uses", "break", "continue",
+];
+
+const MODULES: &[&str] = &["io", "fs", "net", "proc", "env", "json"];
+
+/// (module, name, signature, description)
+const STD: &[(&str, &str, &str, &str)] = &[
+    ("io", "out", "io.out(str)", "Prints a line."),
+    ("io", "err", "io.err(str)", "Prints a line to stderr."),
+    ("fs", "read", "fs.read(str path) <- str | error", "Needs `fs.read`."),
+    ("fs", "write", "fs.write(str path, str data) <- void | error", "Needs `fs.write`."),
+    ("fs", "exists", "fs.exists(str path) <- bool", "Needs `fs.read`."),
+    ("fs", "list", "fs.list(str dir) <- []str | error", "File names, sorted. Needs `fs.read`."),
+    ("fs", "remove", "fs.remove(str path) <- void | error", "Needs `fs.write`."),
+    ("proc", "run", "proc.run(str cmd, []str args) <- str | error", "Runs a command and gives its output. Needs `proc`."),
+    ("env", "get", "env.get(str name) <- str | none", "Needs `env`."),
+    ("env", "args", "env.args() <- []str", "The program's arguments."),
+    ("json", "parse", "json.parse[T](str text) <- T | error", "Reads JSON into your own type."),
+    ("json", "text", "json.text(value) <- str", "Writes a value as JSON."),
+    ("net", "get", "net.get(str host, i64 port, str path) <- str | error", "Plain HTTP/1.0. Needs `net`."),
+    ("net", "fetch", "net.fetch(str url) <- str | error", "A simple GET over HTTPS or HTTP. Needs `net`."),
+    ("net", "request", "net.request(net.Request) <- net.Response | error", "A full HTTP request. Needs `net`."),
+    ("net", "lookup", "net.lookup(str host) <- []str | error", "The host's addresses. Needs `net`."),
+    ("net", "reverse", "net.reverse(str ip) <- str | error", "The address's name. Needs `net`."),
+    ("net", "dial", "net.dial(str host, i64 port, duration timeout) <- net.Conn | error", "Opens a TCP connection. Needs `net`."),
+    ("net", "dial_tls", "net.dial_tls(str host, i64 port, duration timeout) <- net.Conn | error", "Opens an encrypted connection. Needs `net`."),
+    ("net", "dial_udp", "net.dial_udp(str host, i64 port, duration timeout) <- net.Conn | error", "One read or write per packet. Needs `net`."),
+    ("net", "listen", "net.listen(str ip, i64 port) <- net.Listener | error", "Needs `net.listen`."),
+    ("net", "listen_udp", "net.listen_udp(str ip, i64 port) <- net.Udp | error", "Needs `net.listen`."),
+    ("net", "Request", "net.Request(url:, method:, headers:, body:, timeout:, ...)", "What to ask for."),
+    ("net", "Header", "net.Header(name:, value:)", "One HTTP header."),
+];
+
+/// Free-standing built-ins.
+const BUILTINS: &[(&str, &str, &str)] = &[
+    ("len", "len(list or str) <- i64", "How many items, or bytes in a str."),
+    ("error", "error(str) <- error", "Makes an error value."),
+    ("checked", "checked(math) <- T | error", "Overflow becomes an error instead of a crash."),
+    ("wrap", "wrap(math) <- T", "Overflow wraps around."),
+    ("sleep", "sleep(duration)", "Waits; can be stopped."),
+    ("after", "after(duration)", "A timer arm in `first { }`."),
+];
+
+const STR_METHODS: &[(&str, &str)] = &[
+    ("split", "split(str) <- []str"),
+    ("trim", "trim() <- str"),
+    ("contains", "contains(str) <- bool"),
+    ("starts_with", "starts_with(str) <- bool"),
+    ("ends_with", "ends_with(str) <- bool"),
+    ("find", "find(str) <- i64 | none"),
+];
+const LIST_METHODS: &[(&str, &str)] = &[
+    ("push", "push(item) <- list"),
+    ("concat", "concat(list) <- list"),
+    ("map", "map(rn(item) -> value) <- list"),
+    ("filter", "filter(rn(item) -> bool) <- list"),
+];
+const INBOX_METHODS: &[(&str, &str)] =
+    &[("send", "send(value)"), ("recv", "recv() <- T | none"), ("close", "close()")];
+/// Names to try in `netlib::method`, which knows which type has which.
+const NET_METHODS: &[&str] = &[
+    "read", "read_exact", "read_until", "write", "finish", "peer", "local", "nodelay", "keepalive", "ttl", "close",
+    "accept", "send", "recv", "broadcast", "bytes", "text", "hex", "get", "ms", "us",
+];
+
+/// (name, signature) of the built-in methods on a type.
+fn methods_of(t: &Type) -> Vec<(String, String)> {
+    let own = |l: &[(&str, &str)]| l.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect::<Vec<_>>();
+    let mut out = match t {
+        Type::Str => own(STR_METHODS),
+        Type::List(_) => own(LIST_METHODS),
+        Type::Inbox(_) => own(INBOX_METHODS),
+        _ => Vec::new(),
+    };
+    for name in NET_METHODS {
+        if let Some(op) = netlib::method(t, name) {
+            let ps: Vec<String> = op.params.iter().map(|p| p.to_string()).collect();
+            let ret = if op.ret == Type::Void { String::new() } else { format!(" <- {}", op.ret) };
+            out.push((name.to_string(), format!("{name}({}){ret}", ps.join(", "))));
+        }
+    }
+    out
+}
+
+// ---------- scanning with positions ----------
+
+/// A piece of source. Columns count UTF-16 units, as the protocol does.
+#[derive(Debug, Clone)]
+struct Tok {
+    line: usize, // from 0
+    start: usize,
+    end: usize,
+    kind: Kind,
+    text: String,
+    doc: bool,
+}
+
+fn scan(text: &str) -> Vec<Tok> {
+    let mut out = Vec::new();
+    for (n, l) in text.lines().enumerate() {
+        let chars: Vec<char> = l.chars().collect();
+        scan_code(&chars, 0, chars.len(), n, &mut out);
+    }
+    // Columns were counted in characters; convert.
+    let lines: Vec<&str> = text.lines().collect();
+    for t in &mut out {
+        if !lines[t.line].is_ascii() {
+            let col = |n: usize| lines[t.line].chars().take(n).map(char::len_utf16).sum();
+            (t.start, t.end) = (col(t.start), col(t.end));
+        }
+    }
+    out
+}
+
+fn scan_code(c: &[char], mut i: usize, end: usize, line: usize, out: &mut Vec<Tok>) {
+    let put = |start: usize, end: usize, kind: Kind, out: &mut Vec<Tok>| {
+        let text: String = c[start..end].iter().collect();
+        let doc = kind == Kind::Comment && text.starts_with("##");
+        out.push(Tok { line, start, end, kind, text, doc });
+    };
+    while i < end {
+        let start = i;
+        match c[i] {
+            '#' => {
+                put(i, end, Kind::Comment, out);
+                return;
+            }
+            '"' => i = scan_string(c, i, end, line, out),
+            '\'' => {
+                i += 1;
+                while i < end && c[i] != '\'' {
+                    i += if c[i] == '\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(end);
+                put(start, i, Kind::Str, out);
+            }
+            ch if ch.is_ascii_digit() => {
+                while i < end && (c[i].is_ascii_alphanumeric() || c[i] == '_') {
+                    i += 1;
+                }
+                put(start, i, Kind::Number, out);
+            }
+            ch if ch.is_ascii_alphabetic() || ch == '_' => {
+                while i < end && (c[i].is_ascii_alphanumeric() || c[i] == '_') {
+                    i += 1;
+                }
+                put(start, i, Kind::Variable, out);
+            }
+            ch if ch.is_whitespace() => i += 1,
+            _ => {
+                i += 1;
+                put(start, i, Kind::Operator, out);
+            }
+        }
+    }
+}
+
+/// A string, with the code inside `$name` and `${...}` scanned as code.
+fn scan_string(c: &[char], open: usize, end: usize, line: usize, out: &mut Vec<Tok>) -> usize {
+    let mut from = open;
+    let mut i = open + 1;
+    let push = |a: usize, b: usize, out: &mut Vec<Tok>| {
+        if b > a {
+            out.push(Tok { line, start: a, end: b, kind: Kind::Str, text: c[a..b].iter().collect(), doc: false });
+        }
+    };
+    while i < end {
+        match c[i] {
+            '\\' => i += 2,
+            '"' => {
+                push(from, i + 1, out);
+                return i + 1;
+            }
+            '$' if i + 1 < end && c[i + 1] == '{' => {
+                push(from, i, out);
+                let code = i + 2;
+                let (mut depth, mut j, mut quoted) = (1, code, false);
+                while j < end {
+                    match c[j] {
+                        '\\' => j += 1,
+                        '"' => quoted = !quoted,
+                        '{' if !quoted => depth += 1,
+                        '}' if !quoted => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                    j += 1;
+                }
+                let j = j.min(end);
+                out.push(Tok { line, start: i, end: code, kind: Kind::Operator, text: "${".into(), doc: false });
+                scan_code(c, code, j, line, out);
+                if j < end {
+                    out.push(Tok { line, start: j, end: j + 1, kind: Kind::Operator, text: "}".into(), doc: false });
+                }
+                i = (j + 1).min(end);
+                from = i;
+            }
+            '$' if i + 1 < end && (c[i + 1].is_ascii_alphabetic() || c[i + 1] == '_') => {
+                push(from, i, out);
+                let start = i + 1;
+                i = start;
+                while i < end && (c[i].is_ascii_alphanumeric() || c[i] == '_') {
+                    i += 1;
+                }
+                let text = c[start..i].iter().collect();
+                out.push(Tok { line, start, end: i, kind: Kind::Variable, text, doc: false });
+                from = i;
+            }
+            _ => i += 1,
+        }
+    }
+    push(from, end, out);
+    end
+}
+
+// ---------- what names mean ----------
+
+#[derive(Debug, Clone)]
+struct Var {
+    name: String,
+    ty: Type,
+    line: usize, // from 1
+    param: bool,
+    mutable: bool,
+}
+
+/// Every variable of a routine, in source order.
+fn vars_of(r: &Routine) -> Vec<Var> {
+    let mut v: Vec<Var> = r.params.iter().map(|p| var(&p.name, &p.ty, r.line, true, false)).collect();
+    vars_block(&r.body, &mut v);
+    v
+}
+
+fn var(name: &str, ty: &Type, line: usize, param: bool, mutable: bool) -> Var {
+    Var { name: name.to_string(), ty: ty.clone(), line, param, mutable }
+}
+
+fn vars_block(b: &Block, v: &mut Vec<Var>) {
+    for s in b {
+        match &s.kind {
+            StmtKind::Let { name, mutable, ty, value } => {
+                v.push(var(name, ty.as_ref().unwrap_or(&Type::Unknown), s.line, false, *mutable));
+                vars_expr(value, v);
+            }
+            StmtKind::AssignOrLet { name, value, declares, ty } => {
+                if *declares {
+                    v.push(var(name, ty, s.line, false, false));
+                }
+                vars_expr(value, v);
+            }
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => vars_expr(e, v),
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::If { cond, then, els } => {
+                vars_expr(cond, v);
+                vars_block(then, v);
+                els.iter().for_each(|b| vars_block(b, v));
+            }
+            StmtKind::For { var: name, iter, body, var_ty } => {
+                if let Iter::Expr(e) = iter {
+                    vars_expr(e, v);
+                }
+                v.push(var(name, var_ty, s.line, false, false));
+                vars_block(body, v);
+            }
+            StmtKind::Forever(b, _) => vars_block(b, v),
+            StmtKind::First(arms) => {
+                for a in arms {
+                    if let Some(n) = &a.bind {
+                        v.push(var(n, &a.bind_ty, a.line, false, false));
+                    }
+                    vars_block(&a.body, v);
+                }
+            }
+            StmtKind::Match { subject, arms, .. } => {
+                vars_expr(subject, v);
+                for a in arms {
+                    let names: Vec<&String> = match &a.pat {
+                        Pattern::Variant { binds, .. } => binds.iter().collect(),
+                        Pattern::Typed { bind, .. } | Pattern::Error(bind) => vec![bind],
+                        _ => Vec::new(),
+                    };
+                    for (n, t) in names.into_iter().zip(&a.bind_tys) {
+                        v.push(var(n, t, a.line, false, false));
+                    }
+                    vars_block(&a.body, v);
+                }
+            }
+            StmtKind::Spawn { lines, catch, .. } => {
+                for l in lines {
+                    vars_expr(&l.call, v);
+                    if let Some(n) = &l.target {
+                        v.push(var(n, l.declared.as_ref().unwrap_or(&l.value_ty), l.line, false, false));
+                    }
+                }
+                if let Some(c) = catch {
+                    if let Some(n) = &c.bind {
+                        v.push(var(n, &Type::ErrorVal, c.line, false, false));
+                    }
+                    vars_block(&c.body, v);
+                }
+            }
+        }
+    }
+}
+
+fn vars_expr(e: &Expr, v: &mut Vec<Var>) {
+    match &e.kind {
+        ExprKind::Catch { value, bind, handler } => {
+            vars_expr(value, v);
+            if let Some(n) = bind {
+                v.push(var(n, &Type::ErrorVal, e.line, false, false));
+            }
+            match handler {
+                Handler::Value(x) => vars_expr(x, v),
+                Handler::Block(b) => vars_block(b, v),
+            }
+        }
+        ExprKind::Closure(c) => {
+            for (n, t) in &c.params {
+                v.push(var(n, t.as_ref().unwrap_or(&Type::Unknown), e.line, true, false));
+            }
+            match &c.body {
+                ClosureBody::Expr(x) => vars_expr(x, v),
+                ClosureBody::Block(b) => vars_block(b, v),
+            }
+        }
+        ExprKind::Call { callee, args, .. } => {
+            vars_expr(callee, v);
+            args.iter().for_each(|a| vars_expr(&a.value, v));
+        }
+        ExprKind::Method { recv, args, .. } | ExprKind::With(recv, args) => {
+            vars_expr(recv, v);
+            args.iter().for_each(|a| vars_expr(&a.value, v));
+        }
+        ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::JsonParse(_, x) => vars_expr(x, v),
+        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
+            vars_expr(a, v);
+            vars_expr(b, v);
+        }
+        ExprKind::List(items) => items.iter().for_each(|x| vars_expr(x, v)),
+        ExprKind::Str(ps) => ps.iter().for_each(|p| {
+            if let StrPiece::Expr(x) = p {
+                vars_expr(x, v);
+            }
+        }),
+        _ => {}
+    }
+}
+
+/// What a name under the cursor refers to: text to show, and where it's defined.
+struct Meaning {
+    code: String,
+    note: String,
+    line: Option<usize>, // from 1
+}
+
+#[derive(Default)]
+struct Doc {
+    text: String,
+    toks: Vec<Tok>,
+    prog: Option<Program>, // the last version that parsed
+    diags: Vec<Diagnostic>,
+}
+
+impl Doc {
+    fn update(&mut self, text: String) {
+        self.toks = scan(&text);
+        // A half-typed program must never take the server down.
+        let parsed = std::panic::catch_unwind(|| match crate::parser::parse(&text) {
+            Ok(mut prog) => {
+                let diags = crate::check::check(&mut prog);
+                (Some(prog), diags)
+            }
+            Err(d) => (None, vec![d]),
+        });
+        let (prog, diags) = parsed.unwrap_or((None, Vec::new()));
+        self.diags = diags;
+        if prog.is_some() {
+            self.prog = prog;
+        }
+        self.text = text;
+    }
+
+    fn lines(&self) -> Vec<&str> {
+        self.text.lines().collect()
+    }
+
+    fn user_types(&self) -> impl Iterator<Item = &TypeDecl> {
+        self.prog.iter().flat_map(|p| &p.types)
+    }
+
+    fn routine(&self, name: &str) -> Option<&Routine> {
+        self.prog.as_ref()?.routines.iter().find(|r| r.name == name)
+    }
+
+    /// The routine around a line (from 0).
+    fn routine_at(&self, line: usize) -> Option<&Routine> {
+        self.prog.as_ref()?.routines.iter().filter(|r| r.line <= line + 1).max_by_key(|r| r.line)
+    }
+
+    fn var_at(&self, name: &str, line: usize) -> Option<Var> {
+        let vars = vars_of(self.routine_at(line)?);
+        let before = vars.iter().rfind(|v| v.name == name && v.line <= line + 1);
+        before.or_else(|| vars.iter().find(|v| v.name == name)).cloned()
+    }
+
+    fn fields(&self, t: &Type) -> &[Field] {
+        let Type::Named(n) = t else { return &[] };
+        match self.user_types().find(|d| &d.name == n).map(|d| &d.kind) {
+            Some(TypeDeclKind::Struct(fs)) => fs,
+            _ => &[],
+        }
+    }
+
+    fn variant(&self, name: &str) -> Option<(&TypeDecl, &Variant)> {
+        self.user_types().find_map(|d| match &d.kind {
+            TypeDeclKind::Union(vs) => vs.iter().find(|v| v.name == name).map(|v| (d, v)),
+            _ => None,
+        })
+    }
+
+    /// The type of `a.b.c` ending at token `i`, when it's variables and fields.
+    fn chain_type(&self, i: usize) -> Option<Type> {
+        let t = &self.toks[i];
+        if i >= 2 && self.toks[i - 1].text == "." && self.toks[i - 2].line == t.line {
+            let of = self.chain_type(i - 2)?;
+            return self.fields(&of).iter().find(|f| f.name == t.text).map(|f| f.ty.clone());
+        }
+        self.var_at(&t.text, t.line).map(|v| v.ty)
+    }
+
+    fn token_at(&self, line: usize, col: usize) -> Option<usize> {
+        let on = |t: &Tok| t.line == line && t.start <= col && col <= t.end;
+        let word = |t: &Tok| t.text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+        let hit = |t: &Tok| on(t) && word(t) && !matches!(t.kind, Kind::Str | Kind::Comment);
+        self.toks.iter().position(hit)
+    }
+
+    /// Classify token `i` for coloring.
+    fn kind(&self, i: usize, in_uses: bool) -> Kind {
+        let t = &self.toks[i];
+        if t.kind != Kind::Variable {
+            return t.kind;
+        }
+        let near = |j: Option<usize>| j.and_then(|j| self.toks.get(j)).filter(|n| n.line == t.line).map(|n| n.text.as_str());
+        let prev = near(i.checked_sub(1)).unwrap_or("");
+        let next = near(Some(i + 1)).unwrap_or("");
+        let name = t.text.as_str();
+        let upper = name.starts_with(|c: char| c.is_ascii_uppercase());
+        let first = self.toks[..i].iter().rev().take_while(|p| p.line == t.line).last().map(|p| p.text.as_str());
+        if matches!(first, Some("import" | "mod")) {
+            return Kind::Namespace;
+        }
+        if prev == "." {
+            return if upper {
+                Kind::Type
+            } else if in_uses {
+                Kind::Namespace
+            } else if next == "(" || next == "[" && name == "parse" {
+                Kind::Function
+            } else {
+                Kind::Property
+            };
+        }
+        let is_wire = name == "as" && self.toks.get(i + 1).is_some_and(|n| n.kind == Kind::Str);
+        if KEYWORDS.contains(&name) || is_wire {
+            return Kind::Keyword;
+        }
+        if in_uses {
+            return Kind::Namespace;
+        }
+        if prev == "rn" {
+            return Kind::Function;
+        }
+        if name == "error" && next == "(" {
+            return Kind::Function;
+        }
+        if (Type::from_name(name).is_some() && name != "error") || name == "error" && (prev == "|" || prev == "-" || next != ".") {
+            return Kind::Type;
+        }
+        if next == ":" {
+            return Kind::Property;
+        }
+        if let Some(v) = self.var_at(name, t.line) {
+            return if v.param { Kind::Parameter } else { Kind::Variable };
+        }
+        if next == "." && MODULES.contains(&name) {
+            return Kind::Namespace;
+        }
+        if self.variant(name).is_some() {
+            return Kind::EnumMember;
+        }
+        if upper {
+            return Kind::Type;
+        }
+        if next == "(" || self.routine(name).is_some() {
+            return Kind::Function;
+        }
+        // Field names in a type declaration.
+        let in_type = self.toks[..i].iter().rev().find(|p| p.start == 0 && p.kind == Kind::Variable);
+        if t.start > 0 && in_type.is_some_and(|p| p.text == "type") {
+            return Kind::Property;
+        }
+        Kind::Variable
+    }
+
+    fn kinds(&self) -> Vec<Kind> {
+        let mut in_uses = false;
+        (0..self.toks.len())
+            .map(|i| {
+                match self.toks[i].text.as_str() {
+                    "{" | "->" => in_uses = false,
+                    _ if i > 0 && self.toks[i - 1].text == ")" && self.toks[i].kind == Kind::Variable => in_uses = false,
+                    _ => {}
+                }
+                let k = self.kind(i, in_uses);
+                if self.toks[i].text == "uses" {
+                    in_uses = true;
+                }
+                k
+            })
+            .collect()
+    }
+
+    fn meaning(&self, i: usize) -> Option<Meaning> {
+        let t = &self.toks[i];
+        let name = t.text.as_str();
+        let lines = self.lines();
+        let plain = |code: String, note: &str| Some(Meaning { code, note: note.to_string(), line: None });
+        let routine = |r: &Routine| Meaning { code: doc::signature(r), note: doc::doc_comment(&lines, r.line), line: Some(r.line) };
+        let decl = |d: &TypeDecl| Meaning { code: doc::type_text(d), note: doc::doc_comment(&lines, d.line), line: Some(d.line) };
+
+        if i >= 2 && self.toks[i - 1].text == "." && self.toks[i - 2].line == t.line {
+            let of = &self.toks[i - 2];
+            if self.var_at(&of.text, t.line).is_none() {
+                if let Some(s) = STD.iter().find(|s| s.0 == of.text && s.1 == name) {
+                    return plain(s.2.to_string(), s.3);
+                }
+                if let Some(d) = self.user_types().find(|d| d.name == format!("{}.{name}", of.text)) {
+                    return plain(doc::type_text(d), "");
+                }
+            }
+            if let Some(ty) = self.chain_type(i - 2) {
+                if let Some(f) = self.fields(&ty).iter().find(|f| f.name == name) {
+                    let own = !ty.to_string().contains('.');
+                    return Some(Meaning { code: format!("{} {name}", f.ty), note: format!("A field of `{ty}`."), line: own.then_some(f.line) });
+                }
+                if let Some((_, sig)) = methods_of(&ty).into_iter().find(|m| m.0 == name) {
+                    return plain(sig, &format!("On `{ty}`."));
+                }
+            }
+            return self.routine(name).map(routine); // x.f(y) is f(x, y)
+        }
+        if let Some(v) = self.var_at(name, t.line) {
+            let code = format!("{}{} {name}", if v.mutable { "mut " } else { "" }, v.ty);
+            return Some(Meaning { code, note: if v.param { "A parameter.".into() } else { String::new() }, line: Some(v.line) });
+        }
+        if let Some(r) = self.routine(name) {
+            return Some(routine(r));
+        }
+        if let Some(d) = self.user_types().find(|d| d.name == name) {
+            return Some(decl(d));
+        }
+        if let Some((d, v)) = self.variant(name) {
+            return Some(Meaning { code: doc::type_text(d), note: format!("A case of `{}`.", d.name), line: Some(v.line) });
+        }
+        let b = BUILTINS.iter().find(|b| b.0 == name)?;
+        plain(b.1.to_string(), b.2)
+    }
+
+    // ---------- answers ----------
+
+    fn diagnostics(&self) -> Value {
+        let lines = self.lines();
+        let list: Vec<Value> = self
+            .diags
+            .iter()
+            .map(|d| {
+                let line = d.line.max(1).min(lines.len().max(1)) - 1;
+                let on_line = || self.toks.iter().filter(|t| t.line == line && t.kind != Kind::Comment);
+                // Underline the name the message is about, or else the line.
+                let named = d.message.split('`').skip(1).step_by(2).find_map(|n| on_line().find(|t| t.text == n));
+                let (a, b) = match named {
+                    Some(t) => (t.start, t.end),
+                    None => (on_line().map(|t| t.start).min().unwrap_or(0), on_line().map(|t| t.end).max().unwrap_or(0)),
+                };
+                let mut v = json!({
+                    "range": range(line, a, b), "severity": 1, "source": "routine", "message": d.message,
+                });
+                if d.message.ends_with("is never used") {
+                    v["tags"] = json!([1]); // editors fade unused names
+                }
+                v
+            })
+            .collect();
+        json!(list)
+    }
+
+    fn semantic_tokens(&self) -> Value {
+        let mut data: Vec<usize> = Vec::new();
+        let (mut line, mut col) = (0, 0);
+        for (t, k) in self.toks.iter().zip(self.kinds()) {
+            if t.line != line {
+                col = 0;
+            }
+            data.extend([t.line - line, t.start - col, t.end - t.start, k as usize, usize::from(t.doc)]);
+            (line, col) = (t.line, t.start);
+        }
+        json!({ "data": data })
+    }
+
+    fn hover(&self, line: usize, col: usize) -> Value {
+        let Some(i) = self.token_at(line, col) else { return Value::Null };
+        let Some(m) = self.meaning(i) else { return Value::Null };
+        let mut text = format!("```routine\n{}\n```", m.code);
+        if !m.note.is_empty() {
+            text += &format!("\n\n{}", m.note);
+        }
+        let t = &self.toks[i];
+        json!({ "contents": { "kind": "markdown", "value": text }, "range": range(line, t.start, t.end) })
+    }
+
+    fn definition(&self, uri: &str, line: usize, col: usize) -> Value {
+        let Some(i) = self.token_at(line, col) else { return Value::Null };
+        let Some(at) = self.meaning(i).and_then(|m| m.line) else { return Value::Null };
+        let name = &self.toks[i].text;
+        let (a, b) = self.toks.iter().find(|t| t.line + 1 == at && &t.text == name).map_or((0, 0), |t| (t.start, t.end));
+        json!({ "uri": uri, "range": range(at - 1, a, b) })
+    }
+
+    fn symbols(&self) -> Value {
+        let Some(p) = &self.prog else { return json!([]) };
+        let lines = self.lines();
+        let end_of = |start: usize| (start..lines.len()).find(|&n| lines[n].starts_with('}')).unwrap_or(start);
+        let item = |name: &str, kind: usize, line: usize, detail: String| {
+            let l = line - 1;
+            let end = if lines.get(l).is_some_and(|t| t.contains('}') || t.contains('=')) { l } else { end_of(l) };
+            let (a, b) = self.toks.iter().find(|t| t.line == l && t.text == name).map_or((0, 0), |t| (t.start, t.end));
+            json!({
+                "name": name, "detail": detail, "kind": kind,
+                "range": { "start": { "line": l, "character": 0 }, "end": { "line": end, "character": lines.get(end).map_or(0, |t| t.encode_utf16().count()) } },
+                "selectionRange": range(l, a, b),
+            })
+        };
+        let mut out: Vec<(usize, Value)> = p.routines.iter().map(|r| (r.line, item(&r.name, 12, r.line, doc::signature(r)))).collect();
+        for d in p.types.iter().filter(|d| !d.name.contains('.')) {
+            let kind = if matches!(d.kind, TypeDeclKind::Union(_)) { 10 } else { 23 };
+            out.push((d.line, item(&d.name, kind, d.line, String::new())));
+        }
+        out.sort_by_key(|o| o.0);
+        json!(out.into_iter().map(|o| o.1).collect::<Vec<_>>())
+    }
+
+    fn completion(&self, line: usize, col: usize) -> Value {
+        // Item kinds: 2 method, 3 function, 5 field, 6 variable, 9 module,
+        // 14 keyword, 20 enum member, 22 struct.
+        let mut out: Vec<Value> = Vec::new();
+        let mut add = |label: &str, kind: usize, detail: &str| out.push(json!({ "label": label, "kind": kind, "detail": detail }));
+        let before: Vec<usize> = (0..self.toks.len()).filter(|&i| self.toks[i].line == line && self.toks[i].end <= col).collect();
+        if let Some(t) = self.toks.iter().find(|t| t.line == line && t.start < col && col <= t.end) {
+            if matches!(t.kind, Kind::Comment | Kind::Str) && !(t.kind == Kind::Str && col == t.end && t.text.ends_with('"')) {
+                return json!([]);
+            }
+        }
+        // `x.` or `x.par`: members.
+        let typing = before.last().is_some_and(|&i| self.toks[i].kind == Kind::Variable && self.toks[i].end == col);
+        let dot = before.iter().rev().nth(usize::from(typing)).copied().filter(|&i| self.toks[i].text == ".");
+        if let Some(dot) = dot {
+            if dot == 0 {
+                return json!([]);
+            }
+            let of = &self.toks[dot - 1];
+            if of.text == "std" {
+                MODULES.iter().for_each(|m| add(m, 9, "module"));
+                return json!(out);
+            }
+            match self.chain_type(dot - 1) {
+                Some(ty) => {
+                    self.fields(&ty).iter().for_each(|f| add(&f.name, 5, &format!("{} {}", f.ty, f.name)));
+                    methods_of(&ty).iter().for_each(|(n, s)| add(n, 2, s));
+                    for r in self.prog.iter().flat_map(|p| &p.routines) {
+                        if r.params.first().is_some_and(|p| p.ty == ty) {
+                            add(&r.name, 2, &doc::signature(r));
+                        }
+                    }
+                }
+                None => {
+                    STD.iter().filter(|s| s.0 == of.text).for_each(|s| add(s.1, 3, s.2));
+                    if of.text == "net" {
+                        ["Conn", "Listener", "Udp", "Addr", "Packet", "Response"].iter().for_each(|t| add(t, 22, "type"));
+                    }
+                }
+            }
+            return json!(out);
+        }
+        if let Some(r) = self.routine_at(line) {
+            let mut seen = Vec::new();
+            for v in vars_of(r).into_iter().filter(|v| v.line <= line + 1) {
+                if !seen.contains(&v.name) {
+                    add(&v.name, 6, &v.ty.to_string());
+                    seen.push(v.name);
+                }
+            }
+        }
+        for r in self.prog.iter().flat_map(|p| &p.routines) {
+            add(&r.name, 3, &doc::signature(r));
+        }
+        for d in self.user_types().filter(|d| !d.name.contains('.')) {
+            add(&d.name, 22, "type");
+            if let TypeDeclKind::Union(vs) = &d.kind {
+                vs.iter().for_each(|v| add(&v.name, 20, &d.name));
+            }
+        }
+        for i in self.prog.iter().flat_map(|p| &p.imports) {
+            i.path.last().into_iter().for_each(|m| add(m, 9, "module"));
+        }
+        BUILTINS.iter().for_each(|b| add(b.0, 3, b.1));
+        KEYWORDS.iter().for_each(|k| add(k, 14, "keyword"));
+        for t in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "bool", "str", "void", "duration"] {
+            add(t, 22, "type");
+        }
+        json!(out)
+    }
+}
+
+fn range(line: usize, a: usize, b: usize) -> Value {
+    json!({ "start": { "line": line, "character": a }, "end": { "line": line, "character": b } })
+}
+
+// ---------- the protocol ----------
+
+fn read_message(input: &mut impl BufRead) -> Option<Value> {
+    let mut len = None;
+    loop {
+        let mut l = String::new();
+        if input.read_line(&mut l).ok()? == 0 {
+            return None;
+        }
+        let l = l.trim();
+        if l.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = l.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                len = v.trim().parse::<usize>().ok();
+            }
+        }
+    }
+    let mut body = vec![0; len?];
+    input.read_exact(&mut body).ok()?;
+    // Not JSON: skip it, as if it were a notification nobody knows.
+    Some(serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+#[derive(Default)]
+struct Server {
+    docs: HashMap<String, Doc>,
+    shutdown: bool,
+}
+
+impl Server {
+    /// Handle one message; returns the messages to send back.
+    fn handle(&mut self, msg: &Value) -> Vec<Value> {
+        let method = msg["method"].as_str().unwrap_or("");
+        let p = &msg["params"];
+        let uri = p["textDocument"]["uri"].as_str().unwrap_or("").to_string();
+        let pos = |k: &str| p["position"][k].as_u64().unwrap_or(0) as usize;
+        let (line, col) = (pos("line"), pos("character"));
+        let doc = self.docs.get(&uri);
+        let result = match method {
+            "initialize" => json!({
+                "serverInfo": { "name": "routine", "version": env!("CARGO_PKG_VERSION") },
+                "capabilities": {
+                    "textDocumentSync": 1,
+                    "hoverProvider": true,
+                    "definitionProvider": true,
+                    "documentSymbolProvider": true,
+                    "completionProvider": { "triggerCharacters": ["."] },
+                    "semanticTokensProvider": {
+                        "legend": { "tokenTypes": TOKEN_TYPES, "tokenModifiers": ["documentation"] },
+                        "full": true,
+                    },
+                },
+            }),
+            "shutdown" => {
+                self.shutdown = true;
+                Value::Null
+            }
+            "textDocument/didOpen" | "textDocument/didChange" => {
+                let text = match method {
+                    "textDocument/didOpen" => p["textDocument"]["text"].as_str(),
+                    _ => p["contentChanges"].as_array().and_then(|c| c.last()).and_then(|c| c["text"].as_str()),
+                };
+                let Some(text) = text else { return Vec::new() };
+                let doc = self.docs.entry(uri.clone()).or_default();
+                doc.update(text.to_string());
+                return vec![publish(&uri, doc.diagnostics())];
+            }
+            "textDocument/didClose" => {
+                self.docs.remove(&uri);
+                return vec![publish(&uri, json!([]))];
+            }
+            "textDocument/hover" => doc.map_or(Value::Null, |d| d.hover(line, col)),
+            "textDocument/definition" => doc.map_or(Value::Null, |d| d.definition(&uri, line, col)),
+            "textDocument/completion" => doc.map_or(Value::Null, |d| d.completion(line, col)),
+            "textDocument/documentSymbol" => doc.map_or(json!([]), Doc::symbols),
+            "textDocument/semanticTokens/full" => doc.map_or(json!({ "data": [] }), Doc::semantic_tokens),
+            _ => {
+                if msg.get("id").is_none() || method.is_empty() {
+                    return Vec::new();
+                }
+                let error = json!({ "code": -32601, "message": format!("`{method}` is not supported") });
+                return vec![json!({ "jsonrpc": "2.0", "id": msg["id"], "error": error })];
+            }
+        };
+        vec![json!({ "jsonrpc": "2.0", "id": msg["id"], "result": result })]
+    }
+}
+
+fn publish(uri: &str, diagnostics: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+        "params": { "uri": uri, "diagnostics": diagnostics },
+    })
+}
+
+pub fn run() -> ExitCode {
+    std::panic::set_hook(Box::new(|_| {})); // see Doc::update
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    let mut server = Server::default();
+    while let Some(msg) = read_message(&mut input) {
+        if msg["method"] == "exit" {
+            return if server.shutdown { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        }
+        for reply in server.handle(&msg) {
+            let body = reply.to_string();
+            if write!(output, "Content-Length: {}\r\n\r\n{body}", body.len()).and_then(|_| output.flush()).is_err() {
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    ExitCode::FAILURE // the editor went away
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SRC: &str = r#"mod main
+
+import std.io
+import std.net
+
+type Level = Debug | Info
+
+type Job {
+    str id as "job_id"
+    i64 size = 1
+}
+
+## Describes a job.
+rn describe(Job j, i64 limit) <- str uses net("a.com:1") {
+    mut text = "é ${j.size + limit} $limit"
+    text = text.trim()
+    return text
+}
+
+rn main {
+    job = Job(id: "a")
+    io.out(job.describe(2))
+}
+"#;
+
+    fn doc(src: &str) -> Doc {
+        let mut d = Doc::default();
+        d.update(src.to_string());
+        d
+    }
+
+    /// Position of the nth occurrence of `what`.
+    fn at(src: &str, what: &str, nth: usize) -> (usize, usize) {
+        let off = src.match_indices(what).nth(nth).expect("found").0;
+        let line = src[..off].matches('\n').count();
+        let start = src[..off].rfind('\n').map_or(0, |p| p + 1);
+        (line, src[start..off].encode_utf16().count())
+    }
+
+    fn kind_of(d: &Doc, what: &str, nth: usize) -> Kind {
+        let i = (0..d.toks.len()).filter(|&i| d.toks[i].text == what).nth(nth).expect("token");
+        d.kinds()[i]
+    }
+
+    #[test]
+    fn colors() {
+        let d = doc(SRC);
+        assert!(d.diags.is_empty(), "{:?}", d.diags);
+        assert_eq!(kind_of(&d, "rn", 0), Kind::Keyword);
+        assert_eq!(kind_of(&d, "describe", 0), Kind::Function);
+        assert_eq!(kind_of(&d, "Job", 0), Kind::Type);
+        assert_eq!(kind_of(&d, "as", 0), Kind::Keyword);
+        assert_eq!(kind_of(&d, "id", 0), Kind::Property);
+        assert_eq!(kind_of(&d, "Debug", 0), Kind::EnumMember);
+        assert_eq!(kind_of(&d, "limit", 1), Kind::Parameter); // inside ${}
+        assert_eq!(kind_of(&d, "limit", 2), Kind::Parameter); // $limit
+        assert_eq!(kind_of(&d, "text", 0), Kind::Variable);
+        assert_eq!(kind_of(&d, "io", 1), Kind::Namespace);
+        assert_eq!(kind_of(&d, "net", 1), Kind::Namespace); // uses net
+        assert_eq!(kind_of(&d, "str", 1), Kind::Type);
+    }
+
+    #[test]
+    fn columns_are_utf16() {
+        let d = doc("rn main {\n    # x\n    a = \"😀 $b\"\n}\n");
+        let b = d.toks.iter().find(|t| t.text == "b").expect("b");
+        assert_eq!((b.line, b.start, b.end), (2, 13, 14));
+    }
+
+    #[test]
+    fn hover_and_definition() {
+        let d = doc(SRC);
+        let hover = |w: &str, n: usize| {
+            let (l, c) = at(SRC, w, n);
+            d.hover(l, c)["contents"]["value"].as_str().unwrap_or("").to_string()
+        };
+        assert!(hover("describe(2)", 0).contains("rn describe(Job j, i64 limit) <- str"));
+        assert!(hover("describe(2)", 0).contains("Describes a job."));
+        assert!(hover("job.describe", 0).contains("Job job"));
+        assert!(hover("size +", 0).contains("i64 size"));
+        assert!(hover("trim", 0).contains("trim() <- str"));
+        assert!(hover("out(", 0).contains("io.out(str)"));
+        let (l, c) = at(SRC, "describe(2)", 0);
+        assert_eq!(d.definition("u", l, c)["range"]["start"], json!({ "line": 13, "character": 3 }));
+    }
+
+    #[test]
+    fn diagnostics_point_at_the_name() {
+        let d = doc("rn main {\n    unused = 1\n}\n");
+        let v = d.diagnostics();
+        assert_eq!(v[0]["range"], range(1, 4, 10));
+        assert_eq!(v[0]["tags"], json!([1]));
+    }
+
+    #[test]
+    fn completion_survives_broken_code() {
+        let mut d = doc(SRC);
+        let broken = SRC.replace("io.out(job.describe(2))", "job.");
+        d.update(broken.clone());
+        assert!(!d.diags.is_empty());
+        let labels = |l, c| {
+            let v = d.completion(l, c);
+            v.as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        let (l, c) = at(&broken, "    job.", 0);
+        let got = labels(l, c + 8);
+        assert!(got.contains(&"size".into()) && got.contains(&"describe".into()), "{got:?}");
+        assert!(!got.contains(&"return".into()));
+        let got = labels(l, 4);
+        assert!(got.contains(&"job".into()) && got.contains(&"return".into()));
+    }
+
+    #[test]
+    fn every_listed_name_exists() {
+        for (m, n, ..) in STD.iter().filter(|s| s.0 == "net" && !s.1.starts_with(char::is_uppercase)) {
+            assert!(["get", "fetch"].contains(n) || netlib::routine(n).is_some(), "{m}.{n}");
+        }
+    }
+
+    /// Typing a file character by character must never crash or misbehave.
+    #[test]
+    fn every_prefix_is_handled() {
+        let mut d = Doc::default();
+        let all = SRC.to_string() + "rn x {\n  for { first { a = b.recv() -> {} \n after(1s) -> break } }\n  \"${\"${a}\" 'b\\\n}\n";
+        let ends: Vec<usize> = all.char_indices().map(|(i, _)| i).collect();
+        for end in ends {
+            let text = &all[..end];
+            d.update(text.to_string());
+            d.semantic_tokens();
+            d.symbols();
+            d.diagnostics();
+            let line = text.matches('\n').count();
+            let col = text.rsplit('\n').next().unwrap_or("").encode_utf16().count();
+            d.completion(line, col);
+            d.hover(line, col.saturating_sub(1));
+            d.definition("u", line, col);
+        }
+    }
+}

@@ -4,6 +4,7 @@ mod compiler;
 mod doc;
 mod emit;
 mod lexer;
+mod lsp;
 mod netlib;
 mod parser;
 mod testrun;
@@ -16,7 +17,8 @@ usage:
   routine test [path]     run the language tests (default: tests)
   routine build <file>    compile a .rn file to a binary
   routine run <file>      compile and run a .rn file
-  routine doc <file>      print documentation (add --run to measure it too)";
+  routine doc <file>      print documentation (add --run to measure it too)
+  routine lsp             language server, for editors";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -25,6 +27,7 @@ fn main() -> ExitCode {
             let dir = args.get(1).map(String::as_str).unwrap_or("tests");
             testrun::run_all(Path::new(dir))
         }
+        Some("lsp") => lsp::run(),
         Some("doc") => {
             let run = args.iter().any(|a| a == "--run");
             match args.iter().skip(1).find(|a| !a.starts_with("--")) {

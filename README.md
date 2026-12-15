@@ -55,6 +55,11 @@ See [tests/README.md](tests/README.md).
 | 11 | `std.net` in layers: DNS, TCP, UDP, TLS, full HTTP requests; `net.listen` capability | Done (18 tests) |
 | 12 | `std.json`: parse into your own types, write them back | Done (13 tests) |
 
+## Editors
+
+Colors, errors as you type, hover and completion for Neovim, VS Code and any
+other LSP editor: see [editors/README.md](editors/README.md).
+
 ## Runtime settings
 
 | Variable | Effect |
@@ -87,6 +92,7 @@ Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtim
 | `src/check.rs` | Types, `mut`, unused variables, returns |
 | `src/emit.rs` | Syntax tree to C |
 | `src/doc.rs` | `routine doc` |
+| `src/lsp.rs`, `editors/` | `routine lsp` and editor plugins |
 | `src/testrun.rs` | `routine test` |
 | `src/netlib.rs`, `runtime/net.inc` | `std.net` |
 | `runtime/json.inc` | `std.json` |

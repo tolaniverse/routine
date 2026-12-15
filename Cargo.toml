@@ -10,3 +10,4 @@ name = "routine"
 path = "src/main.rs"
 
 [dependencies]
+serde_json = "1" # the language server's protocol

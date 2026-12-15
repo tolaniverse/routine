@@ -1,0 +1,42 @@
+{
+  "name": "Routine",
+  "scopeName": "source.routine",
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "name": "comment.line.documentation.routine", "match": "##.*$" },
+        { "name": "comment.line.number-sign.routine", "match": "#.*$" },
+        { "include": "#string" },
+        { "name": "string.quoted.single.routine", "match": "'(\\\\.|[^'\\\\])'" },
+        { "match": "\\b(rn)\\s+([A-Za-z_]\\w*)", "captures": { "1": { "name": "keyword.other.routine" }, "2": { "name": "entity.name.function.routine" } } },
+        { "match": "\\b(type)\\s+([A-Za-z_]\\w*)", "captures": { "1": { "name": "keyword.other.routine" }, "2": { "name": "entity.name.type.routine" } } },
+        { "name": "keyword.control.routine", "match": "\\b(if|else|match|for|in|break|continue|return|catch|spawn|first|restart)\\b" },
+        { "name": "keyword.other.routine", "match": "\\b(mod|import|rn|type|with|uses|mut|inbox)\\b" },
+        { "name": "keyword.operator.word.routine", "match": "\\b(and|or|not)\\b" },
+        { "name": "constant.language.routine", "match": "\\b(true|false|none)\\b" },
+        { "name": "support.type.routine", "match": "\\b([iu](8|16|32|64)|f32|f64|bool|str|void|duration|error|map)\\b" },
+        { "name": "constant.numeric.routine", "match": "\\b(0x[0-9a-fA-F_]+|0b[01_]+|\\d[0-9_]*(\\.\\d+)?(ms|s|m|h)?)\\b" },
+        { "name": "support.module.routine", "match": "\\b(std|io|fs|net|proc|env|json)(?=\\.)" },
+        { "name": "entity.name.type.routine", "match": "\\b[A-Z]\\w*\\b" },
+        { "name": "entity.name.function.routine", "match": "\\b[a-z_]\\w*(?=\\()" },
+        { "name": "keyword.operator.routine", "match": "<-|->|\\?|[-+*/%&|^~<>=!]+" }
+      ]
+    },
+    "string": {
+      "name": "string.quoted.double.routine",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        { "name": "constant.character.escape.routine", "match": "\\\\." },
+        { "name": "variable.other.interpolated.routine", "match": "\\$[A-Za-z_]\\w*" },
+        {
+          "name": "meta.embedded.routine", "contentName": "source.routine", "begin": "\\$\\{", "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.embedded.routine" } },
+          "endCaptures": { "0": { "name": "punctuation.section.embedded.routine" } },
+          "patterns": [{ "include": "#code" }]
+        }
+      ]
+    }
+  }
+}
