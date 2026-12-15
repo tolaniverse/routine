@@ -230,6 +230,7 @@ fn scan_string(c: &[char], open: usize, end: usize, line: usize, out: &mut Vec<T
                 while j < end {
                     match c[j] {
                         '\\' => j += 1,
+                        '\'' if !quoted && c.get(j + 2) == Some(&'\'') => j += 2,
                         '"' => quoted = !quoted,
                         '{' if !quoted => depth += 1,
                         '}' if !quoted => depth -= 1,

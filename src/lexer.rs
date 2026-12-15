@@ -425,6 +425,9 @@ fn lex_string(c: &[char], start: usize, line: usize) -> Result<(Vec<StrPart>, us
                         }
                     } else {
                         match ch {
+                            // A character literal, which may be a quote or a brace.
+                            '\'' if c.get(j + 1) == Some(&'\\') && c.get(j + 3) == Some(&'\'') => j += 3,
+                            '\'' if c.get(j + 2) == Some(&'\'') => j += 2,
                             '"' => in_str = true,
                             '{' => depth += 1,
                             '}' => {

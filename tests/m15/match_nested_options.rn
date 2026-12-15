@@ -1,0 +1,26 @@
+# expect-output:
+# 7
+# nothing sent
+# error: bad
+# closed
+import std.io
+
+rn main {
+    box = inbox[i64 | error | none](size: 4)
+    box.send(7)
+    box.send(none)
+    box.send(error("bad"))
+    box.close()
+    for _i in 0..4 {
+        match box.recv() {
+            (i64 | error | none) got -> {
+                match got {
+                    i64 v   -> io.out("$v")
+                    error e -> io.out("error: $e")
+                    none    -> io.out("nothing sent")
+                }
+            }
+            none -> io.out("closed")
+        }
+    }
+}

@@ -271,7 +271,14 @@ impl Checker {
                     for (tag, v) in variants.iter().enumerate() {
                         if self.name_taken(&v.name) || v.name == d.name {
                             self.error(v.line, format!("`{}` is already declared", v.name));
+                            // Keep its place, so the other cases' tags stay right.
+                            infos.push(VariantInfo { name: v.name.clone(), fields: v.fields.iter().map(|p| p.ty.clone()).collect() });
                             continue;
+                        }
+                        for (i, f) in v.fields.iter().enumerate() {
+                            if v.fields[..i].iter().any(|g| g.name == f.name) {
+                                self.error(v.line, format!("field `{}` is declared twice", f.name));
+                            }
                         }
                         self.variants.insert(v.name.clone(), (d.name.clone(), tag as u32));
                         infos.push(VariantInfo { name: v.name.clone(), fields: v.fields.iter().map(|p| p.ty.clone()).collect() });
@@ -2226,8 +2233,8 @@ impl Checker {
 
         let base = self.scopes.len();
         let mut params_scope = Vec::new();
-        for ((n, _), t) in c.params.iter().zip(&ptys) {
-            if self.find(n).is_some() {
+        for (i, ((n, _), t)) in c.params.iter().zip(&ptys).enumerate() {
+            if self.find(n).is_some() || c.params[..i].iter().any(|p| p.0 == *n) {
                 self.error(line_of_body, format!("`{n}` is already declared"));
             }
             params_scope.push(Var { name: n.clone(), ty: t.clone(), mutable: false, param: true, used: true, changed: false, line: line_of_body });

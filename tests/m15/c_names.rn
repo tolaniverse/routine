@@ -1,0 +1,23 @@
+# expect-output:
+# 5 7 1.2.3.4 1 9
+import std.io
+import std.net
+
+type net__Addr {
+    i64 x
+}
+
+## Names that mean something in C are ordinary names here.
+rn exit(i64 errno) <- i64 {
+    return errno
+}
+
+rn main {
+    double = 5
+    struct = 7
+    f = rn() -> double
+    g = rn() -> struct
+    a = net.Addr(ip: "1.2.3.4", port: 80)
+    NULL = net__Addr(x: 1)
+    io.out("${f()} ${g()} ${a.ip} ${NULL.x} ${exit(9)}")
+}

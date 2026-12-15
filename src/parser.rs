@@ -822,7 +822,7 @@ impl Parser {
                 self.bump();
                 Ok(Pattern::Variant { name, binds: Vec::new() })
             }
-            Tok::Ident(_) | Tok::LBracket | Tok::Kw(Kw::Rn) => {
+            Tok::Ident(_) | Tok::LBracket | Tok::LParen | Tok::Kw(Kw::Rn | Kw::Inbox) => {
                 let ty = self.base_type()?;
                 let bind = self.ident("a name to bind")?;
                 Ok(Pattern::Typed { ty, bind })

@@ -66,9 +66,9 @@ fn concrete(t: &Type) -> Type {
     }
 }
 
-/// `net.Addr` -> `net__Addr`
+/// `net.Addr` -> `net$Addr`, which no Routine name can clash with.
 fn c_ident(name: &str) -> String {
-    name.replace('.', "__")
+    name.replace('.', "$")
 }
 
 /// A short, unique, C-safe name for a type.
@@ -1401,7 +1401,7 @@ impl<'a> Emitter<'a> {
             let mut fields = String::new();
             for (n, t) in &c.captures {
                 let tc = self.ct(t);
-                write!(fields, " {tc} {n};").unwrap();
+                write!(fields, " {tc} v_{n};").unwrap();
             }
             writeln!(env_def, "struct {fname}_env {{{fields} }};").unwrap();
         }
@@ -1419,7 +1419,7 @@ impl<'a> Emitter<'a> {
             self.line(&format!("struct {fname}_env *env = env_;"));
             for (n, t) in &c.captures {
                 let tc = self.ct(t);
-                self.line(&format!("{tc} v_{n} = env->{n};"));
+                self.line(&format!("{tc} v_{n} = env->v_{n};"));
             }
         }
         match &c.body {
@@ -1458,8 +1458,8 @@ impl<'a> Emitter<'a> {
         // Deep copy of the environment, used when a closure leaves a subroutine.
         let mut copy = format!("static void *{fname}_copy(void *p) {{\n    struct {fname}_env *from = p;\n    struct {fname}_env *to = rt_alloc(sizeof *to);\n");
         for (n, t) in &c.captures {
-            let v = self.copy_value(t, &format!("from->{n}"));
-            writeln!(copy, "    to->{n} = {v};").unwrap();
+            let v = self.copy_value(t, &format!("from->v_{n}"));
+            writeln!(copy, "    to->v_{n} = {v};").unwrap();
         }
         copy.push_str("    return to;\n}\n\n");
         self.lifted.push_str(&copy);
@@ -1467,7 +1467,7 @@ impl<'a> Emitter<'a> {
         let env = self.fresh("env");
         self.line(&format!("struct {fname}_env *{env} = rt_alloc(sizeof *{env});"));
         for (n, _) in &c.captures {
-            self.line(&format!("{env}->{n} = v_{n};"));
+            self.line(&format!("{env}->v_{n} = v_{n};"));
         }
         self.temp(
             &Type::Func(vec![], Box::new(Type::Void), vec![]),

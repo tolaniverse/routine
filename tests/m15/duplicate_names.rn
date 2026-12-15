@@ -1,0 +1,6 @@
+type U = A(i64 x, i64 x) | B        # error: field `x` is declared twice
+
+rn main {
+    f = rn(i64 y, i64 y) -> y       # error: `y` is already declared
+    f(1, 2)
+}

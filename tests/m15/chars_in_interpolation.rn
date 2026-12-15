@@ -1,0 +1,8 @@
+# expect-output:
+# true false true [34 125 123 39]
+import std.io
+
+rn main {
+    s = "\"}"
+    io.out("${s[0] == '"'} ${s[1] == '{'} ${s[1] == '}'} [${'"'} ${'}'} ${'{'} ${'\''}]")
+}
