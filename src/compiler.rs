@@ -86,6 +86,10 @@ pub fn build(file: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
         runtime_sources.sort();
         cc.args(runtime_sources);
     }
+    // dlopen lives in libdl on older Linux systems (and is harmless elsewhere).
+    if cfg!(target_os = "linux") {
+        cc.arg("-ldl");
+    }
     cc.arg("-o").arg(&bin_path);
 
     let out = cc

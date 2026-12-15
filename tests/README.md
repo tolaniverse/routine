@@ -73,5 +73,7 @@ stderr contains the text.
 | `m7/` | Loop control, comparing unions |
 | `m8/` | `match` on literals, character literals |
 | `m9/` | Union alternatives, `push`, symlinks |
+| `m10/` | `net.fetch` URL and capability checks, leaving loops from `catch` |
+| `net/` | `net.fetch` against a local server; run `tests/net/run.sh` (needs python3, openssl, internet) |
 
 When you find a bug, add a test file for it before it gets fixed.

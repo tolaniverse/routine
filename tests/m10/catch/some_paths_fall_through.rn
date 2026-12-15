@@ -1,0 +1,12 @@
+import std.io
+
+rn main {
+    for w in ["1", "x"] {
+        n = i64(w) catch {      # error: this `catch` block must end with `return`
+            if w == "x" {
+                continue
+            }
+        }
+        io.out("$n")
+    }
+}

@@ -139,13 +139,21 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
     ck.diags
 }
 
+/// Does this routine body always end in `return` (or never end)?
 fn terminates(block: &Block) -> bool {
+    exits(block, false)
+}
+
+/// Does control never run off the end of this block? With `loops`, leaving
+/// through `break` or `continue` counts too (used for `catch` blocks).
+fn exits(block: &Block, loops: bool) -> bool {
     match block.last().map(|s| &s.kind) {
         Some(StmtKind::Return(_)) => true,
-        Some(StmtKind::If { then, els: Some(els), .. }) => terminates(then) && terminates(els),
-        Some(StmtKind::Match { arms, exhaustive: true, .. }) => arms.iter().all(|a| terminates(&a.body)),
+        Some(StmtKind::Break | StmtKind::Continue) => loops,
+        Some(StmtKind::If { then, els: Some(els), .. }) => exits(then, loops) && exits(els, loops),
+        Some(StmtKind::Match { arms, exhaustive: true, .. }) => arms.iter().all(|a| exits(&a.body, loops)),
         Some(StmtKind::Forever(_, breaks)) => !breaks,
-        Some(StmtKind::First(arms)) => arms.iter().all(|a| terminates(&a.body)),
+        Some(StmtKind::First(arms)) => arms.iter().all(|a| exits(&a.body, loops)),
         _ => false,
     }
 }
@@ -722,7 +730,7 @@ impl Checker {
                 }
                 self.block(&mut c.body);
                 self.pop_scope();
-                if !decls.is_empty() && !terminates(&c.body) {
+                if !decls.is_empty() && !exits(&c.body, true) {
                     self.error(c.line, "this `catch` block must end with `return`, because the spawn results are missing");
                 }
             }
@@ -1844,6 +1852,7 @@ impl Checker {
             ("fs", "list") => (StdFn::FsList, vec![Type::Str], Type::maybe(Type::List(Box::new(Type::Str)), true, false)),
             ("fs", "remove") => (StdFn::FsRemove, vec![Type::Str], Type::maybe(Type::Void, true, false)),
             ("net", "get") => (StdFn::NetGet, vec![Type::Str, Type::I64, Type::Str], Type::maybe(Type::Str, true, false)),
+            ("net", "fetch") => (StdFn::NetFetch, vec![Type::Str], Type::maybe(Type::Str, true, false)),
             ("proc", "run") => (StdFn::ProcRun, vec![Type::Str, Type::List(Box::new(Type::Str))], Type::maybe(Type::Str, true, false)),
             ("env", "get") => (StdFn::EnvGet, vec![Type::Str], Type::maybe(Type::Str, false, true)),
             ("env", "args") => (StdFn::EnvArgs, vec![], Type::List(Box::new(Type::Str))),
@@ -1862,7 +1871,7 @@ impl Checker {
         let kind = match f {
             StdFn::FsRead | StdFn::FsExists | StdFn::FsList => Some(CapKind::FsRead),
             StdFn::FsWrite | StdFn::FsRemove => Some(CapKind::FsWrite),
-            StdFn::NetGet => Some(CapKind::Net),
+            StdFn::NetGet | StdFn::NetFetch => Some(CapKind::Net),
             StdFn::ProcRun => Some(CapKind::Proc),
             StdFn::EnvGet => Some(CapKind::Env),
             StdFn::EnvArgs => None,
@@ -1872,6 +1881,16 @@ impl Checker {
                 StdFn::NetGet => match (lit(0), args.get(1).map(|a| &a.value.kind)) {
                     (Some(h), Some(ExprKind::Int(p))) => Some(format!("{h}:{p}")),
                     _ => None,
+                },
+                StdFn::NetFetch => match lit(0) {
+                    Some(url) => match parse_url(&url) {
+                        Some((h, p)) => Some(format!("{h}:{p}")),
+                        None => {
+                            self.error(line, format!("bad URL {url:?}; write it like \"https://host/path\""));
+                            return Some((f, ret));
+                        }
+                    },
+                    None => None,
                 },
                 _ => lit(0),
             };
@@ -1911,8 +1930,8 @@ impl Checker {
             }
             Handler::Block(b) => {
                 self.block(b);
-                if !result.is_voidish() && result != Type::Error && !terminates(b) {
-                    self.error(line, "this `catch` block must end with `return`, or give a value with `catch -> value`");
+                if !result.is_voidish() && result != Type::Error && !exits(b, true) {
+                    self.error(line, "this `catch` block must end with `return` (or `break`/`continue` in a loop), or give a value with `catch -> value`");
                 }
             }
         }

@@ -51,6 +51,7 @@ See [tests/README.md](tests/README.md).
 | 7 | `break`/`continue`, comparing simple unions, `examples/logstats.rn` | Done (8 tests) |
 | 8 | `match` on strings and numbers, character literals, live tree (`kill -USR1`) | Done (8 tests) |
 | 9 | Union alternatives in `match`, O(n) `push`, symlink-safe path capabilities | Done (8 tests) |
+| 10 | HTTPS with `net.fetch`, `continue`/`break` in `catch` | Done (8 tests, plus `tests/net/run.sh`) |
 
 ## Runtime settings
 

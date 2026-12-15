@@ -194,6 +194,10 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
+            // tests/net needs a server; it has its own runner (run.sh).
+            if path.ends_with("tests/net") {
+                continue;
+            }
             collect(&path, files);
         } else if path.extension().is_some_and(|e| e == "rn") {
             files.push(path);

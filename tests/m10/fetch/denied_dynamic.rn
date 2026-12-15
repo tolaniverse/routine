@@ -1,0 +1,11 @@
+# expect-crash: capability denied: net evil.com:443
+import std.io
+import std.net
+
+rn load(str url) <- str | error uses net("*.example.com:443") {
+    return net.fetch(url)
+}
+
+rn main {
+    io.out(load("https://evil.com/?x=.example.com") catch -> "")
+}

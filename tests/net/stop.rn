@@ -1,0 +1,26 @@
+mod main
+
+import std.io
+import std.net
+import std.env
+
+## Driven by tests/net/run.sh: a fetch that loses a race must be stopped.
+rn slow(str url) <- str | error uses net {
+    return net.fetch(url)
+}
+
+rn quick <- str | error {
+    sleep(200ms)
+    return "quick won"
+}
+
+rn main <- void | error {
+    url = env.args()[0]
+    spawn first {
+        r = slow(url)
+        r = quick()
+    } catch (e) {
+        return e
+    }
+    io.out(r)
+}

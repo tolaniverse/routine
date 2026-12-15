@@ -379,7 +379,8 @@ port = parse_port(arg) catch (e) {
 ### Rules fixed by the milestone 2 tests
 
 1. `catch` has two forms. `catch (e) { ... }` runs a block; when the value
-   isn't `void`, the block must end with `return`. `catch -> value` gives a
+   isn't `void`, the block must end with `return` (or, in a loop, `break` or
+   `continue`). `catch -> value` gives a
    replacement value. The `(e)` is optional in both.
 2. `catch` removes only the error: `T | error | none` becomes `T | none`.
    `?` does the same, passing the error up.
@@ -614,12 +615,23 @@ host, command or variable.
 | | `list(str dir) <- []str \| error` (sorted names) | `fs.read` |
 | | `remove(str path) <- void \| error` | `fs.write` |
 | `std.net` | `get(str host, i64 port, str path) <- str \| error` | `net` |
+| | `fetch(str url) <- str \| error` | `net` |
 | `std.proc` | `run(str cmd, []str args) <- str \| error` (stdout) | `proc` |
 | `std.env` | `get(str name) <- str \| none` | `env` |
 | | `args() <- []str` | none |
 
-- `net.get` is plain HTTP/1.0 without TLS for now. It returns the body, and
-  an error for a status outside 200–299. Timeouts are 30 seconds.
+- `net.fetch(url)` handles `https://` and `http://` with certificate checks.
+  It needs `net` for the URL's host and port (443 or 80 when not written). A
+  literal URL is checked by the compiler, a computed one at run time.
+  - Redirects are not followed (a 3xx is an error) and proxy settings are
+    ignored, because both would contact a host that wasn't checked.
+  - URLs with a user name, an IPv6 address or spaces are rejected.
+  - It uses the system's `libcurl`, loaded on first use. Without it (some
+    minimal Linux images), `fetch` returns an error saying so.
+  - It gives up after 30 seconds without connecting or without data. A
+    stopped routine's fetch ends within about a second.
+- `net.get` is plain HTTP/1.0 with no TLS and no dependencies.
+- Both return the body, and an error for a status outside 200–299.
 - `proc.run` returns stdout. A non-zero exit becomes an error; stderr passes
   through.
 

@@ -1,0 +1,7 @@
+import std.io
+import std.net
+
+rn main {
+    s = net.fetch("example.com") catch -> ""    # error: bad URL "example.com"
+    io.out(s)
+}

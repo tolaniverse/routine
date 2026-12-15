@@ -306,6 +306,32 @@ pub fn caps_cover_all(have: &[Cap], need: &[Cap]) -> bool {
     need.iter().all(|n| caps_cover(have, n))
 }
 
+/// Split an `http(s)://host[:port][/path]` URL into lowercase host and port.
+/// Must accept exactly what `parse_url` in runtime/rt.c accepts.
+pub fn parse_url(url: &str) -> Option<(String, u16)> {
+    let (rest, default_port) = if let Some(r) = url.strip_prefix("https://") {
+        (r, 443)
+    } else {
+        (url.strip_prefix("http://")?, 80)
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => {
+            if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (h, p.parse::<u16>().ok().filter(|p| *p > 0)?)
+        }
+        None => (authority, default_port),
+    };
+    let host_ok = !host.is_empty()
+        && host.len() <= 253
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    let tail_ok = tail.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'\\');
+    (host_ok && tail_ok).then(|| (host.to_ascii_lowercase(), port))
+}
+
 #[derive(Debug)]
 pub struct Program {
     pub imports: Vec<Import>,
@@ -612,6 +638,7 @@ pub enum StdFn {
     FsList,
     FsRemove,
     NetGet,
+    NetFetch,
     ProcRun,
     EnvGet,
     EnvArgs,
@@ -693,4 +720,33 @@ pub enum ExprKind {
 pub enum StrPiece {
     Lit(String),
     Expr(Expr),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_url;
+
+    #[test]
+    fn urls() {
+        let ok = |u: &str, h: &str, p: u16| assert_eq!(parse_url(u), Some((h.to_string(), p)), "{u}");
+        ok("https://Example.com", "example.com", 443);
+        ok("http://example.com/a?b=c#d", "example.com", 80);
+        ok("https://example.com:8443?x", "example.com", 8443);
+        for bad in [
+            "example.com",
+            "ftp://example.com",
+            "https://",
+            "https://good.com@evil.com/",
+            "https://good.com:80@evil.com/",
+            "https://good.com\\@evil.com/",
+            "https://a.com:0/",
+            "https://a.com:99999/",
+            "https://a.com:/",
+            "https://a.com/a b",
+            "https://a.com/\r\nHost: b",
+            "https://[::1]/",
+        ] {
+            assert_eq!(parse_url(bad), None, "{bad}");
+        }
+    }
 }

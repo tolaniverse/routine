@@ -3,6 +3,7 @@
 #include "rt.h"
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <netdb.h>
@@ -1642,4 +1643,167 @@ void *rt_list_push(void *ptr, int64_t len, int64_t cap, int64_t elem, int64_t *n
     if (len) memcpy(data, ptr, (size_t)(len * elem));
     *new_cap = n;
     return data;
+}
+
+/* ---------------------------------------------------------------------------
+ * net.fetch: http(s) through the system's libcurl, loaded on first use
+ *
+ * Loading at run time means no build dependency, and certificates come from
+ * the system. Capabilities are checked on the URL as parsed here, and curl is
+ * given a URL rebuilt from those same parts, so the two can't disagree on the
+ * host. Redirects and proxies are off: both would contact an unchecked host.
+ * ------------------------------------------------------------------------- */
+
+typedef void CURL;
+static struct {
+    int ok;
+    CURL *(*init)(void);
+    int (*setopt)(CURL *, int, ...);
+    int (*perform)(CURL *);
+    int (*getinfo)(CURL *, int, ...);
+    void (*cleanup)(CURL *);
+    const char *(*strerror)(int);
+} curl;
+static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
+
+static void curl_load(void) {
+    static const char *const names[] = {"libcurl.so.4", "libcurl-gnutls.so.4", "/usr/lib/libcurl.4.dylib",
+                                        "libcurl.4.dylib"};
+    void *h = NULL;
+    for (size_t i = 0; i < sizeof names / sizeof *names && !h; i++) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+    if (!h) return;
+    int (*global_init)(long);
+    /* POSIX's way to turn dlsym results into function pointers. */
+    *(void **)&global_init = dlsym(h, "curl_global_init");
+    *(void **)&curl.init = dlsym(h, "curl_easy_init");
+    *(void **)&curl.setopt = dlsym(h, "curl_easy_setopt");
+    *(void **)&curl.perform = dlsym(h, "curl_easy_perform");
+    *(void **)&curl.getinfo = dlsym(h, "curl_easy_getinfo");
+    *(void **)&curl.cleanup = dlsym(h, "curl_easy_cleanup");
+    *(void **)&curl.strerror = dlsym(h, "curl_easy_strerror");
+    curl.ok = global_init && curl.init && curl.setopt && curl.perform && curl.getinfo && curl.cleanup &&
+              curl.strerror && global_init(3 /* CURL_GLOBAL_ALL */) == 0;
+}
+
+typedef struct {
+    char *buf;
+    size_t len, cap;
+} fetch_buf;
+
+static size_t fetch_write(char *data, size_t size, size_t n, void *arg) {
+    fetch_buf *b = arg;
+    n *= size;
+    if (b->len + n > b->cap) {
+        size_t cap = (b->len + n) * 2;
+        char *nb = realloc(b->buf, cap);
+        if (!nb) return 0; /* curl reports a write error */
+        b->buf = nb;
+        b->cap = cap;
+    }
+    if (n) memcpy(b->buf + b->len, data, n);
+    b->len += n;
+    return n;
+}
+
+/* Called by curl about once a second, or more: stops when the routine is. */
+static int fetch_progress(void *arg, int64_t a, int64_t b, int64_t c, int64_t d) {
+    (void)arg, (void)a, (void)b, (void)c, (void)d;
+    return rt_is_cancelled();
+}
+
+/* Must accept exactly what `parse_url` in src/ast.rs accepts. Returns the
+ * rest of the URL (path, query), or NULL. `host` needs 254 bytes. */
+static const char *parse_url(const char *url, int *tls, char *host, int64_t *port) {
+    if (strncmp(url, "https://", 8) == 0) *tls = 1, url += 8;
+    else if (strncmp(url, "http://", 7) == 0) *tls = 0, url += 7;
+    else return NULL;
+    size_t n = strcspn(url, ":/?#");
+    if (n == 0 || n > 253) return NULL;
+    for (size_t i = 0; i < n; i++) {
+        char c = url[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return NULL;
+        host[i] = c;
+    }
+    host[n] = 0;
+    url += n;
+    *port = *tls ? 443 : 80;
+    if (*url == ':') {
+        size_t d = strspn(++url, "0123456789");
+        if (d == 0 || d > 5) return NULL;
+        *port = strtoll(url, NULL, 10);
+        url += d;
+        if (*port < 1 || *port > 65535) return NULL;
+    }
+    if (*url && !strchr("/?#", *url)) return NULL;
+    for (const char *p = url; *p; p++) {
+        if (*p < 0x21 || *p > 0x7e || *p == '\\') return NULL;
+    }
+    return url;
+}
+
+int rt_net_fetch(rt_str url_s, rt_str *out, rt_error *err, const rt_caps *caps, int line) {
+    if (has_nul(url_s)) rt_crash("URL contains a NUL byte", line);
+    char *url = cstr(url_s);
+    char host[254], what[300];
+    int tls;
+    int64_t port;
+    const char *rest = parse_url(url, &tls, host, &port);
+    if (!rest) {
+        *err = error_text("bad URL: %s%s", url, "");
+        free(url);
+        return 1;
+    }
+    snprintf(what, sizeof what, "%s:%lld", host, (long long)port);
+    require(caps, RT_CAP_NET, what, host, port, line);
+    pthread_once(&curl_once, curl_load);
+    CURL *c = curl.ok ? curl.init() : NULL;
+    if (!c) {
+        *err = error_text("cannot fetch %s: %s", what, "libcurl is not installed on this system");
+        free(url);
+        return 1;
+    }
+    size_t n = strlen(rest) + sizeof what + 16;
+    char *safe = malloc(n);
+    if (!safe) rt_crash("out of memory", line);
+    snprintf(safe, n, "%s://%s%s%s", tls ? "https" : "http", what, *rest == '/' ? "" : "/", rest);
+
+    fetch_buf body = {0};
+    /* Option numbers are part of libcurl's stable ABI (curl/curl.h). */
+    int bad = curl.setopt(c, 10002 /* URL */, safe) | curl.setopt(c, 181 /* PROTOCOLS */, 3L /* http, https */) |
+              curl.setopt(c, 52 /* FOLLOWLOCATION */, 0L) | curl.setopt(c, 10004 /* PROXY */, "") |
+              curl.setopt(c, 64 /* SSL_VERIFYPEER */, 1L) | curl.setopt(c, 81 /* SSL_VERIFYHOST */, 2L) |
+              curl.setopt(c, 99 /* NOSIGNAL */, 1L) | curl.setopt(c, 78 /* CONNECTTIMEOUT */, 30L) |
+              curl.setopt(c, 19 /* LOW_SPEED_LIMIT */, 1L) | curl.setopt(c, 20 /* LOW_SPEED_TIME */, 30L) |
+              curl.setopt(c, 10018 /* USERAGENT */, "routine") |
+              curl.setopt(c, 20011 /* WRITEFUNCTION */, fetch_write) | curl.setopt(c, 10001 /* WRITEDATA */, &body) |
+              curl.setopt(c, 43 /* NOPROGRESS */, 0L) | curl.setopt(c, 20219 /* XFERINFOFUNCTION */, fetch_progress);
+    int rc = -1;
+    if (!bad) {
+        block_begin();
+        rc = curl.perform(c);
+        block_end();
+    }
+    long status = 0;
+    if (rc == 0) curl.getinfo(c, 0x200002 /* RESPONSE_CODE */, &status);
+    curl.cleanup(c);
+    free(safe);
+    free(url);
+    if (rt_is_cancelled()) {
+        free(body.buf);
+        rt_cancelled();
+    }
+    int failed = 1;
+    if (rc != 0) {
+        *err = error_text("cannot fetch %s: %s", what, bad ? "this libcurl is too old" : curl.strerror(rc));
+    } else if (status < 200 || status >= 300) {
+        char code[64];
+        snprintf(code, sizeof code, "%ld%s", status, status >= 300 && status < 400 ? " (redirects are not followed)" : "");
+        *err = error_text("%s answered HTTP %s", what, code);
+    } else {
+        *out = copy_out(body.buf ? body.buf : "", (int64_t)body.len);
+        failed = 0;
+    }
+    free(body.buf);
+    return failed;
 }

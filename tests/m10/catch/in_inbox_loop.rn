@@ -1,0 +1,22 @@
+# expect-output:
+# sum 6, last good: 4
+import std.io
+
+rn main {
+    box = inbox[str](size: 8)
+    for w in ["2", "bad", "4", "worse"] {
+        box.send(w)
+    }
+    box.close()
+    mut sum = 0
+    mut last = ""
+    for w in box {
+        n = i64(w) catch -> -1
+        m = i64(w) catch {
+            continue
+        }
+        sum = sum + m
+        last = "$n"
+    }
+    io.out("sum $sum, last good: $last")
+}

@@ -1,0 +1,10 @@
+import std.io
+import std.net
+
+rn load <- str | error uses net("*.example.com:443") {
+    return net.fetch("https://example.org/")    # error: needs `net("example.org:443")`
+}
+
+rn main {
+    io.out(load() catch -> "")
+}

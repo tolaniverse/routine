@@ -170,6 +170,7 @@ int rt_fs_remove(rt_str path, rt_error *err, const rt_caps *caps, int line);
 bool rt_fs_exists(rt_str path, const rt_caps *caps, int line);
 int rt_fs_list(rt_str path, rt_strs *out, rt_error *err, const rt_caps *caps, int line);
 int rt_net_get(rt_str host, int64_t port, rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_fetch(rt_str url, rt_str *out, rt_error *err, const rt_caps *caps, int line);
 int rt_proc_run(rt_str cmd, rt_strs args, rt_str *out, rt_error *err, const rt_caps *caps, int line);
 /* Returns 1 when the variable is set. */
 int rt_env_get(rt_str name, rt_str *out, const rt_caps *caps, int line);

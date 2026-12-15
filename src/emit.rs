@@ -708,6 +708,12 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("int {ok} = rt_net_get({}, {}, {}, &{o}, &{e}, {caps}, {line});", a[0], a[1], a[2]));
                 self.temp(ty, maybe(&ok, Some(&o)))
             }
+            StdFn::NetFetch => {
+                self.line(&format!("rt_str {o} = {{0}}; rt_error {e} = {{{{0}}}};"));
+                let ok = self.fresh("ok");
+                self.line(&format!("int {ok} = rt_net_fetch({}, &{o}, &{e}, {caps}, {line});", a[0]));
+                self.temp(ty, maybe(&ok, Some(&o)))
+            }
             StdFn::ProcRun => {
                 self.line(&format!("rt_str {o} = {{0}}; rt_error {e} = {{{{0}}}};"));
                 let ok = self.fresh("ok");

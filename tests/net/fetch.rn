@@ -1,0 +1,16 @@
+mod main
+
+import std.io
+import std.net
+import std.env
+
+## Driven by tests/net/run.sh: prints what fetching each argument gave.
+rn main {
+    for url in env.args() {
+        body = net.fetch(url) catch (e) {
+            io.out("error: $e")
+            continue
+        }
+        io.out("ok ${body.trim()}")
+    }
+}

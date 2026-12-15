@@ -1,0 +1,36 @@
+# expect-output:
+# 1
+# skipped not a number: "x"
+# 3
+# spawn skipped
+# 10
+# stopped
+import std.io
+
+rn parse(str s) <- i64 | error {
+    return i64(s)?
+}
+
+rn main {
+    for w in ["1", "x", "3"] {
+        n = parse(w) catch (e) {
+            io.out("skipped $e")
+            continue
+        }
+        io.out("$n")
+    }
+    for w in ["y", "10", "z"] {
+        spawn {
+            n = parse(w)
+        } catch {
+            if w == "z" {
+                break
+            } else {
+                io.out("spawn skipped")
+                continue
+            }
+        }
+        io.out("$n")
+    }
+    io.out("stopped")
+}

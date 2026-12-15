@@ -60,3 +60,6 @@ jobs:
           grep -q "routine tree" err.txt
           grep -q "worker" err.txt
           grep -q "done" out.txt
+
+      - name: net.fetch (local server and real HTTPS)
+        run: tests/net/run.sh

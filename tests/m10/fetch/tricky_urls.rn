@@ -1,0 +1,29 @@
+# expect-output:
+# bad URL: https://api.example.com@evil.com/
+# bad URL: https://api.example.com:443@evil.com/
+# bad URL: https://api.example.com\@evil.com/
+# bad URL: file:///etc/passwd
+# bad URL: https://a b/
+import std.io
+import std.net
+
+## URLs written to look like an allowed host must not reach another one.
+rn load(str url) <- str | error uses net("api.example.com:443") {
+    return net.fetch(url)
+}
+
+rn main {
+    for u in [
+        "https://api.example.com@evil.com/",
+        "https://api.example.com:443@evil.com/",
+        "https://api.example.com\\@evil.com/",
+        "file:///etc/passwd",
+        "https://a b/",
+    ] {
+        s = load(u) catch (e) {
+            io.out("$e")
+            continue
+        }
+        io.out("fetched $s")
+    }
+}
