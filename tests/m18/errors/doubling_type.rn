@@ -1,0 +1,25 @@
+mod main
+
+type P[A, B] {
+    A a
+    B b
+}
+
+type A[T] {
+    B[T] b
+}
+
+type B[T] {              # error: `B` contains itself
+    B[P[T, T]] b
+}
+
+type C[T] {              # error: `C` contains itself
+    D[T] d
+}
+
+type D[T] {
+    C[P[T, T]] c
+}
+
+rn main {
+}

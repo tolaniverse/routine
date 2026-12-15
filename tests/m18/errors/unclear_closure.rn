@@ -1,0 +1,18 @@
+import std.io
+
+type Box[T] {
+    T item
+}
+
+rn apply[A, B](rn(A) <- B f) {
+    io.out("x")
+}
+
+rn open[T](Box[T] b) <- T {
+    return b.item
+}
+
+rn main {
+    apply(rn(x) -> x)        # error: can't tell the type of `x`
+    y = open(5)              # error: expected Box[T], found i64
+}

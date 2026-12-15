@@ -1,0 +1,45 @@
+# expect-output:
+# 4 4
+# 9
+# 1
+# 6 6
+# 2.5
+# x1
+import std.io
+
+## Arguments may come in any order: the ones that say nothing wait.
+rn id[T](T x) <- T {
+    return x
+}
+
+rn apply[A, B](rn(A) <- B f, A x) <- B {
+    return f(x)
+}
+
+rn first_or[T]([]T xs, T other) <- T {
+    if len(xs) == 0 {
+        return other
+    }
+    return xs[0]
+}
+
+rn size[T]([]T a, [][]T b) <- i64 {
+    return len(a) + len(b)
+}
+
+rn fold[T, A](rn(A, T) <- A step, A start, []T xs) <- A {
+    mut a = start
+    for x in xs {
+        a = step(a, x)
+    }
+    return a
+}
+
+rn main {
+    io.out("${apply(id, 4)} ${apply(rn(i64 x) -> x, 4)}")
+    io.out("${first_or([], 9)}")
+    io.out("${size([], [[1]])}")
+    io.out("${apply(rn(x) -> x + 1, 5)} ${fold(rn(a, x) -> a + x, 0, [1, 2, 3])}")
+    io.out("${first_or([], 2.5)}")
+    io.out(fold(rn(a, x) -> "$a$x", "x", [1]))
+}

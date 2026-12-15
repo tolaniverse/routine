@@ -410,7 +410,7 @@ full = q.put("a").put("b")
 
 - **Type arguments are never written in calls.** They come from the arguments
   and from the type the result is used as. Arguments whose own type depends on
-  the use (`[]`, `none`, whole numbers, closures) are looked at last. If that
+  the use (`[]`, `none`, whole numbers, closures) are looked at last, in whatever order works. If that
   isn't enough, the error asks for a type: `Queue[str] q = Queue()`.
 - In types they're always written: `Queue[str]`, `shop.Page[cart.Item]`.
 - **The body is checked once, where it's written**, for every possible `T`. So a

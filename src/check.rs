@@ -528,7 +528,7 @@ impl Checker {
     /// Does `t` contain `target` by value (not through a list or routine)?
     fn contains_itself(&self, t: &Type, target: &str, seen: &mut HashSet<Type>) -> bool {
         // Types that grow forever are reported by `generic::expand`.
-        if seen.len() > 1000 || !seen.insert(t.clone()) {
+        if seen.len() > 1000 || t.to_string().len() > 1000 || !seen.insert(t.clone()) {
             return false;
         }
         let mut parts: Vec<Type> = self.struct_of(t).into_iter().flatten().map(|f| f.ty).collect();
@@ -2101,6 +2101,17 @@ impl Checker {
         }
     }
 
+    /// Does an undecided argument have a usual type, like i64 for `4`?
+    fn speaks(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::NoneLit | ExprKind::Name(_) | ExprKind::Field(..) => false,
+            ExprKind::List(items) => items.iter().any(|x| self.speaks(x)),
+            ExprKind::Closure(c) => c.params.iter().all(|p| p.1.is_some()),
+            ExprKind::Call { args, .. } | ExprKind::Method { args, .. } => args.iter().any(|a| self.speaks(&a.value)),
+            _ => true,
+        }
+    }
+
     /// Work out type arguments from values and the types they're used as, and
     /// from what the result is used for. Gives them and the result's type.
     fn solve(&mut self, mut h: Holes, pairs: Vec<(&mut Expr, Type)>, result: &Type, want: Option<&Type>, line: usize) -> Option<(Vec<Type>, Type)> {
@@ -2116,7 +2127,20 @@ impl Checker {
                 (_, w) => h.learn(&result, w),
             }
         }
-        for (e, t) in later {
+        // Each one may settle what the others need, so take the clearest first.
+        let mut later = later;
+        while !later.is_empty() {
+            let rank = |(e, t): &(&mut Expr, Type)| {
+                let t = h.fill(&h.open(t));
+                match &t {
+                    t if !generic::has_holes(t) => 0,
+                    Type::Func(ps, ..) if !ps.iter().any(generic::has_holes) => 1,
+                    _ if self.speaks(e) => 2,
+                    _ => 3,
+                }
+            };
+            let next = (0..later.len()).min_by_key(|&i| rank(&later[i])).unwrap_or(0);
+            let (e, t) = later.remove(next);
             self.solve_one(&mut h, e, &t);
         }
         let args = self.arguments_found(&h, line)?;
@@ -2136,8 +2160,8 @@ impl Checker {
         };
         let before = self.diags.len();
         let got = self.expr(e, hint.as_ref());
-        if got == Type::Error {
-            h.bad |= self.diags.len() > before;
+        if got == Type::Error || self.diags.len() > before && generic::has_errors(&got) {
+            h.bad = true; // reported
             return;
         }
         if got.can_fail() && !matches!(t, Type::Maybe { err: true, .. }) {
@@ -2150,7 +2174,7 @@ impl Checker {
         if generic::has_holes(&known) {
             // `none` says nothing about `T`; anything else doesn't fit at all.
             if got != Type::NoneVal && got != Type::ErrorVal {
-                self.error(e.line, format!("expected {known}, found {got}"));
+                self.error(e.line, format!("expected {}, found {got}", h.show(&known)));
                 h.bad = true;
             }
             return;

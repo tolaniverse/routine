@@ -79,7 +79,7 @@ See [tests/README.md](tests/README.md).
 | 15 | Fixes from bug hunting: name clashes with C, characters in `${...}`, nested options in `match`, file checks that links could escape, slow loops with large state | Done (11 tests) |
 | 16 | Ping, ICMP probes, network interfaces; installable with cargo | Done (6 tests) |
 | 17 | Programs of several files: modules, `pub`, imports | Done (15 tests) |
-| 18 | Generic routines and types | Done (34 tests) |
+| 18 | Generic routines and types | Done (37 tests) |
 
 ## Editors
 

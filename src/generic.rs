@@ -36,13 +36,21 @@ pub fn subst(t: &Type, names: &[String], args: &[Type]) -> Type {
     })
 }
 
-pub fn has_holes(t: &Type) -> bool {
+fn mentions(t: &Type, what: fn(&Type) -> bool) -> bool {
     let mut found = false;
     map_type(t, &mut |t| {
-        found |= matches!(t, Type::Var(_));
+        found |= what(&t);
         t
     });
     found
+}
+
+pub fn has_holes(t: &Type) -> bool {
+    mentions(t, |t| matches!(t, Type::Var(_)))
+}
+
+pub fn has_errors(t: &Type) -> bool {
+    mentions(t, |t| matches!(t, Type::Error | Type::Unknown))
 }
 
 /// The type arguments of one call, as far as they're known.
@@ -67,6 +75,14 @@ impl Holes {
     pub fn fill(&self, t: &Type) -> Type {
         map_type(t, &mut |t| match t {
             Type::Var(i) => self.found[i].clone().unwrap_or(t),
+            t => t,
+        })
+    }
+
+    /// For messages: holes by the name of their parameter.
+    pub fn show(&self, t: &Type) -> Type {
+        map_type(t, &mut |t| match t {
+            Type::Var(i) => Type::Param(self.names[i].clone()),
             t => t,
         })
     }
