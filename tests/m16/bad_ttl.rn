@@ -1,0 +1,7 @@
+# expect-crash: ttl must be between 1 and 255
+import std.io
+import std.net
+
+rn main <- void | error {
+    net.probe("127.0.0.1", 0, 56, 1s)?
+}

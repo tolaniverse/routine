@@ -726,6 +726,27 @@ Port 0 picks a free port; `l.local()` tells which.
   capability, so a routine without `uses` can serve a connection it was given.
 - A TLS server (accepting encrypted connections) is not supported yet.
 
+**Probes and interfaces**
+
+| Routine | Result |
+|---|---|
+| `net.ping(str host, duration timeout)` | `net.Reply \| error`; no answer is an error |
+| `net.probe(str host, i64 ttl, i64 size, duration timeout)` | `net.Reply \| error \| none`; no answer is `none` |
+| `net.interfaces()` | `[]net.Interface \| error` |
+
+- A probe is one ICMP echo packet with `size` bytes of data that may pass `ttl`
+  routers. `net.Reply` has `ip` (who answered), `reached` (false when a router
+  on the way answered because the hops ran out), `ttl` (of the answer, 0 if
+  unknown) and `time`. Sending probes with `ttl` 1, 2, 3... gives a traceroute:
+  see `examples/traceroute.rn`.
+- "Unreachable" answers are errors that name who said so.
+- `ping` and `probe` need `net` for the host, on any port. No special rights are
+  needed on macOS, nor on most Linux systems; where the system forbids it, the
+  error says so (`net.ipv4.ping_group_range`).
+- `net.Interface` has `name`, `up`, `loopback`, `mtu`, `mac` (empty when there is
+  none, and on macOS, which hides it) and `addrs`, each with `ip` and `prefix`
+  (`24` for a `/24`). It needs some `net` capability.
+
 **HTTP**
 
 ```

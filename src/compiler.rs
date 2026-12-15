@@ -69,6 +69,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("rt.h", include_str!("../runtime/rt.h")),
     ("rt.c", include_str!("../runtime/rt.c")),
     ("net.inc", include_str!("../runtime/net.inc")),
+    ("icmp.inc", include_str!("../runtime/icmp.inc")),
     ("json.inc", include_str!("../runtime/json.inc")),
     ("float.inc", include_str!("../runtime/float.inc")),
     ("map.inc", include_str!("../runtime/map.inc")),

@@ -1,5 +1,6 @@
 /* POSIX + BSD APIs (Linux needs this with -std=c11; macOS ignores it). */
 #define _GNU_SOURCE
+#define __APPLE_USE_RFC_3542 1 /* IPv6 hop limits on macOS */
 #include "rt.h"
 
 #include <dirent.h>
@@ -7,6 +8,14 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#ifdef __linux__
+#include <netpacket/packet.h>
+#else
+#include <net/if_dl.h>
+#endif
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -1728,6 +1737,7 @@ void *rt_list_push(void *ptr, int64_t len, int64_t cap, int64_t elem, int64_t *n
 }
 
 #include "net.inc"
+#include "icmp.inc"
 #include "json.inc"
 #include "float.inc"
 #include "map.inc"

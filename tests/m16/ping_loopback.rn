@@ -1,0 +1,17 @@
+# expect-output:
+# 127.0.0.1 reached: true, timed: true
+# ::1 reached: true, timed: true
+# big one reached: true
+import std.io
+import std.net
+
+rn main <- void | error {
+    for ip in ["127.0.0.1", "::1"] {
+        r = net.ping(ip, 5s)?
+        io.out("${r.ip} reached: ${r.reached}, timed: ${r.time > 0ms and r.time < 5s}")
+    }
+    match net.probe("127.0.0.1", 1, 1400, 5s)? {
+        net.Reply r -> io.out("big one reached: ${r.reached}")
+        none        -> io.out("no answer")
+    }
+}

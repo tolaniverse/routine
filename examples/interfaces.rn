@@ -1,0 +1,17 @@
+mod main
+
+import std.io
+import std.net
+
+## Lists this machine's network interfaces that are up and have an address.
+rn main <- void | error uses net {
+    for i in net.interfaces()? {
+        if not i.up or len(i.addrs) == 0 {
+            continue
+        }
+        io.out("${i.name}  mtu ${i.mtu}  ${i.mac}")
+        for a in i.addrs {
+            io.out("    ${a.ip}/${a.prefix}")
+        }
+    }
+}

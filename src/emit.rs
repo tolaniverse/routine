@@ -2186,13 +2186,20 @@ impl<'a> Emitter<'a> {
         match t {
             Type::List(el) if **el == Type::U8 => "rt_bytes",
             Type::List(el) if **el == Type::Str => "rt_strs",
-            Type::List(_) => "rt_headers",
+            Type::List(el) => match &**el {
+                Type::Named(n) if n == "net.Interface" => "rt_interfaces",
+                Type::Named(n) if n == "net.IfAddr" => "rt_ifaddrs",
+                _ => "rt_headers",
+            },
             Type::Named(n) => match n.as_str() {
                 "net.Addr" => "rt_addr",
                 "net.Packet" => "rt_packet",
                 "net.Header" => "rt_header",
                 "net.Request" => "rt_request",
                 "net.Timing" => "rt_timing",
+                "net.Reply" => "rt_reply",
+                "net.IfAddr" => "rt_ifaddr",
+                "net.Interface" => "rt_interface",
                 _ => "rt_response",
             },
             t => ctype_simple(t),

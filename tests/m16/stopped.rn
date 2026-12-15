@@ -1,0 +1,26 @@
+# expect-output:
+# quick won
+import std.io
+import std.net
+
+## 192.0.2.1 is reserved for documentation, so nobody answers; the probe must
+## stop when its race is lost. Without a network it fails at once instead.
+rn slow <- str | error uses net {
+    net.ping("192.0.2.1", 1h)?
+    return "impossible"
+}
+
+rn quick <- str | error {
+    sleep(50ms)
+    return "quick won"
+}
+
+rn main <- void | error {
+    spawn first {
+        r = slow()
+        r = quick()
+    } catch (e) {
+        return e
+    }
+    io.out(r)
+}

@@ -1,0 +1,28 @@
+# expect-output:
+# 200 answers
+import std.io
+import std.net
+
+rn some(i64 n) <- i64 | error uses net("127.0.0.1") {
+    mut ok = 0
+    for _ in 0..n {
+        r = net.ping("127.0.0.1", 5s)?
+        if r.reached and r.ip == "127.0.0.1" {
+            ok = ok + 1
+        }
+    }
+    return ok
+}
+
+## Each probe must get its own answer, not another routine's.
+rn main <- void | error {
+    spawn {
+        a = some(50)
+        b = some(50)
+        c = some(50)
+        d = some(50)
+    } catch (e) {
+        return e
+    }
+    io.out("${a + b + c + d} answers")
+}

@@ -77,6 +77,7 @@ See [tests/README.md](tests/README.md).
 | 13 | Steady memory in long-running loops; language server | Done (1 test, plus unit tests) |
 | 14 | `f64` and `map[K, V]`, also in JSON | Done (16 tests) |
 | 15 | Fixes from bug hunting: name clashes with C, characters in `${...}`, nested options in `match`, file checks that links could escape, slow loops with large state | Done (11 tests) |
+| 16 | Ping, ICMP probes, network interfaces; installable with cargo | Done (6 tests) |
 
 ## Editors
 
@@ -104,6 +105,8 @@ cargo run -- check hello.rn # report errors without building
 cargo run -- run hello.rn   # compile and run a program
 cargo run -- run examples/github.rn            # call a JSON API
 cargo run -- run examples/netcheck.rn          # check a host layer by layer
+cargo run -- run examples/traceroute.rn github.com
+cargo run -- run examples/interfaces.rn
 cargo run -- doc examples/filesize.rn --run   # docs, capabilities, measurements
 ```
 
@@ -118,7 +121,7 @@ Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtim
 | `src/doc.rs` | `routine doc` |
 | `src/lsp.rs`, `editors/` | `routine lsp` and editor plugins |
 | `src/testrun.rs` | `routine test` |
-| `src/netlib.rs`, `runtime/net.inc` | `std.net` |
+| `src/netlib.rs`, `runtime/net.inc`, `runtime/icmp.inc` | `std.net` |
 | `runtime/json.inc` | `std.json` |
 | `runtime/float.inc`, `runtime/map.inc` | `f64`, `map` |
 | `runtime/` | Scheduler, per-routine memory, crashes, checked arithmetic, strings, I/O |

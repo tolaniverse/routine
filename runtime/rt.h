@@ -247,6 +247,34 @@ typedef struct {
     rt_timing f_timing;
 } rt_response;
 
+typedef struct {
+    rt_str f_ip;
+    bool f_reached;
+    int64_t f_ttl, f_time;
+} rt_reply;
+typedef struct {
+    rt_str f_ip;
+    int64_t f_prefix;
+} rt_ifaddr;
+typedef struct {
+    rt_ifaddr *ptr;
+    int64_t len;
+} rt_ifaddrs;
+typedef struct {
+    rt_str f_name;
+    bool f_up, f_loopback;
+    int64_t f_mtu;
+    rt_str f_mac;
+    rt_ifaddrs f_addrs;
+} rt_interface;
+typedef struct {
+    rt_interface *ptr;
+    int64_t len;
+} rt_interfaces;
+
+int rt_net_ping(rt_str host, int64_t timeout, rt_reply *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_probe(rt_str host, int64_t ttl, int64_t size, int64_t timeout, rt_reply *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_interfaces(rt_interfaces *out, rt_error *err, const rt_caps *caps, int line);
 int rt_net_lookup(rt_str host, rt_strs *out, rt_error *err, const rt_caps *caps, int line);
 int rt_net_reverse(rt_str ip, rt_str *out, rt_error *err, const rt_caps *caps, int line);
 int rt_net_dial(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, int line);

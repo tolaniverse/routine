@@ -1,0 +1,19 @@
+# expect-output:
+# loopback: up true, mtu true, address true
+import std.io
+import std.net
+
+rn main <- void | error {
+    for i in net.interfaces()? {
+        if not i.loopback {
+            continue
+        }
+        mut found = false
+        for a in i.addrs {
+            if a.ip == "127.0.0.1" and a.prefix == 8 {
+                found = true
+            }
+        }
+        io.out("loopback: up ${i.up}, mtu ${i.mtu > 0}, address $found")
+    }
+}

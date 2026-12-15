@@ -1,0 +1,16 @@
+import std.io
+import std.net
+
+rn look <- void | error {
+    net.interfaces()?               # error: needs `net`
+}
+
+rn knock <- void | error uses net("example.com:443") {
+    net.ping("example.org", 1s)?    # error: needs `net("example.org")`
+}
+
+rn main {
+    look() catch {}
+    knock() catch {}
+    io.out("x")
+}

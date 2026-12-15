@@ -35,6 +35,24 @@ type net.Timing {
     duration first_byte
     duration total
 }
+type net.Reply {
+    str ip
+    bool reached
+    i64 ttl
+    duration time
+}
+type net.IfAddr {
+    str ip
+    i64 prefix
+}
+type net.Interface {
+    str name
+    bool up
+    bool loopback
+    i64 mtu
+    str mac
+    []net.IfAddr addrs
+}
 type net.Response {
     i64 status
     str version
@@ -66,6 +84,8 @@ pub enum Need {
     HostPort(CapKind, usize),
     /// Argument 0 is a host; any allowed port will do (DNS).
     Host,
+    /// Any `net` capability (facts about this machine's network).
+    Any,
     /// Argument 0 is a `net.Request`.
     Request,
 }
@@ -90,6 +110,12 @@ pub fn routine(name: &str) -> Option<Op> {
     let bind = Need::HostPort(CapKind::NetListen, 0);
     match name {
         "lookup" => op("rt_net_lookup", vec![Str], fails(Type::List(Box::new(Str))), Need::Host),
+        "ping" => op("rt_net_ping", vec![Str, Duration], fails(named("Reply")), Need::Host),
+        "probe" => {
+            let reply = Type::maybe(named("Reply"), true, true);
+            op("rt_net_probe", vec![Str, I64, I64, Duration], reply, Need::Host)
+        }
+        "interfaces" => op("rt_net_interfaces", vec![], fails(Type::List(Box::new(named("Interface")))), Need::Any),
         "reverse" => op("rt_net_reverse", vec![Str], fails(Str), Need::Host),
         "dial" => op("rt_net_dial", dial(), conn(), out),
         "dial_tls" => op("rt_net_dial_tls", dial(), conn(), out),

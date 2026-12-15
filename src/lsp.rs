@@ -59,6 +59,9 @@ const STD: &[(&str, &str, &str, &str)] = &[
     ("net", "request", "net.request(net.Request) <- net.Response | error", "A full HTTP request. Needs `net`."),
     ("net", "lookup", "net.lookup(str host) <- []str | error", "The host's addresses. Needs `net`."),
     ("net", "reverse", "net.reverse(str ip) <- str | error", "The address's name. Needs `net`."),
+    ("net", "ping", "net.ping(str host, duration timeout) <- net.Reply | error", "Is the host there? Needs `net`."),
+    ("net", "probe", "net.probe(str host, i64 ttl, i64 size, duration timeout) <- net.Reply | error | none", "One ICMP packet that dies after `ttl` hops; `none` if nobody answers. Needs `net`."),
+    ("net", "interfaces", "net.interfaces() <- []net.Interface | error", "This machine's network interfaces. Needs `net`."),
     ("net", "dial", "net.dial(str host, i64 port, duration timeout) <- net.Conn | error", "Opens a TCP connection. Needs `net`."),
     ("net", "dial_tls", "net.dial_tls(str host, i64 port, duration timeout) <- net.Conn | error", "Opens an encrypted connection. Needs `net`."),
     ("net", "dial_udp", "net.dial_udp(str host, i64 port, duration timeout) <- net.Conn | error", "One read or write per packet. Needs `net`."),
@@ -752,7 +755,7 @@ impl Doc {
                 None => {
                     STD.iter().filter(|s| s.0 == of.text).for_each(|s| add(s.1, 3, s.2));
                     if of.text == "net" {
-                        ["Conn", "Listener", "Udp", "Addr", "Packet", "Response"].iter().for_each(|t| add(t, 22, "type"));
+                        ["Conn", "Listener", "Udp", "Addr", "Packet", "Response", "Reply", "Interface"].iter().for_each(|t| add(t, 22, "type"));
                     }
                 }
             }

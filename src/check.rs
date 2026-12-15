@@ -2048,6 +2048,7 @@ impl Checker {
         }
         match need {
             netlib::Need::Nothing => {}
+            netlib::Need::Any => self.need_kind(CapKind::Net, line, what),
             netlib::Need::HostPort(kind, i) => {
                 let (Some(h), Some(p)) = (args.get(i), args.get(i + 1)) else { return };
                 match (text(&h.value), &p.value.kind) {

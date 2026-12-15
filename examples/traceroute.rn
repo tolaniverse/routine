@@ -1,0 +1,45 @@
+mod main
+
+import std.io
+import std.net
+import std.env
+
+## Shows every router between you and a host.
+##
+##   routine run examples/traceroute.rn github.com
+
+## Asks hop number `ttl` three times, since routers often skip some answers.
+rn hop(str host, i64 ttl) <- net.Reply | error | none uses net {
+    for _ in 0..3 {
+        match net.probe(host, ttl, 56, 1s)? {
+            net.Reply r -> return r
+            none        -> {}
+        }
+    }
+    return none
+}
+
+rn ms(duration d) <- str {
+    return "${(f64(d.us()) / 1000).fixed(1)} ms"
+}
+
+rn main <- void | error {
+    args = env.args()
+    mut host = "github.com"
+    if len(args) > 0 {
+        host = args[0]
+    }
+    io.out("route to $host (${net.lookup(host)?[0]})")
+    for ttl in 1..31 {
+        match hop(host, ttl)? {
+            none        -> io.out("$ttl  no answer")
+            net.Reply r -> {
+                name = net.reverse(r.ip) catch -> "-"
+                io.out("$ttl  ${r.ip}  $name  ${ms(r.time)}")
+                if r.reached {
+                    return
+                }
+            }
+        }
+    }
+}
