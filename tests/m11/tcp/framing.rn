@@ -1,0 +1,56 @@
+# expect-output:
+# 4: ping
+# 0:
+# 3: 010203
+# cannot read: the connection ended after 1 of 2 bytes
+# cannot read: no separator within 4 bytes
+import std.io
+import std.net
+
+## Length-prefixed frames: two bytes, big-endian, then the data.
+rn frame([]u8 data) <- []u8 {
+    n = u16(len(data))
+    return [u8(n >> 8), u8(n & 0xFF)].concat(data)
+}
+
+rn read_frame(net.Conn c) <- []u8 | error {
+    h = c.read_exact(2, 5s)?
+    return c.read_exact(i64(h[0]) << 8 | i64(h[1]), 5s)?
+}
+
+rn send_all(net.Listener l) <- void | error {
+    a = l.accept()?
+    []u8 empty = []
+    a.write(frame("ping".bytes()).concat(frame(empty)), 5s)?
+    a.write(frame([1, 2, 3]).push(9), 5s)?
+    a.finish()?
+    b = l.accept()?
+    b.write("no newline here".bytes(), 5s)?
+}
+
+rn receive(i64 port) <- void | error uses net {
+    a = net.dial("127.0.0.1", port, 5s)?
+    one = read_frame(a)?
+    io.out("${len(one)}: ${one.text()?}")
+    io.out("${len(read_frame(a)?)}:")
+    three = read_frame(a)?
+    io.out("${len(three)}: ${three.hex()}")
+    read_frame(a) catch (e) {
+        io.out("$e")
+    }
+    b = net.dial("127.0.0.1", port, 5s)?
+    b.read_until("\n", 4, 5s) catch (e) {
+        io.out("$e")
+    }
+}
+
+rn main <- void | error {
+    l = net.listen("127.0.0.1", 0)?
+    port = l.local()?.port
+    spawn {
+        send_all(l)
+        receive(port)
+    } catch (e) {
+        return e
+    }
+}

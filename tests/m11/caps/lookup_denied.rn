@@ -1,0 +1,12 @@
+import std.io
+import std.net
+
+rn find <- []str | error uses net("*.example.com:443") {
+    return net.lookup("example.org")    # error: needs `net("example.org")`
+}
+
+rn main {
+    find() catch (e) {
+        io.out("$e")
+    }
+}

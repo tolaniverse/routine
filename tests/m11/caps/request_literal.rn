@@ -1,0 +1,12 @@
+import std.io
+import std.net
+
+rn call <- net.Response | error uses net("api.example.com:443") {
+    return net.request(net.Request(url: "https://example.org/"))    # error: needs `net("example.org:443")`
+}
+
+rn main {
+    call() catch (e) {
+        io.out("$e")
+    }
+}

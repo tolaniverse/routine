@@ -1,0 +1,27 @@
+# expect-output:
+# server got ping from 127.0.0.1
+# client got pong
+# empty: 0
+# cannot receive: timed out
+import std.io
+import std.net
+
+rn main <- void | error {
+    server = net.listen_udp("127.0.0.1", 0)?
+    port = server.local()?.port
+    c = net.dial_udp("127.0.0.1", port, 1s)?
+    c.write("ping".bytes(), 1s)?
+    p = server.recv(1500, 5s)?
+    io.out("server got ${p.data.text()?} from ${p.from.ip}")
+    server.send(p.from.ip, p.from.port, "pong".bytes())?
+    match c.read(1500, 5s)? {
+        []u8 b -> io.out("client got ${b.text()?}")
+        none   -> io.out("closed")
+    }
+    []u8 nothing = []
+    c.write(nothing, 1s)?
+    io.out("empty: ${len(server.recv(1500, 5s)?.data)}")
+    server.recv(1500, 20ms) catch (e) {
+        io.out("$e")
+    }
+}

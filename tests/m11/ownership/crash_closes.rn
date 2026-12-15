@@ -1,0 +1,50 @@
+# expect-output:
+# worker crashed: crash: division by zero (line 14)
+# client saw the end
+# after a normal end too
+import std.io
+import std.net
+
+## A crashed routine's connections are closed, so the other side notices.
+## Also inside an inbox loop, whose scratch memory the crash skips over.
+rn worker(inbox[net.Conn] conns) {
+    for c in conns {
+        c.write("hi".bytes(), 1s) catch {}
+        z = 0
+        io.out("${1 / z}")
+    }
+}
+
+rn polite(net.Listener l) <- void | error {
+    c = l.accept()?
+    c.write("hi".bytes(), 1s)?
+}
+
+rn expect_end(net.Conn c, str text) <- void | error {
+    c.read_exact(2, 5s)?
+    match c.read(10, 5s)? {
+        []u8 b -> io.out("unexpected ${b.hex()}")
+        none   -> io.out(text)
+    }
+}
+
+rn main <- void | error {
+    l = net.listen("127.0.0.1", 0)?
+    port = l.local()?.port
+    c = net.dial("127.0.0.1", port, 5s)?
+    conns = inbox[net.Conn](size: 1)
+    conns.send(l.accept()?)
+    spawn {
+        worker(conns)
+    } catch (e) {
+        io.out("worker crashed: $e")
+    }
+    expect_end(c, "client saw the end")?
+    d = net.dial("127.0.0.1", port, 5s)?
+    spawn {
+        polite(l)
+        expect_end(d, "after a normal end too")
+    } catch (e) {
+        return e
+    }
+}

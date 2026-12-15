@@ -1,6 +1,6 @@
 # expect-output:
 # exists: true
-# rt.c, rt.h
+# f1.txt, f2.txt
 # exists after remove: false
 # cannot read build/tests/m5_nope.txt: No such file or directory
 import std.io
@@ -10,7 +10,7 @@ rn main <- void | error {
     p = "build/tests/m5_ops.txt"
     fs.write(p, "data")?
     io.out("exists: ${fs.exists(p)}")
-    names = fs.list("runtime")?
+    names = fs.list("examples/data")?
     io.out("${names[0]}, ${names[1]}")
     fs.remove(p)?
     io.out("exists after remove: ${fs.exists(p)}")

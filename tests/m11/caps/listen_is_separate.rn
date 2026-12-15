@@ -1,0 +1,11 @@
+import std.io
+import std.net
+
+rn serve <- void | error uses net {
+    l = net.listen("127.0.0.1", 8080)?  # error: needs `net.listen("127.0.0.1:8080")`
+    l.close()
+}
+
+rn main {
+    serve() catch {}
+}

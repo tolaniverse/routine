@@ -1,0 +1,63 @@
+mod main
+
+import std.io
+import std.net
+import std.env
+
+## Checks a host one network layer at a time, and says which layer failed.
+##
+##   routine build examples/netcheck.rn
+##   ./build/examples_netcheck github.com
+
+rn dns(str host) <- str | error uses net {
+    ips = net.lookup(host)?
+    mut all = ips[0]
+    for ip in ips[1..] {
+        all = "$all, $ip"
+    }
+    return all
+}
+
+rn tcp(str host) <- str | error uses net {
+    c = net.dial(host, 443, 5s)?
+    to = c.peer()?
+    return "connected to ${to.ip}:${to.port} from ${c.local()?.ip}"
+}
+
+## Speaks HTTP by hand over TLS, to show the raw bytes are yours.
+rn tls(str host) <- str | error uses net {
+    c = net.dial_tls(host, 443, 5s)?
+    c.write("HEAD / HTTP/1.1\r\nHost: $host\r\nUser-Agent: routine\r\nConnection: close\r\n\r\n".bytes(), 5s)?
+    match c.read_until("\r\n", 4096, 5s)? {
+        []u8 line -> return line.text()?.trim()
+        none      -> return error("closed without an answer")
+    }
+}
+
+rn http(str host) <- str | error uses net {
+    r = net.request(net.Request(url: "https://$host/", timeout: 10s))?
+    t = r.timing
+    return "${r.status} over HTTP/${r.version}, ${len(r.body)} bytes: dns ${t.dns.ms()}ms, connect ${t.connect.ms()}ms, tls ${t.tls.ms()}ms, first byte ${t.first_byte.ms()}ms, total ${t.total.ms()}ms"
+}
+
+rn step(str name, rn(str) <- str | error uses net f, str host) uses net {
+    said = f(host) catch (e) {
+        io.out("$name  FAIL  $e")
+        return
+    }
+    io.out("$name  ok    $said")
+}
+
+rn main {
+    mut hosts = env.args()
+    if len(hosts) == 0 {
+        hosts = ["github.com"]
+    }
+    for host in hosts {
+        io.out(host)
+        step("  dns ", dns, host)
+        step("  tcp ", tcp, host)
+        step("  tls ", tls, host)
+        step("  http", http, host)
+    }
+}

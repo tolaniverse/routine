@@ -1,0 +1,29 @@
+mod main
+
+import std.io
+import std.net
+import std.env
+
+## Driven by tests/net/run.sh: host and port, TLS by hand and over HTTP.
+rn by_hand(str host, i64 port) <- str | error uses net {
+    c = net.dial_tls(host, port, 15s)?
+    c.write("GET /ok HTTP/1.0\r\nHost: $host\r\nUser-Agent: routine\r\n\r\n".bytes(), 5s)?
+    match c.read_until("\r\n", 4096, 10s)? {
+        []u8 b -> return b.text()?.trim()
+        none   -> return "closed"
+    }
+}
+
+rn over_http(str host, i64 port, bool insecure) <- str | error uses net {
+    r = net.request(net.Request(url: "https://$host:$port/ok", insecure: insecure))?
+    return "${r.status}"
+}
+
+rn main <- void | error {
+    args = env.args()
+    host = args[0]
+    port = i64(args[1])?
+    io.out("by hand: ${by_hand(host, port) catch (e) -> "$e"}")
+    io.out("http: ${over_http(host, port, false) catch (e) -> "$e"}")
+    io.out("insecure: ${over_http(host, port, true) catch (e) -> "$e"}")
+}

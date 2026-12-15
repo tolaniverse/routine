@@ -1,0 +1,28 @@
+# expect-output:
+# 68c3a9 3
+# hé
+# not valid UTF-8 at byte 1
+# not valid UTF-8 at byte 0
+# not valid UTF-8 at byte 0
+# 1500 1500000
+# 1 2 3 4
+import std.io
+import std.net
+
+rn main <- void | error {
+    b = "hé".bytes()
+    io.out("${b.hex()} ${len(b)}")
+    io.out(b.text()?)
+    [][]u8 bad = [[104, 0xFF], [0xC0, 0x80], [0xED, 0xA0, 0x80]]
+    for x in bad {
+        s = x.text() catch (e) {
+            io.out("$e")
+            continue
+        }
+        io.out("wrong: $s")
+    }
+    d = 1500ms
+    io.out("${d.ms()} ${d.us()}")
+    xs = [1, 2].concat([3, 4])
+    io.out("${xs[0]} ${xs[1]} ${xs[2]} ${xs[3]}")
+}

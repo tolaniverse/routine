@@ -1,0 +1,23 @@
+# expect-output:
+# failed: no
+# went on
+import std.io
+
+rn work(bool ok) <- i64 | error {
+    if not ok {
+        return error("no")
+    }
+    return 1
+}
+
+## Nothing uses the result, so the `catch` block may simply end.
+rn main {
+    work(true) catch (e) {
+        io.out("never $e")
+    }
+    work(false) catch (e) {
+        io.out("failed: $e")
+    }
+    work(false) catch {}
+    io.out("went on")
+}

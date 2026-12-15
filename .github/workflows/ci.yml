@@ -63,3 +63,14 @@ jobs:
 
       - name: net.fetch (local server and real HTTPS)
         run: tests/net/run.sh
+
+      - name: HTTP server example
+        run: |
+          cargo run --locked -- build examples/http_server.rn
+          ./build/examples_http_server 18080 &
+          pid=$!
+          sleep 2
+          curl -sf http://127.0.0.1:18080/hello | grep -q "hello, 127.0.0.1"
+          curl -s http://127.0.0.1:18080/crash || true
+          curl -sf http://127.0.0.1:18080/ | grep -q "routine is up"
+          kill $pid

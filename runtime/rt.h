@@ -69,6 +69,8 @@ typedef struct rt_task {
     const char *name;
     /* Bytes held now, and the most ever held (all its arenas, incl. scratch). */
     int64_t live_bytes, peak_bytes;
+    /* The result may hold a socket: leave those open for the parent. */
+    int keep_sockets;
     rt_arena arena;
 } rt_task;
 
@@ -146,7 +148,7 @@ int rt_first(rt_inbox **ibs, int n, int64_t timeout_ns, rt_msg **out);
 void rt_sleep(int64_t ns);
 
 /* Capabilities (decision 11). n == -1 means `all`. A NULL pattern means any. */
-enum { RT_CAP_FS_READ = 1, RT_CAP_FS_WRITE, RT_CAP_NET, RT_CAP_PROC, RT_CAP_ENV };
+enum { RT_CAP_FS_READ = 1, RT_CAP_FS_WRITE, RT_CAP_NET, RT_CAP_PROC, RT_CAP_ENV, RT_CAP_NET_LISTEN };
 typedef struct {
     int kind;
     const char *pattern;
@@ -180,6 +182,82 @@ rt_strs rt_env_args(void);
  * it). Appends in place when the buffer has room and nobody appended after
  * `len` yet; otherwise copies into a buffer twice the size. */
 void *rt_list_push(void *ptr, int64_t len, int64_t cap, int64_t elem, int64_t *new_cap);
+
+/* std.net (net.inc). Every function returns the result's tag: 0 value,
+ * 1 error (*err filled), 2 none. Struct fields match netlib.rs's PRELUDE.
+ * A socket is an id into a table, 0 is never valid. */
+typedef struct {
+    uint8_t *ptr;
+    int64_t len;
+} rt_bytes;
+typedef struct {
+    rt_str f_ip;
+    int64_t f_port;
+} rt_addr;
+typedef struct {
+    rt_addr f_from;
+    rt_bytes f_data;
+} rt_packet;
+typedef struct {
+    rt_str f_name, f_value;
+} rt_header;
+typedef struct {
+    rt_header *ptr;
+    int64_t len;
+} rt_headers;
+typedef struct {
+    rt_str f_url, f_method;
+    rt_headers f_headers;
+    rt_bytes f_body;
+    int64_t f_timeout, f_connect_timeout, f_max_bytes, f_max_redirects;
+    bool f_insecure;
+} rt_request;
+typedef struct {
+    int64_t f_dns, f_connect, f_tls, f_first_byte, f_total;
+} rt_timing;
+typedef struct {
+    int64_t f_status;
+    rt_str f_version;
+    rt_headers f_headers;
+    rt_bytes f_body;
+    rt_str f_url;
+    rt_addr f_remote;
+    rt_timing f_timing;
+} rt_response;
+
+int rt_net_lookup(rt_str host, rt_strs *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_reverse(rt_str ip, rt_str *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_dial(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_dial_udp(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_dial_tls(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_listen(rt_str ip, int64_t port, int64_t *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_listen_udp(rt_str ip, int64_t port, int64_t *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_request(rt_request req, rt_response *out, rt_error *err, const rt_caps *caps, int line);
+
+int rt_sock_close(int64_t id, rt_error *err, int line);
+int rt_sock_local(int64_t id, rt_addr *out, rt_error *err, int line);
+int rt_sock_ttl(int64_t id, int64_t n, rt_error *err, int line);
+int rt_listener_accept(int64_t id, int64_t *out, rt_error *err, int line);
+int rt_conn_read(int64_t id, int64_t max, int64_t timeout, rt_bytes *out, rt_error *err, int line);
+int rt_conn_read_exact(int64_t id, int64_t n, int64_t timeout, rt_bytes *out, rt_error *err, int line);
+int rt_conn_read_until(int64_t id, rt_str delim, int64_t max, int64_t timeout, rt_bytes *out, rt_error *err, int line);
+int rt_conn_write(int64_t id, rt_bytes data, int64_t timeout, rt_error *err, int line);
+int rt_conn_finish(int64_t id, rt_error *err, int line);
+int rt_conn_peer(int64_t id, rt_addr *out, rt_error *err, int line);
+int rt_conn_nodelay(int64_t id, bool on, rt_error *err, int line);
+int rt_conn_keepalive(int64_t id, bool on, rt_error *err, int line);
+int rt_udp_send(int64_t id, rt_str host, int64_t port, rt_bytes data, rt_error *err, const rt_caps *caps, int line);
+int rt_udp_recv(int64_t id, int64_t max, int64_t timeout, rt_packet *out, rt_error *err, int line);
+int rt_udp_broadcast(int64_t id, bool on, rt_error *err, int line);
+/* Copying a value that holds a socket moves ownership with it. */
+int64_t rt_sock_adopt(int64_t id);
+
+int rt_str_bytes(rt_str s, rt_bytes *out, rt_error *err, int line);
+int rt_bytes_text(rt_bytes b, rt_str *out, rt_error *err, int line);
+int rt_bytes_hex(rt_bytes b, rt_str *out, rt_error *err, int line);
+int rt_headers_get(rt_headers h, rt_str name, rt_str *out, rt_error *err, int line);
+int rt_duration_ms(int64_t ns, int64_t *out, rt_error *err, int line);
+int rt_duration_us(int64_t ns, int64_t *out, rt_error *err, int line);
 
 /* Strings. */
 rt_strs rt_str_split(rt_str s, rt_str sep, int line);

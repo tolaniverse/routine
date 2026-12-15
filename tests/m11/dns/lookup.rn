@@ -1,0 +1,26 @@
+# expect-output:
+# 127.0.0.1
+# cannot resolve no-such-host.invalid
+import std.io
+import std.net
+
+## Looking a name up needs `net` for that host; the port doesn't matter.
+rn find(str host) <- []str | error uses net("127.0.0.1:443"), net("*.invalid:443") {
+    return net.lookup(host)
+}
+
+rn main <- void | error {
+    io.out(find("127.0.0.1")?[0])
+    find("no-such-host.invalid") catch (e) {
+        text = "$e"
+        at = match_at(text, ":")
+        io.out(text[..at])
+    }
+}
+
+rn match_at(str s, str what) <- i64 {
+    match s.find(what) {
+        i64 i -> return i
+        none  -> return len(s)
+    }
+}

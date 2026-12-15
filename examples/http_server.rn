@@ -1,0 +1,77 @@
+mod main
+
+import std.io
+import std.net
+import std.env
+
+## A small HTTP server written on plain sockets: a fixed pool of workers
+## shares one listener, and each worker is restarted if it crashes.
+##
+##   routine build examples/http_server.rn
+##   ./build/examples_http_server 8080
+##   curl http://127.0.0.1:8080/hello
+
+rn worker(net.Listener l) <- void | error {
+    for {
+        c = l.accept()?
+        serve(c) catch (e) {
+            io.err("${who(c)}: $e")
+        }
+        c.close()
+    }
+}
+
+rn who(net.Conn c) <- str {
+    a = c.peer() catch {
+        return "unknown"
+    }
+    return "${a.ip}:${a.port}"
+}
+
+## Reads one request and answers it. Slow or oversized requests are errors.
+rn serve(net.Conn c) <- void | error {
+    match c.read_until("\r\n\r\n", 16384, 10s)? {
+        none      -> return
+        []u8 head -> {
+            line = head.text()?.split("\r\n")[0]
+            parts = line.split(" ")
+            if len(parts) != 3 {
+                return reply(c, "400 Bad Request", "bad request\n")
+            }
+            match parts[1] {
+                "/"      -> return reply(c, "200 OK", "routine is up\n")
+                "/hello" -> return reply(c, "200 OK", "hello, ${who(c)}\n")
+                "/crash" -> crash(parts)
+                _        -> return reply(c, "404 Not Found", "no ${parts[1]} here\n")
+            }
+        }
+    }
+}
+
+## Shows supervision at work: the connection closes, the worker restarts.
+rn crash([]str parts) {
+    io.out(parts[99])
+}
+
+rn reply(net.Conn c, str status, str body) <- void | error {
+    head = "HTTP/1.1 $status\r\nContent-Length: ${len(body)}\r\nConnection: close\r\n\r\n"
+    c.write("$head$body".bytes(), 10s)?
+}
+
+rn main <- void | error uses net.listen("127.0.0.1") {
+    args = env.args()
+    mut port = 8080
+    if len(args) > 0 {
+        port = i64(args[0])?
+    }
+    l = net.listen("127.0.0.1", port)?
+    io.out("listening on 127.0.0.1:${l.local()?.port}")
+    spawn restart(on-error, backoff: 10ms..1s, max: 1000) {
+        worker(l)
+        worker(l)
+        worker(l)
+        worker(l)
+    } catch (e) {
+        return e
+    }
+}

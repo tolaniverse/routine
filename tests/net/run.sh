@@ -15,6 +15,7 @@ read -r http https < "$tmp/ports"
 
 fetch=$($routine build tests/net/fetch.rn)
 stop=$($routine build tests/net/stop.rn)
+tls=$($routine build tests/net/tls.rn)
 failed=0
 check() { # name, expected pattern, actual
     if [[ $3 == $2 ]]; then echo "  $1: ok"; else echo "  $1: FAIL, got: $3"; failed=1; fi
@@ -33,4 +34,9 @@ check "stopped"         "quick won"                    "$($stop $base/slow)"
 took=$(($(date +%s) - start))
 if [ $took -le 5 ]; then echo "  stopped in time: ok (${took}s)"; else echo "  stopped in time: FAIL (${took}s)"; failed=1; fi
 check "real https"      "ok *User-agent*"              "$($fetch https://github.com/robots.txt)"
+bad=$($tls 127.0.0.1 $https)
+check "tls: refused by hand"  "by hand: cannot connect to *certificate*" "$(sed -n 1p <<< "$bad")"
+check "tls: refused in http"  "http: request to * failed: *certificate*" "$(sed -n 2p <<< "$bad")"
+check "tls: insecure opt-in"  "insecure: 200"          "$(sed -n 3p <<< "$bad")"
+check "tls: real site"        "by hand: HTTP/1.* *"    "$($tls github.com 443 | sed -n 1p)"
 exit $failed

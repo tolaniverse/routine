@@ -1,0 +1,6 @@
+rn use(net.Conn c) {        # error: `net.Conn` needs `import std.net`
+    c.close()
+}
+
+rn main {
+}

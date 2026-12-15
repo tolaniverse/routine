@@ -1,0 +1,122 @@
+# expect-output:
+# 1 lent: still open
+# 2 returned: still open
+# 3 sent: still open
+# 4 kept from a loop: still open
+# 5 in a closure: still open
+# 6 lent and kept inside: still open
+import std.io
+import std.net
+
+type Link {
+    net.Conn conn
+    str name
+}
+
+rn say(net.Conn c, str text) <- void | error {
+    c.write("$text\n".bytes(), 1s)?
+}
+
+rn open(i64 port, str name) <- Link | error uses net {
+    return Link(conn: net.dial("127.0.0.1", port, 5s)?, name: name)
+}
+
+rn sender(inbox[Link] out, i64 port) <- void | error uses net {
+    out.send(open(port, "sent")?)
+    out.close()
+}
+
+rn last(inbox[Link] links) <- Link | none {
+    mut Link | none kept = none
+    for l in links {
+        kept = l
+    }
+    return kept
+}
+
+rn writer(i64 port) <- (rn(str) <- void | error) | error uses net {
+    c = net.dial("127.0.0.1", port, 5s)?
+    return rn(str t) -> say(c, t)
+}
+
+## Keeps a lent connection in an outer variable: it must stay the parent's.
+rn borrow(net.Conn c) {
+    mut net.Conn | none mine = none
+    box = inbox[i64](size: 1)
+    box.send(1)
+    box.close()
+    for _x in box {
+        mine = c
+    }
+    match mine {
+        net.Conn _ -> {}
+        none       -> io.out("lost")
+    }
+}
+
+rn show(net.Listener l, net.Conn c, str text) <- void | error {
+    peer = l.accept()?
+    say(c, "$text: still open")?
+    match peer.read_until("\n", 100, 5s)? {
+        []u8 b -> io.out(b.text()?.trim())
+        none   -> io.out("$text: closed")
+    }
+}
+
+rn main <- void | error {
+    l = net.listen("127.0.0.1", 0)?
+    port = l.local()?.port
+    c = net.dial("127.0.0.1", port, 5s)?
+    spawn {
+        say(c, "")
+    } catch (e) {
+        return e
+    }
+    p = l.accept()?
+    p.read_until("\n", 10, 5s)?
+    say(c, "1 lent: still open")?
+    match p.read_until("\n", 100, 5s)? {
+        []u8 b -> io.out(b.text()?.trim())
+        none   -> io.out("closed")
+    }
+    spawn {
+        r = open(port, "returned")
+    } catch (e) {
+        return e
+    }
+    show(l, r.conn, "2 ${r.name}")?
+    links = inbox[Link](size: 1)
+    spawn {
+        sender(links, port)
+        k = last(links)
+    } catch (e) {
+        return e
+    }
+    match k {
+        Link x -> show(l, x.conn, "3 ${x.name}")?
+        none   -> io.out("nothing sent")
+    }
+    again = inbox[Link](size: 1)
+    again.send(open(port, "kept from a loop")?)
+    again.close()
+    match last(again) {
+        Link x -> show(l, x.conn, "4 ${x.name}")?
+        none   -> io.out("nothing kept")
+    }
+    spawn {
+        w = writer(port)
+    } catch (e) {
+        return e
+    }
+    q = l.accept()?
+    w("5 in a closure: still open")?
+    match q.read_until("\n", 100, 5s)? {
+        []u8 b -> io.out(b.text()?.trim())
+        none   -> io.out("closed")
+    }
+    e = net.dial("127.0.0.1", port, 5s)?
+    spawn {
+        borrow(e)
+    }
+    show(l, e, "6 lent and kept inside")?
+}

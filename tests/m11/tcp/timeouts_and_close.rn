@@ -1,0 +1,57 @@
+# expect-output:
+# cannot read: timed out
+# cannot read: the socket was closed
+# the socket is closed
+# cannot connect to 127.0.0.1:1: Connection refused
+# accept stopped
+import std.io
+import std.net
+
+rn close_soon(net.Conn c) {
+    sleep(50ms)
+    c.close()
+    c.close()
+}
+
+rn read_long(net.Conn c) {
+    c.read(10, 1h) catch (e) {
+        io.out("$e")
+    }
+}
+
+rn accept_forever(net.Listener l) <- str | error {
+    l.accept()?
+    return "accepted"
+}
+
+rn give_up <- str | error {
+    sleep(50ms)
+    return "accept stopped"
+}
+
+rn main <- void | error {
+    l = net.listen("127.0.0.1", 0)?
+    c = net.dial("127.0.0.1", l.local()?.port, 5s)?
+    s = l.accept()?
+    c.read(10, 30ms) catch (e) {
+        io.out("$e")
+    }
+    spawn {
+        read_long(c)
+        close_soon(c)
+    }
+    c.write("x".bytes(), 1s) catch (e) {
+        io.out("$e")
+    }
+    net.dial("127.0.0.1", 1, 5s) catch (e) {
+        io.out("$e")
+    }
+    s.close()
+    spawn first {
+        r = accept_forever(l)
+        r = give_up()
+    } catch (e) {
+        return e
+    }
+    io.out(r)
+}

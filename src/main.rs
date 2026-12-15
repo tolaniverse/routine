@@ -4,6 +4,7 @@ mod compiler;
 mod doc;
 mod emit;
 mod lexer;
+mod netlib;
 mod parser;
 mod testrun;
 

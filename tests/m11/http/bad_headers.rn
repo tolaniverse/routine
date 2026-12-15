@@ -1,0 +1,20 @@
+# expect-output:
+# bad header "X-A"
+# bad header "X B"
+# bad HTTP method
+import std.io
+import std.net
+
+rn try(net.Request r) uses net {
+    net.request(r) catch (e) {
+        io.out("$e")
+    }
+}
+
+## Line breaks in a header would let data smuggle in extra headers.
+rn main {
+    u = "http://127.0.0.1:1/"
+    try(net.Request(url: u, headers: [net.Header(name: "X-A", value: "1\r\nHost: evil")]))
+    try(net.Request(url: u, headers: [net.Header(name: "X B", value: "1")]))
+    try(net.Request(url: u, method: "GET / HTTP/1.1\r\nX: "))
+}

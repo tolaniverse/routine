@@ -1,0 +1,90 @@
+# expect-output:
+# 200 1.1 GET / HTTP/1.1||
+# 200 1.1 POST /items?a=1 HTTP/1.1|yes|{"n":1}
+# 200 1.1 DELETE /x HTTP/1.1||
+# 418 no coffee, kind short
+# remote 127.0.0.1, timed true
+# request to 127.0.0.1 failed: the response is larger than max_bytes
+import std.io
+import std.net
+
+## Answers `n` requests with what it was asked.
+rn serve(net.Listener l, i64 n) <- void | error {
+    for _i in 0..n {
+        c = l.accept()?
+        head = read_head(c)?
+        line = head.split("\r\n")[0]
+        path = line.split(" ")[1]
+        match path {
+            "/hop"    -> reply(c, "302 Found", "Location: /final\r\n", "")?
+            "/see"    -> reply(c, "303 See Other", "Location: /final\r\n", "")?
+            "/keep"   -> reply(c, "307 Temporary Redirect", "Location: /final\r\n", "")?
+            "/away"   -> reply(c, "302 Found", "Location: http://localhost:1/x\r\n", "")?
+            "/loop"   -> reply(c, "302 Found", "Location: /loop\r\n", "")?
+            "/teapot" -> reply(c, "418 I'm a teapot", "X-Kind: short\r\nX-Kind: stout\r\n", "no coffee")?
+            _         -> reply(c, "200 OK", "", "$line|${field(head, "X-Test")}|${body(c, head)?}")?
+        }
+        c.close()
+    }
+}
+
+rn read_head(net.Conn c) <- str | error {
+    match c.read_until("\r\n\r\n", 65536, 5s)? {
+        []u8 b -> return b.text()?
+        none   -> return error("no request")
+    }
+}
+
+rn field(str head, str name) <- str {
+    for l in head.split("\r\n") {
+        if l.starts_with("$name: ") {
+            return l[len(name) + 2..]
+        }
+    }
+    return ""
+}
+
+rn body(net.Conn c, str head) <- str | error {
+    n = i64(field(head, "Content-Length")) catch -> 0
+    return c.read_exact(n, 5s)?.text()?
+}
+
+rn reply(net.Conn c, str status, str headers, str text) <- void | error {
+    c.write("HTTP/1.1 $status\r\n${headers}Content-Length: ${len(text)}\r\nConnection: close\r\n\r\n$text".bytes(), 5s)?
+}
+
+rn show(net.Response r) <- void | error {
+    io.out("${r.status} ${r.version} ${r.body.text()?}")
+}
+
+rn client(str base) <- void | error uses net("127.0.0.1") {
+    show(net.request(net.Request(url: base))?)?
+    show(net.request(net.Request(
+        url: "$base/items?a=1",
+        method: "POST",
+        headers: [net.Header(name: "X-Test", value: "yes"), net.Header(name: "Content-Type", value: "application/json")],
+        body: "{\"n\":1}".bytes(),
+    ))?)?
+    show(net.request(net.Request(url: "$base/x", method: "DELETE"))?)?
+    r = net.request(net.Request(url: "$base/teapot"))?
+    match r.headers.get("x-kind") {
+        str k -> io.out("${r.status} ${r.body.text()?}, kind $k")
+        none  -> io.out("no header")
+    }
+    io.out("remote ${r.remote.ip}, timed ${r.timing.total > 0ms}")
+    net.request(net.Request(url: "$base/teapot", max_bytes: 4)) catch (e) {
+        parts = "$e".split(":")
+        io.out("${parts[0]} failed:${parts[2]}")
+    }
+}
+
+rn main <- void | error {
+    l = net.listen("127.0.0.1", 0)?
+    base = "http://127.0.0.1:${l.local()?.port}"
+    spawn {
+        serve(l, 5)
+        client(base)
+    } catch (e) {
+        return e
+    }
+}

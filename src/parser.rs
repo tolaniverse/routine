@@ -12,7 +12,15 @@ type PResult<T> = Result<T, Diagnostic>;
 
 pub fn parse(src: &str) -> PResult<Program> {
     let toks = lexer::lex(src)?;
-    Parser { toks, pos: 0 }.program()
+    let mut prog = Parser { toks, pos: 0 }.program()?;
+    if let Some(t) = prog.types.iter().find(|t| t.name.contains('.')) {
+        return err(t.line, format!("`{}`: a type name can't contain `.`", t.name));
+    }
+    if prog.imports.iter().any(|i| i.path == ["std", "net"]) {
+        let toks = lexer::lex(crate::netlib::PRELUDE)?;
+        prog.types.extend(Parser { toks, pos: 0 }.program()?.types);
+    }
+    Ok(prog)
 }
 
 struct Parser {
@@ -185,7 +193,10 @@ impl Parser {
     fn type_decl(&mut self) -> PResult<TypeDecl> {
         let line = self.line();
         self.bump(); // type
-        let name = self.ident("a type name")?;
+        let mut name = self.ident("a type name")?;
+        if self.eat(&Tok::Dot) {
+            name = format!("{name}.{}", self.ident("a type name")?); // std types only
+        }
         if self.eat(&Tok::Assign) {
             self.skip_newlines();
             self.eat(&Tok::Pipe);
@@ -253,6 +264,12 @@ impl Parser {
     fn base_type(&mut self) -> PResult<Type> {
         let line = self.line();
         match self.peek().clone() {
+            Tok::Ident(n) if self.peek_at(1) == &Tok::Dot => {
+                self.bump();
+                self.bump();
+                let full = format!("{n}.{}", self.ident("a type name")?);
+                Ok(Handle::from_name(&full).map(Type::Handle).unwrap_or(Type::Named(full)))
+            }
             Tok::Ident(n) => {
                 self.bump();
                 match Type::from_name(&n) {
@@ -327,6 +344,9 @@ impl Parser {
     /// Does a type (followed by a name) start here? Used to spot typed declarations.
     fn type_starts_decl(&self) -> bool {
         match self.peek() {
+            Tok::Ident(_) if self.peek_at(1) == &Tok::Dot => {
+                matches!(self.peek_at(2), Tok::Ident(_)) && matches!(self.peek_at(3), Tok::Ident(_) | Tok::Pipe)
+            }
             Tok::Ident(_) => matches!(self.peek_at(1), Tok::Ident(_) | Tok::Pipe),
             Tok::LBracket => self.peek_at(1) == &Tok::RBracket,
             Tok::Kw(Kw::Rn) => true,
@@ -381,7 +401,7 @@ impl Parser {
             let word = self.ident("a capability: fs, fs.read, fs.write, net, proc, env or all")?;
             let sub = if self.peek() == &Tok::Dot {
                 self.bump();
-                Some(self.ident("`read` or `write`")?)
+                Some(self.ident("`read`, `write` or `listen`")?)
             } else {
                 None
             };
@@ -405,6 +425,7 @@ impl Parser {
                 ("fs", Some("read")) => vec![CapKind::FsRead],
                 ("fs", Some("write")) => vec![CapKind::FsWrite],
                 ("net", None) => vec![CapKind::Net],
+                ("net", Some("listen")) => vec![CapKind::NetListen],
                 ("proc", None) => vec![CapKind::Proc],
                 ("env", None) => vec![CapKind::Env],
                 _ => {
@@ -412,7 +433,7 @@ impl Parser {
                         Some(s) => format!("{word}.{s}"),
                         None => word.clone(),
                     };
-                    return err(line, format!("unknown capability `{full}`; use fs, fs.read, fs.write, net, proc, env or all"));
+                    return err(line, format!("unknown capability `{full}`; use fs, fs.read, fs.write, net, net.listen, proc, env or all"));
                 }
             };
             if kinds == [CapKind::All] && pattern.is_some() {

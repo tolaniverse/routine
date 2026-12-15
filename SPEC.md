@@ -380,7 +380,7 @@ port = parse_port(arg) catch (e) {
 
 1. `catch` has two forms. `catch (e) { ... }` runs a block; when the value
    isn't `void`, the block must end with `return` (or, in a loop, `break` or
-   `continue`). `catch -> value` gives a
+   `continue`). When nothing uses the value, the block may simply end. `catch -> value` gives a
    replacement value. The `(e)` is optional in both.
 2. `catch` removes only the error: `T | error | none` becomes `T | none`.
    `?` does the same, passing the error up.
@@ -571,6 +571,7 @@ rn fetch(str host) <- str | error uses net("*.example.com:443") {
 | `fs.read(path)` / `fs.write(path)` | Files at or under a path | A path; `..` can't escape it |
 | `fs(path)` | Both of the above | |
 | `net(host:port)` | Connections to matching hosts | `*.example.com:443`, `localhost`, `*` |
+| `net.listen(ip:port)` | Accepting connections and packets on a local address. Not included in `net` | `127.0.0.1:8080`, `0.0.0.0`, `*` |
 | `proc(cmd)` | Running a command | The command name, exactly |
 | `env(name)` | Reading an environment variable | The variable name, exactly |
 | `all` | Everything | (the default for `main`) |
@@ -614,26 +615,118 @@ host, command or variable.
 | | `exists(str path) <- bool` | `fs.read` |
 | | `list(str dir) <- []str \| error` (sorted names) | `fs.read` |
 | | `remove(str path) <- void \| error` | `fs.write` |
-| `std.net` | `get(str host, i64 port, str path) <- str \| error` | `net` |
-| | `fetch(str url) <- str \| error` | `net` |
+| `std.net` | see section 8d | `net`, `net.listen` |
 | `std.proc` | `run(str cmd, []str args) <- str \| error` (stdout) | `proc` |
 | `std.env` | `get(str name) <- str \| none` | `env` |
 | | `args() <- []str` | none |
 
-- `net.fetch(url)` handles `https://` and `http://` with certificate checks.
-  It needs `net` for the URL's host and port (443 or 80 when not written). A
-  literal URL is checked by the compiler, a computed one at run time.
-  - Redirects are not followed (a 3xx is an error) and proxy settings are
-    ignored, because both would contact a host that wasn't checked.
-  - URLs with a user name, an IPv6 address or spaces are rejected.
-  - It uses the system's `libcurl`, loaded on first use. Without it (some
-    minimal Linux images), `fetch` returns an error saying so.
-  - It gives up after 30 seconds without connecting or without data. A
-    stopped routine's fetch ends within about a second.
-- `net.get` is plain HTTP/1.0 with no TLS and no dependencies.
-- Both return the body, and an error for a status outside 200–299.
 - `proc.run` returns stdout. A non-zero exit becomes an error; stderr passes
   through.
+
+## 8d. `std.net`
+
+Four layers; use whichever fits. Everything that can fail returns an error,
+every wait takes a timeout, and a stopped routine leaves any wait within
+about 100 ms (about a second inside curl, see TLS below).
+
+**Names**
+
+| Routine | Result |
+|---|---|
+| `net.lookup(str host)` | `[]str \| error`: its addresses |
+| `net.reverse(str ip)` | `str \| error`: its name |
+
+Both need `net` for that host, on any port. The system resolver decides how
+long a lookup may take, and it can't be stopped half-way.
+
+**Sockets.** Three types: `net.Conn`, `net.Listener`, `net.Udp`.
+
+| Routine | Result | Capability |
+|---|---|---|
+| `net.dial(str host, i64 port, duration timeout)` | `net.Conn \| error` | `net` |
+| `net.dial_tls(...)`, same arguments | `net.Conn \| error`, encrypted, certificate checked | `net` |
+| `net.dial_udp(...)`, same arguments | `net.Conn \| error`, one read or write per packet | `net` |
+| `net.listen(str ip, i64 port)` | `net.Listener \| error` | `net.listen` |
+| `net.listen_udp(str ip, i64 port)` | `net.Udp \| error` | `net.listen` |
+
+Port 0 picks a free port; `l.local()` tells which.
+
+| On a `net.Conn` | |
+|---|---|
+| `read(i64 max, duration)` | `[]u8 \| error \| none`: what has arrived, up to `max`; `none` at the end |
+| `read_exact(i64 n, duration)` | `[]u8 \| error`: exactly `n` bytes |
+| `read_until(str sep, i64 max, duration)` | `[]u8 \| error \| none`: up to and including `sep` |
+| `write([]u8, duration)` | `void \| error`: all of it |
+| `finish()` | `void \| error`: done writing, still reading (not for TLS) |
+| `peer()`, `local()` | `net.Addr \| error`, with `ip` and `port` |
+| `nodelay(bool)`, `keepalive(bool)`, `ttl(i64)` | `void \| error` |
+| `close()` | Closing twice is fine |
+
+| On the others | |
+|---|---|
+| `Listener`: `accept()` | `net.Conn \| error`; several routines may accept on one listener |
+| `Udp`: `send(str host, i64 port, []u8)` | `void \| error`; needs `net` for the target |
+| `Udp`: `recv(i64 max, duration)` | `net.Packet \| error`, with `from` and `data` |
+| `Udp`: `broadcast(bool)`, `ttl(i64)` | `void \| error` |
+| Both: `local()`, `close()` | |
+
+- **A socket closes when the routine that owns it ends or crashes**, or, inside
+  an inbox loop, at the end of the pass. Sending it through an inbox,
+  returning it, or assigning it to an outer variable moves ownership along.
+  Passing it to a `spawn` line only lends it.
+- Using a closed socket is an error, never a crash and never another socket.
+- One routine reads and one writes a connection at a time; a second gets an error.
+- Holding a `net.Conn` is permission to use it: reading and writing need no
+  capability, so a routine without `uses` can serve a connection it was given.
+- A TLS server (accepting encrypted connections) is not supported yet.
+
+**HTTP**
+
+```
+r = net.request(net.Request(
+    url: "https://api.example.com/items",
+    method: "POST",
+    headers: [net.Header(name: "Content-Type", value: "application/json")],
+    body: text.bytes(),
+))?
+if r.status == 201 { ... }
+```
+
+| `net.Request` field | Default | |
+|---|---|---|
+| `url` | | `http://` or `https://` |
+| `method` | `"GET"` | |
+| `headers` | `[]` | `net.Header(name:, value:)`; line breaks are refused |
+| `body` | `[]` | bytes |
+| `timeout` | `30s` | for everything, redirects included |
+| `connect_timeout` | `10s` | |
+| `max_bytes` | 16 MB | a larger response is an error |
+| `max_redirects` | `0` | 0 returns the 3xx answer itself |
+| `insecure` | `false` | skip certificate checks |
+
+`net.Response` has `status`, `version`, `headers`, `body`, `url` (the final
+one), `remote` (`net.Addr`) and `timing`. `r.headers.get("name")` ignores case
+and gives `str | none`. `timing` has the length of each phase (`dns`,
+`connect`, `tls`) and two times since the start (`first_byte`, `total`), for
+the last hop.
+
+- Any answer is a value, whatever its status. Errors are for no answer.
+- Every redirect needs the capability for its host; without it the request is
+  an error. `Authorization`, `Cookie` and `Host` headers are dropped when a
+  redirect leads to another scheme, host or port.
+- `net.fetch(str url) <- str | error` is the short form: a GET that follows no
+  redirects and turns any status outside 200-299 into an error.
+- `net.get(host, port, path)` is plain HTTP/1.0 with no dependencies.
+- Proxy settings are ignored, because a proxy is a host that wasn't checked.
+  URLs with a user name, an IPv6 address or spaces are rejected.
+
+**TLS and HTTP use the system's `libcurl`**, loaded on first use. Without it
+(some minimal Linux images) they return an error saying so; the rest of
+`std.net` doesn't need it.
+
+**Bytes and durations:** `s.bytes() <- []u8`, `b.text() <- str | error` (must be
+valid UTF-8), `b.hex() <- str`, `xs.concat(ys)` for any list, and
+`d.ms()`, `d.us()` `<- i64`.
 
 ## 9. Docs and `routine doc`
 

@@ -382,9 +382,9 @@ pub fn render(file: &str, source: &str, prog: &Program, measured: Option<&HashMa
         writeln!(out).unwrap();
     }
 
-    if !prog.types.is_empty() {
+    if prog.types.iter().any(|t| !t.name.contains('.')) {
         writeln!(out, "## Types\n").unwrap();
-        for t in &prog.types {
+        for t in prog.types.iter().filter(|t| !t.name.contains('.')) {
             let body = match &t.kind {
                 TypeDeclKind::Struct(fs) => {
                     let f: Vec<String> = fs.iter().map(|f| format!("{} {}", f.ty, f.name)).collect();

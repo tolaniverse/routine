@@ -1,0 +1,11 @@
+# expect-crash: capability denied: net 127.0.0.1:22
+import std.io
+import std.net
+
+rn probe(i64 port) <- void | error uses net("127.0.0.1:80") {
+    net.dial("127.0.0.1", port, 1s)?.close()
+}
+
+rn main {
+    probe(22) catch {}
+}

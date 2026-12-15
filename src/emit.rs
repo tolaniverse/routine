@@ -65,6 +65,11 @@ fn concrete(t: &Type) -> Type {
     }
 }
 
+/// `net.Addr` -> `net__Addr`
+fn c_ident(name: &str) -> String {
+    name.replace('.', "__")
+}
+
 /// A short, unique, C-safe name for a type.
 fn mangle(t: &Type) -> String {
     match t {
@@ -73,7 +78,8 @@ fn mangle(t: &Type) -> String {
         Type::Void => "void".into(),
         Type::ErrorVal => "err".into(),
         Type::NoneVal => "none".into(),
-        Type::Named(n) => format!("N{}{}", n.len(), n),
+        Type::Named(n) => format!("N{}{}", n.len(), c_ident(n)),
+        Type::Handle(_) => "H".into(),
         Type::List(el) => format!("L{}", mangle(el)),
         Type::Maybe { inner, err, none } => {
             let flag = match (err, none) {
@@ -193,7 +199,7 @@ impl<'a> Emitter<'a> {
         let t = concrete(t);
         self.ensure(&t);
         match &t {
-            Type::Named(n) => format!("rs_{n}"),
+            Type::Named(n) => format!("rs_{}", c_ident(n)),
             Type::List(_) => format!("rl_{}", mangle(&t)),
             Type::Maybe { .. } => format!("rm_{}", mangle(&t)),
             t => ctype_simple(t).to_string(),
@@ -202,7 +208,7 @@ impl<'a> Emitter<'a> {
 
     fn c_name(t: &Type) -> Option<String> {
         match t {
-            Type::Named(n) => Some(format!("rs_{n}")),
+            Type::Named(n) => Some(format!("rs_{}", c_ident(n))),
             Type::List(_) => Some(format!("rl_{}", mangle(t))),
             Type::Maybe { .. } => Some(format!("rm_{}", mangle(t))),
             _ => None,
@@ -325,6 +331,7 @@ impl<'a> Emitter<'a> {
                 CapKind::FsRead => "RT_CAP_FS_READ",
                 CapKind::FsWrite => "RT_CAP_FS_WRITE",
                 CapKind::Net => "RT_CAP_NET",
+                CapKind::NetListen => "RT_CAP_NET_LISTEN",
                 CapKind::Proc => "RT_CAP_PROC",
                 CapKind::Env => "RT_CAP_ENV",
                 CapKind::All | CapKind::Infer => continue,
@@ -734,6 +741,7 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("rt_strs {o} = rt_env_args();"));
                 self.temp(ty, format!("({lc}){{{o}.ptr, {o}.len}}"))
             }
+            StdFn::Rt { .. } => unreachable!("handled by rt_call"),
         }
     }
 
@@ -760,6 +768,8 @@ impl<'a> Emitter<'a> {
             Type::Str => format!("rt_str_copy({atom})"),
             Type::ErrorVal => format!("rt_error_copy({atom})"),
             Type::Func(..) => format!("rt_fn_copy({atom})"),
+            // Not a copy: ownership of the socket moves along with the value.
+            Type::Handle(_) => format!("rt_sock_adopt({atom})"),
             Type::Named(_) | Type::List(_) | Type::Maybe { .. } => {
                 let f = self.copy_fn(&t);
                 format!("{f}({atom})")
@@ -966,6 +976,9 @@ impl<'a> Emitter<'a> {
                 _ => "<closure>".to_string(),
             };
             self.line(&format!("rt_set_name(&{group}, {i}, \"{name}\");"));
+            if self.holds_socket(&concrete(&sl.call.ty), &mut HashSet::new()) {
+                self.line(&format!("{tasks}[{i}].keep_sockets = 1;"));
+            }
         }
         for (i, p) in prepared.iter().enumerate() {
             self.line(&format!("rt_spawn(&{group}, {i}, {}_run, {});", p.id, p.args_var));
@@ -1480,6 +1493,31 @@ impl<'a> Emitter<'a> {
                         self.inbox_send(&ib, &a, &el, line);
                         String::new()
                     }
+                    CallRes::Struct(name) => self.build_struct(name, args, &ty),
+                    CallRes::Builtin(Builtin::Std(StdFn::Rt { name, caps })) => {
+                        let mut atoms = Vec::new();
+                        // `net.dial(...)` has a module in front, `conn.read(...)` a value.
+                        if recv.ty != Type::Unknown {
+                            let a = self.expr(recv);
+                            atoms.push((a, concrete(&recv.ty)));
+                        }
+                        for x in args {
+                            let a = self.expr(&x.value);
+                            atoms.push((a, concrete(&x.value.ty)));
+                        }
+                        self.rt_call(name, *caps, &atoms, &ty, line)
+                    }
+                    CallRes::Builtin(Builtin::ListConcat) => {
+                        let x = self.expr(recv);
+                        let y = self.expr(&args[0].value);
+                        let Type::List(el) = &ty else { unreachable!() };
+                        let (lc, ec, p) = (self.ct(&ty), self.ct(el), self.fresh("p"));
+                        let (x, y) = (self.temp(&ty, x), self.temp(&ty, y));
+                        self.line(&format!("{ec} *{p} = rt_alloc(({x}.len + {y}.len) * (int64_t)sizeof({ec}));"));
+                        self.line(&format!("if ({x}.len) memcpy({p}, {x}.ptr, (size_t){x}.len * sizeof({ec}));"));
+                        self.line(&format!("if ({y}.len) memcpy({p} + {x}.len, {y}.ptr, (size_t){y}.len * sizeof({ec}));"));
+                        self.temp(&ty, format!("({lc}){{{p}, {x}.len + {y}.len}}"))
+                    }
                     CallRes::Builtin(Builtin::Std(f)) => {
                         let atoms: Vec<String> = args.iter().map(|a| self.expr(&a.value)).collect();
                         self.std_call(*f, &atoms, &ty, line)
@@ -1706,6 +1744,138 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    fn build_struct(&mut self, name: &str, args: &[Arg], ty: &Type) -> String {
+        let fields = self.struct_fields(name);
+        let mut vals: Vec<Option<String>> = vec![None; fields.len()];
+        for a in args {
+            let v = self.expr(&a.value);
+            vals[a.slot] = Some(v);
+        }
+        let mut inits = Vec::new();
+        for (f, v) in fields.iter().zip(vals) {
+            let v = match v {
+                Some(v) => v,
+                None => {
+                    let def = f.default.as_ref().expect("checked: default exists");
+                    self.expr(def)
+                }
+            };
+            inits.push(format!(".f_{} = {v}", f.name));
+        }
+        let c = self.ct(ty);
+        if inits.is_empty() {
+            return format!("(({c}){{0}})");
+        }
+        self.temp(ty, format!("({c}){{{}}}", inits.join(", ")))
+    }
+
+    // ---------- runtime functions (netlib.rs) ----------
+
+    /// The C type a runtime function uses for `t`.
+    fn rt_type(t: &Type) -> &'static str {
+        match t {
+            Type::List(el) if **el == Type::U8 => "rt_bytes",
+            Type::List(el) if **el == Type::Str => "rt_strs",
+            Type::List(_) => "rt_headers",
+            Type::Named(n) => match n.as_str() {
+                "net.Addr" => "rt_addr",
+                "net.Packet" => "rt_packet",
+                "net.Header" => "rt_header",
+                "net.Request" => "rt_request",
+                "net.Timing" => "rt_timing",
+                _ => "rt_response",
+            },
+            t => ctype_simple(t),
+        }
+    }
+
+    /// Convert a value between its Routine and its runtime representation,
+    /// which have the same fields but are different C types.
+    fn rt_convert(&mut self, t: &Type, a: &str, to_rt: bool) -> String {
+        let target = if to_rt { Self::rt_type(t).to_string() } else { self.ct(t) };
+        match t {
+            Type::List(el) if matches!(**el, Type::Named(_)) => {
+                let ec = if to_rt { Self::rt_type(el).to_string() } else { self.ct(el) };
+                let (p, i) = (self.fresh("p"), self.fresh("i"));
+                self.line(&format!("{ec} *{p} = rt_alloc({a}.len * (int64_t)sizeof({ec}));"));
+                self.line(&format!("for (int64_t {i} = 0; {i} < {a}.len; {i}++) {{"));
+                self.indent += 1;
+                let v = self.rt_convert(el, &format!("{a}.ptr[{i}]"), to_rt);
+                self.line(&format!("{p}[{i}] = {v};"));
+                self.indent -= 1;
+                self.line("}");
+                format!("({target}){{{p}, {a}.len}}")
+            }
+            Type::List(_) => format!("({target}){{{a}.ptr, {a}.len}}"),
+            Type::Named(n) => {
+                let fields = self.struct_fields(n);
+                let vals: Vec<String> =
+                    fields.iter().map(|f| self.rt_convert(&f.ty, &format!("{a}.f_{}", f.name), to_rt)).collect();
+                format!("({target}){{{}}}", vals.join(", "))
+            }
+            _ => a.to_string(),
+        }
+    }
+
+    /// Call `int name(args..., T *out, rt_error *err, [caps,] int line)`,
+    /// which returns the result's tag: 0 value, 1 error, 2 none.
+    fn rt_call(&mut self, name: &str, caps: bool, args: &[(String, Type)], ty: &Type, line: usize) -> String {
+        let mut call: Vec<String> = Vec::new();
+        for (a, t) in args {
+            let v = self.rt_convert(t, a, true);
+            call.push(v);
+        }
+        let (inner, maybe) = match ty {
+            Type::Maybe { inner, .. } => ((**inner).clone(), true),
+            t => (t.clone(), false),
+        };
+        let (o, e, tag) = (self.fresh("o"), self.fresh("e"), self.fresh("tag"));
+        if inner != Type::Void {
+            self.line(&format!("{} {o};", Self::rt_type(&inner)));
+            self.line(&format!("memset(&{o}, 0, sizeof {o});"));
+            call.push(format!("&{o}"));
+        }
+        self.line(&format!("rt_error {e} = {{{{0}}}};"));
+        call.push(format!("&{e}"));
+        if caps {
+            call.push(self.cap_stack.last().cloned().unwrap_or_else(|| "NULL".into()));
+        }
+        call.push(line.to_string());
+        self.line(&format!("int {tag} = {name}({});", call.join(", ")));
+        if inner == Type::Void {
+            if !maybe {
+                self.line(&format!("(void){tag};"));
+                return String::new();
+            }
+            let c = self.ct(ty);
+            return self.temp(ty, format!("({c}){{.tag = {tag}, .err = {e}}}"));
+        }
+        let v = self.rt_convert(&inner, &o, false);
+        if !maybe {
+            return self.temp(ty, v);
+        }
+        let c = self.ct(ty);
+        self.temp(ty, format!("({c}){{.tag = {tag}, .val = {v}, .err = {e}}}"))
+    }
+
+    /// Can a value of this type hold a socket?
+    fn holds_socket(&self, t: &Type, seen: &mut HashSet<String>) -> bool {
+        match t {
+            Type::Handle(_) | Type::Func(..) => true,
+            Type::List(x) | Type::Maybe { inner: x, .. } => self.holds_socket(x, seen),
+            Type::Named(n) => {
+                if !seen.insert(n.clone()) {
+                    return false;
+                }
+                match &self.decls[n.as_str()].kind {
+                    TypeDeclKind::Struct(fs) => fs.iter().any(|f| self.holds_socket(&f.ty, seen)),
+                    TypeDeclKind::Union(vs) => vs.iter().flat_map(|v| &v.fields).any(|p| self.holds_socket(&p.ty, seen)),
+                }
+            }
+            _ => false,
+        }
+    }
+
     fn direct_call(&mut self, name: &str, ty: &Type, atoms: &[String]) -> String {
         let call = format!("rn_{name}({})", atoms.join(", "));
         if *ty == Type::Void {
@@ -1742,30 +1912,7 @@ impl<'a> Emitter<'a> {
                 }
                 self.convert(a, &from, &ty, line)
             }
-            CallRes::Struct(name) => {
-                let fields = self.struct_fields(name);
-                let mut vals: Vec<Option<String>> = vec![None; fields.len()];
-                for a in args {
-                    let v = self.expr(&a.value);
-                    vals[a.slot] = Some(v);
-                }
-                let mut inits = Vec::new();
-                for (f, v) in fields.iter().zip(vals) {
-                    let v = match v {
-                        Some(v) => v,
-                        None => {
-                            let def = f.default.as_ref().expect("checked: default exists");
-                            self.expr(def)
-                        }
-                    };
-                    inits.push(format!(".f_{} = {v}", f.name));
-                }
-                let c = self.ct(&ty);
-                if inits.is_empty() {
-                    return format!("(({c}){{0}})");
-                }
-                self.temp(&ty, format!("({c}){{{}}}", inits.join(", ")))
-            }
+            CallRes::Struct(name) => self.build_struct(name, args, &ty),
             CallRes::Variant { union, tag } => {
                 let c = self.ct(&ty);
                 let atoms: Vec<String> = args.iter().map(|a| self.expr(&a.value)).collect();

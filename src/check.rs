@@ -3,6 +3,7 @@
 
 use crate::ast::*;
 use crate::compiler::Diagnostic;
+use crate::netlib;
 use std::collections::{HashMap, HashSet};
 
 /// Standard modules that exist, by import path -> short name.
@@ -330,6 +331,10 @@ impl Checker {
                     false
                 }
             }
+            Type::Handle(_) if !self.modules.contains("net") => {
+                self.error(line, format!("`{t}` needs `import std.net`"));
+                false
+            }
             Type::Void if !allow_void => {
                 self.error(line, "`void` is not a value type");
                 false
@@ -519,6 +524,9 @@ impl Checker {
                     self.declare(name, t, false, line);
                 }
             },
+            StmtKind::Expr(Expr { kind: ExprKind::Catch { value, bind, handler: handler @ Handler::Block(_) }, ty, .. }) => {
+                *ty = self.catch(value, bind.clone(), handler, true, line);
+            }
             StmtKind::Expr(e) => {
                 let allowed = matches!(
                     e.kind,
@@ -1302,7 +1310,7 @@ impl Checker {
                     }
                 }
             }
-            ExprKind::Catch { value, bind, handler } => self.catch(value, bind.clone(), handler, line),
+            ExprKind::Catch { value, bind, handler } => self.catch(value, bind.clone(), handler, false, line),
             ExprKind::With(base, args) => {
                 let bt = self.expr(base, None);
                 match &bt {
@@ -1715,6 +1723,11 @@ impl Checker {
                         }
                         Type::Void
                     }
+                    _ if self.structs.contains_key(&format!("{m}.{name}")) => {
+                        let full = format!("{m}.{name}");
+                        *res = CallRes::Struct(full.clone());
+                        self.construct(&full, args, line)
+                    }
                     _ => match self.std_call(&m, name, args, line) {
                         Some((f, t)) => {
                             *res = CallRes::Builtin(Builtin::Std(f));
@@ -1765,6 +1778,13 @@ impl Checker {
                 _ => {}
             }
         }
+        if let Some(op) = netlib::method(&rt, name) {
+            *res = CallRes::Builtin(Builtin::Std(op.f));
+            let what = format!("`{name}`");
+            self.check_args(&what, &op.params, args, line);
+            self.net_need(op.need, args, line, &what);
+            return op.ret;
+        }
         if rt == Type::Str {
             let op = match name {
                 "split" => Some((StrOp::Split, 1, Type::List(Box::new(Type::Str)))),
@@ -1788,6 +1808,13 @@ impl Checker {
                 *res = CallRes::Builtin(Builtin::ListPush);
                 if let Some(a) = self.one_arg("push", args, line) {
                     self.expect_ty(a, &el);
+                }
+                return rt.clone();
+            }
+            if name == "concat" {
+                *res = CallRes::Builtin(Builtin::ListConcat);
+                if let Some(a) = self.one_arg("concat", args, line) {
+                    self.expect_ty(a, &rt);
                 }
                 return rt.clone();
             }
@@ -1842,9 +1869,65 @@ impl Checker {
         Type::Error
     }
 
+    /// Check the capability a `std.net` call needs, precisely when its target
+    /// is written literally.
+    fn net_need(&mut self, need: netlib::Need, args: &[Arg], line: usize, what: &str) {
+        fn text(e: &Expr) -> Option<&str> {
+            match &e.kind {
+                ExprKind::Str(p) => match p.as_slice() {
+                    [StrPiece::Lit(s)] => Some(s),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        match need {
+            netlib::Need::Nothing => {}
+            netlib::Need::HostPort(kind, i) => {
+                let (Some(h), Some(p)) = (args.get(i), args.get(i + 1)) else { return };
+                match (text(&h.value), &p.value.kind) {
+                    (Some(h), ExprKind::Int(p)) => self.need(Cap { kind, pattern: Some(format!("{h}:{p}")) }, line, what),
+                    _ => self.need_kind(kind, line, what),
+                }
+            }
+            netlib::Need::Host => {
+                let Some(host) = args.first().and_then(|a| text(&a.value)).map(str::to_string) else {
+                    return self.need_kind(CapKind::Net, line, what);
+                };
+                let ok = match self.caps.last().and_then(|c| c.declared.as_ref()) {
+                    Some(have) => have.iter().any(|c| cap_allows_host(c, &host)),
+                    None => false,
+                };
+                if !ok {
+                    self.need(Cap { kind: CapKind::Net, pattern: Some(host) }, line, what);
+                }
+            }
+            netlib::Need::Request => {
+                let url = args.first().and_then(|a| match &a.value.kind {
+                    ExprKind::Method { args, res: CallRes::Struct(_), .. } => {
+                        args.iter().find(|a| a.name.as_deref() == Some("url")).and_then(|a| text(&a.value))
+                    }
+                    _ => None,
+                });
+                match url.map(|u| (u.to_string(), parse_url(u))) {
+                    Some((_, Some((h, p)))) => {
+                        self.need(Cap { kind: CapKind::Net, pattern: Some(format!("{h}:{p}")) }, line, what)
+                    }
+                    Some((u, None)) => self.error(line, format!("bad URL {u:?}; write it like \"https://host/path\"")),
+                    None => self.need_kind(CapKind::Net, line, what),
+                }
+            }
+        }
+    }
+
     /// Standard-library calls that need capabilities. Returns `None` if unknown.
     fn std_call(&mut self, m: &str, name: &str, args: &mut [Arg], line: usize) -> Option<(StdFn, Type)> {
         let full = format!("`{m}.{name}`");
+        if let Some(op) = (m == "net").then(|| netlib::routine(name)).flatten() {
+            self.check_args(&full, &op.params, args, line);
+            self.net_need(op.need, args, line, &full);
+            return Some((op.f, op.ret));
+        }
         let (f, params, ret): (StdFn, Vec<Type>, Type) = match (m, name) {
             ("fs", "read") => (StdFn::FsRead, vec![Type::Str], Type::maybe(Type::Str, true, false)),
             ("fs", "write") => (StdFn::FsWrite, vec![Type::Str, Type::Str], Type::maybe(Type::Void, true, false)),
@@ -1874,7 +1957,7 @@ impl Checker {
             StdFn::NetGet | StdFn::NetFetch => Some(CapKind::Net),
             StdFn::ProcRun => Some(CapKind::Proc),
             StdFn::EnvGet => Some(CapKind::Env),
-            StdFn::EnvArgs => None,
+            StdFn::EnvArgs | StdFn::Rt { .. } => None,
         };
         if let Some(kind) = kind {
             let pattern = match f {
@@ -1902,7 +1985,7 @@ impl Checker {
         Some((f, ret))
     }
 
-    fn catch(&mut self, value: &mut Expr, bind: Option<String>, handler: &mut Handler, line: usize) -> Type {
+    fn catch(&mut self, value: &mut Expr, bind: Option<String>, handler: &mut Handler, unused: bool, line: usize) -> Type {
         let vt = self.expr(value, None);
         let (inner, none) = match vt {
             Type::Error => (Type::Error, false),
@@ -1912,7 +1995,8 @@ impl Checker {
                 (Type::Error, false)
             }
         };
-        let result = Type::maybe(inner, false, none);
+        // With the result unused there is nothing to replace: act like `void`.
+        let result = if unused { Type::Void } else { Type::maybe(inner, false, none) };
         self.scopes.push(Vec::new());
         if let Some(b) = &bind {
             self.declare(b, Type::ErrorVal, false, line);

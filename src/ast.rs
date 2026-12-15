@@ -31,6 +31,8 @@ pub enum Type {
     Inbox(Box<Type>),
     /// `duration`
     Duration,
+    /// A socket: `net.Conn`, `net.Listener`, `net.Udp`
+    Handle(Handle),
     /// An integer literal (or arithmetic on literals) whose type isn't fixed yet.
     UntypedInt,
     /// Not checked yet.
@@ -145,6 +147,7 @@ impl fmt::Display for Type {
             Type::List(t) => write!(f, "[]{t}"),
             Type::Inbox(t) => write!(f, "inbox[{t}]"),
             Type::Duration => f.write_str("duration"),
+            Type::Handle(h) => write!(f, "net.{h:?}"),
             Type::Func(ps, r, caps) => {
                 let ps: Vec<String> = ps.iter().map(|p| p.to_string()).collect();
                 write!(f, "rn({})", ps.join(", "))?;
@@ -170,6 +173,7 @@ pub enum CapKind {
     FsRead,
     FsWrite,
     Net,
+    NetListen,
     Proc,
     Env,
     /// Internal: "work out the capabilities from the closure body".
@@ -192,6 +196,7 @@ impl fmt::Display for Cap {
             CapKind::FsRead => "fs.read",
             CapKind::FsWrite => "fs.write",
             CapKind::Net => "net",
+            CapKind::NetListen => "net.listen",
             CapKind::Proc => "proc",
             CapKind::Env => "env",
         };
@@ -279,6 +284,15 @@ pub fn host_covers(have: &str, need: &str) -> bool {
     port_ok && host_ok
 }
 
+/// Does `have` allow contacting `host` on at least one port? (DNS lookups.)
+pub fn cap_allows_host(have: &Cap, host: &str) -> bool {
+    match (have.kind, &have.pattern) {
+        (CapKind::All, _) | (CapKind::Net, None) => true,
+        (CapKind::Net, Some(p)) => host_covers(split_host(p).0, host),
+        _ => false,
+    }
+}
+
 /// Does capability `have` allow everything `need` allows?
 pub fn cap_covers(have: &Cap, need: &Cap) -> bool {
     if have.kind == CapKind::All {
@@ -292,7 +306,7 @@ pub fn cap_covers(have: &Cap, need: &Cap) -> bool {
         (Some(_), None) => false,
         (Some(h), Some(n)) => match have.kind {
             CapKind::FsRead | CapKind::FsWrite => path_covers(h, n),
-            CapKind::Net => host_covers(h, n),
+            CapKind::Net | CapKind::NetListen => host_covers(h, n),
             _ => h == n,
         },
     }
@@ -330,6 +344,26 @@ pub fn parse_url(url: &str) -> Option<(String, u16)> {
         && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
     let tail_ok = tail.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'\\');
     (host_ok && tail_ok).then(|| (host.to_ascii_lowercase(), port))
+}
+
+/// Kinds of socket. At run time each is a checked id, so a closed or stale
+/// one gives an error and never touches another socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Handle {
+    Conn,
+    Listener,
+    Udp,
+}
+
+impl Handle {
+    pub fn from_name(name: &str) -> Option<Handle> {
+        match name {
+            "net.Conn" => Some(Handle::Conn),
+            "net.Listener" => Some(Handle::Listener),
+            "net.Udp" => Some(Handle::Udp),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -617,6 +651,7 @@ pub enum Builtin {
     Std(StdFn),
     Str(StrOp),
     ListPush,
+    ListConcat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -639,6 +674,8 @@ pub enum StdFn {
     FsRemove,
     NetGet,
     NetFetch,
+    /// A runtime function described in netlib.rs.
+    Rt { name: &'static str, caps: bool },
     ProcRun,
     EnvGet,
     EnvArgs,

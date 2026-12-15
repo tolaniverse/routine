@@ -1,0 +1,13 @@
+# expect-output:
+# ok
+import std.io
+import std.net
+
+rn serve <- void | error uses net.listen("127.0.0.1") {
+    net.listen("127.0.0.1", 0)?.close()
+}
+
+rn main <- void | error {
+    serve()?
+    io.out("ok")
+}

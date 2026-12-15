@@ -52,6 +52,7 @@ See [tests/README.md](tests/README.md).
 | 8 | `match` on strings and numbers, character literals, live tree (`kill -USR1`) | Done (8 tests) |
 | 9 | Union alternatives in `match`, O(n) `push`, symlink-safe path capabilities | Done (8 tests) |
 | 10 | HTTPS with `net.fetch`, `continue`/`break` in `catch` | Done (8 tests, plus `tests/net/run.sh`) |
+| 11 | `std.net` in layers: DNS, TCP, UDP, TLS, full HTTP requests; `net.listen` capability | Done (18 tests) |
 
 ## Runtime settings
 
@@ -70,6 +71,7 @@ Needs Rust (1.85+) and a C compiler (`cc`; override with `ROUTINE_CC`).
 cargo build
 cargo run -- test           # run the language tests
 cargo run -- run hello.rn   # compile and run a program
+cargo run -- run examples/netcheck.rn          # check a host layer by layer
 cargo run -- doc examples/filesize.rn --run   # docs, capabilities, measurements
 ```
 
@@ -83,6 +85,7 @@ Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtim
 | `src/emit.rs` | Syntax tree to C |
 | `src/doc.rs` | `routine doc` |
 | `src/testrun.rs` | `routine test` |
+| `src/netlib.rs`, `runtime/net.inc` | `std.net` |
 | `runtime/` | Scheduler, per-routine memory, crashes, checked arithmetic, strings, I/O |
 
 ## License

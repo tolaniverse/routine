@@ -1,0 +1,39 @@
+# expect-output:
+# server got: hello
+# client got: HELLO? yes
+# then the end
+import std.io
+import std.net
+
+rn serve(net.Listener l) <- void | error {
+    c = l.accept()?
+    line = c.read_until("\n", 1024, 5s)?
+    match line {
+        []u8 b -> io.out("server got: ${b.text()?.trim()}")
+        none   -> io.out("nothing")
+    }
+    c.write("HELLO? yes".bytes(), 5s)?
+    c.close()
+}
+
+rn client(i64 port) <- void | error uses net("127.0.0.1") {
+    c = net.dial("127.0.0.1", port, 5s)?
+    c.nodelay(true)?
+    c.write("hello\n".bytes(), 5s)?
+    io.out("client got: ${c.read_exact(10, 5s)?.text()?}")
+    match c.read(100, 5s)? {
+        []u8 b -> io.out("more: ${b.hex()}")
+        none   -> io.out("then the end")
+    }
+}
+
+rn main <- void | error {
+    l = net.listen("127.0.0.1", 0)?
+    port = l.local()?.port
+    spawn {
+        serve(l)
+        client(port)
+    } catch (e) {
+        return e
+    }
+}
