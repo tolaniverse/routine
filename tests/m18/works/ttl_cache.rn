@@ -1,0 +1,39 @@
+# expect-output:
+# fresh 7
+# expired
+# missing
+import std.io
+
+type Entry[V] {
+    V value
+    i64 expires
+}
+
+type Cache[V] {
+    map[str, Entry[V]] items
+}
+
+rn put[V](Cache[V] c, str key, V value, i64 expires) <- Cache[V] {
+    return c with (items: c.items.set(key, Entry(value: value, expires: expires)))
+}
+
+rn show[V](Cache[V] c, str key, i64 now, rn(V) <- str text) <- str {
+    match c.items.get(key) {
+        Entry[V] e -> {
+            if e.expires <= now {
+                return "expired"
+            }
+            return "fresh ${text(e.value)}"
+        }
+        none -> return "missing"
+    }
+}
+
+rn main {
+    Cache[i64] empty = Cache(items: map[str, Entry[i64]]())
+    c = empty.put("k", 7, 100)
+    f = rn(i64 n) -> "$n"
+    io.out(c.show("k", 50, f))
+    io.out(c.show("k", 100, f))
+    io.out(c.show("x", 0, f))
+}

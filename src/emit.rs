@@ -73,9 +73,18 @@ fn concrete(t: &Type) -> Type {
     }
 }
 
-/// `net.Addr` -> `net$Addr`, which no Routine name can clash with.
+/// `net.Addr` -> `net$Addr` and `Box[i64]` -> `Box$5bi64$5d`, which no Routine
+/// name can clash with.
 fn c_ident(name: &str) -> String {
-    name.replace('.', "$")
+    let mut out = String::new();
+    for b in name.bytes() {
+        match b {
+            b'.' => out.push('$'),
+            b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => out.push(b as char),
+            _ => write!(out, "${b:02x}").unwrap(),
+        }
+    }
+    out
 }
 
 /// A short, unique, C-safe name for a type.
@@ -1077,7 +1086,9 @@ impl<'a> Emitter<'a> {
         }
         for (i, sl) in lines.iter().enumerate() {
             let name = match &sl.call.kind {
-                ExprKind::Call { res: CallRes::Routine(n), .. } | ExprKind::Method { res: CallRes::Routine(n), .. } => n.clone(),
+                ExprKind::Call { res: CallRes::Routine(n), .. } | ExprKind::Method { res: CallRes::Routine(n), .. } => {
+                    n.split('[').next().unwrap_or_default().to_string() // all versions count as one
+                }
                 _ => "<closure>".to_string(),
             };
             self.line(&format!("rt_set_name(&{group}, {i}, \"{name}\");"));
@@ -1541,6 +1552,7 @@ impl<'a> Emitter<'a> {
             }
             ExprKind::Name(n) => format!("v_{n}"),
             ExprKind::RoutineRef(n) => self.routine_ref(n),
+            ExprKind::GenericRef(..) => unreachable!("expand made it a RoutineRef"),
             ExprKind::Unary(UnOp::Neg, x) => {
                 if let ExprKind::Int(v) = x.kind {
                     return c_int(-(v as i128), &ty);

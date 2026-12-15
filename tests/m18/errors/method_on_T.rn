@@ -1,0 +1,17 @@
+import std.io
+
+type Job {
+    str id
+}
+
+rn label(Job j) <- str {
+    return j.id
+}
+
+rn show[T](T x) <- str {
+    return x.label()            # error: T has no method `label`
+}
+
+rn main {
+    io.out(show(Job(id: "a")))
+}

@@ -1,0 +1,53 @@
+import std.io
+
+type Pair[A, B] {
+    A a
+    B b
+}
+
+type Plain {
+    i64 n
+}
+
+type Tree[T] = Leaf | Node(T value)
+
+rn id[T](T x) <- T {
+    return x
+}
+
+rn both[T](T a, T b) <- []T {
+    return [a, b]
+}
+
+rn fetch <- i64 | error {
+    return 1
+}
+
+rn bad_types(Pair p, Plain[i64] q, Nope[i64] r) {    # error: `Pair` needs type arguments: `Pair[A, B]`
+}
+
+rn hides[Plain](Plain p) <- Plain {    # error: type parameter `Plain` has the name of something else
+    return p
+}
+
+rn other[T](T x) <- T {
+    return 1                           # error: expected T, found i64
+}
+
+rn mixed[A, B](A a, B b) <- A {
+    return b                           # error: expected A, found B
+}
+
+rn main {
+    t = Leaf                           # error: can't tell what `T` is
+    f = id                             # error: can't tell what `T` is
+    x = id[i64](1)                     # error: type arguments aren't written in calls
+    y = id(fetch())                    # error: this can fail
+    z = both(1)                        # error: `both` takes 2 arguments, got 1
+    w = both([1], ["a"])               # error: expected str, found i64
+    []str v = both(1, 2)               # error: expected str, found i64
+    Pair[i64, str] p = Pair(a: 1)      # error: missing field `b`
+    Pair[i64, str] q = Pair(a: 1, b: 2)    # error: expected str, found i64
+    io.out(5.id())                     # error: i64 has no method `id`
+    Tree[str] n = Node(1)              # error: expected str, found i64
+}

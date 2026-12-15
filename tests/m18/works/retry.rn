@@ -1,0 +1,33 @@
+# expect-output:
+# attempt failed: not yet 1
+# attempt failed: not yet 2
+# ok after 3
+# gave up: always down
+import std.io
+
+rn retry[T](i64 tries, rn(i64) <- T | error f) <- T | error {
+    for i in 1..tries {
+        got = f(i) catch (e) {
+            io.out("attempt failed: $e")
+            continue
+        }
+        return got
+    }
+    return f(tries)
+}
+
+rn flaky(i64 n) <- str | error {
+    if n < 3 {
+        return error("not yet $n")
+    }
+    return "ok after $n"
+}
+
+rn main {
+    io.out(retry(5, flaky) catch -> "?")
+    retry(1, rn(i64 n) <- i64 | error {
+        return error("always down")
+    }) catch (e) {
+        io.out("gave up: $e")
+    }
+}

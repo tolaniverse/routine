@@ -1,0 +1,19 @@
+# expect-output:
+# 3
+# b
+# none
+import std.io
+
+rn first_or[T]([]T xs, T other) <- T {
+    if len(xs) == 0 {
+        return other
+    }
+    return xs[0]
+}
+
+rn main {
+    []str empty = []
+    io.out("${first_or([3, 4], 9)}")
+    io.out(first_or(["b"], "z"))
+    io.out(first_or(empty, "none"))
+}

@@ -1,0 +1,18 @@
+# expect-output:
+# 3 3
+import std.io
+import std.fs
+
+## A routine-typed parameter with `uses` keeps the helper's needs visible.
+rn twice[T](rn() <- T uses fs.read f) <- []T uses fs.read {
+    return [f(), f()]
+}
+
+rn main uses fs.read, fs.write {
+    fs.write("build/tests/generic_caps.txt", "abc") catch (e) {
+        io.out("$e")
+        return
+    }
+    r = twice(rn() -> fs.read("build/tests/generic_caps.txt") catch -> "")
+    io.out("${len(r[0])} ${len(r[1])}")
+}

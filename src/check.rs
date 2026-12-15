@@ -3,6 +3,7 @@
 
 use crate::ast::*;
 use crate::compiler::Diagnostic;
+use crate::generic::{self, Holes};
 use crate::netlib;
 use std::collections::{HashMap, HashSet};
 
@@ -14,6 +15,7 @@ const CAN_FAIL: &str = "this can fail; handle the error with `catch` or `?`";
 
 #[derive(Clone)]
 struct Sig {
+    generics: Vec<String>,
     params: Vec<Type>,
     ret: Type,
     caps: Vec<Cap>,
@@ -68,6 +70,8 @@ struct Checker {
     sigs: HashMap<String, Sig>,
     structs: HashMap<String, Vec<FieldInfo>>,
     unions: HashMap<String, Vec<VariantInfo>>,
+    /// The type parameters of generic structs and unions.
+    type_params: HashMap<String, Vec<String>>,
     variants: HashMap<String, (String, u32)>,
     /// Names that other modules may use.
     public: HashSet<String>,
@@ -87,6 +91,10 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
     let mut diags = std::mem::take(&mut prog.problems);
     if !prog.broken {
         diags.extend(check_names(prog));
+        let has_generics = prog.routines.iter().any(|r| !r.generics.is_empty()) || prog.types.iter().any(|d| !d.params.is_empty());
+        if diags.is_empty() && has_generics {
+            diags.extend(generic::expand(prog).err());
+        }
     }
     diags.sort_by_key(|d| d.line);
     diags.dedup_by(|a, b| a.line == b.line && a.message == b.message);
@@ -99,6 +107,7 @@ fn check_names(prog: &mut Program) -> Vec<Diagnostic> {
         sigs: HashMap::new(),
         structs: HashMap::new(),
         unions: HashMap::new(),
+        type_params: HashMap::new(),
         variants: HashMap::new(),
         public: HashSet::new(),
         files: prog.files.iter().map(|f| FileNames { module: f.module.clone(), std: f.std.clone(), users: f.users.iter().map(|(k, v)| (k.clone(), v.0.clone())).collect() }).collect(),
@@ -118,7 +127,7 @@ fn check_names(prog: &mut Program) -> Vec<Diagnostic> {
             ck.error(r.line, format!("`{}` is already declared", r.name));
             continue;
         }
-        let sig = Sig { params: r.params.iter().map(|p| p.ty.clone()).collect(), ret: r.ret.clone(), caps: r.caps() };
+        let sig = Sig { generics: r.generics.clone(), params: r.params.iter().map(|p| p.ty.clone()).collect(), ret: r.ret.clone(), caps: r.caps() };
         ck.sigs.insert(r.name.clone(), sig);
         if r.public {
             ck.public.insert(r.name.clone());
@@ -136,6 +145,7 @@ fn check_names(prog: &mut Program) -> Vec<Diagnostic> {
         if split_name(&r.name).1 == "main" && r.name != "main" {
             ck.error(r.line, "only the program's own files can have `rn main`");
         }
+        ck.check_generics(&r.generics, r.line);
         for p in &r.params {
             ck.valid_type(&p.ty, r.line, false);
         }
@@ -146,6 +156,9 @@ fn check_names(prog: &mut Program) -> Vec<Diagnostic> {
         None if prog.library => {}
         None => ck.error(1, "no `rn main` found"),
         Some(m) => {
+            if !m.generics.is_empty() {
+                ck.error(m.line, "`main` can't be generic");
+            }
             if !m.params.is_empty() {
                 ck.error(m.line, "`main` takes no parameters");
             }
@@ -211,10 +224,22 @@ fn fits_into(got: &Type, want: &Type) -> bool {
     false
 }
 
+/// Why an operation on `T` isn't allowed, if that's the reason.
+fn any_type(t: &Type) -> String {
+    match t {
+        Type::Param(p) => format!("; `{p}` could be any type, so take a routine that does this"),
+        _ => String::new(),
+    }
+}
+
 /// Every struct and union a type mentions.
 fn names_in(t: &Type, out: &mut Vec<String>) {
     match t {
         Type::Named(n) => out.push(n.clone()),
+        Type::App(n, args) => {
+            out.push(n.clone());
+            args.iter().for_each(|a| names_in(a, out));
+        }
         Type::Maybe { inner: x, .. } | Type::List(x) | Type::Inbox(x) => names_in(x, out),
         Type::Map(k, v) => {
             names_in(k, out);
@@ -400,6 +425,9 @@ impl Checker {
             if d.public {
                 self.public.insert(d.name.clone());
             }
+            if !d.params.is_empty() {
+                self.type_params.insert(d.name.clone(), d.params.clone());
+            }
             match &d.kind {
                 TypeDeclKind::Struct(fields) => {
                     let mut infos = Vec::new();
@@ -446,6 +474,7 @@ impl Checker {
             if d.line >= STD_LINE {
                 continue; // fine, and not from a file
             }
+            self.check_generics(&d.params, d.line);
             match &d.kind {
                 TypeDeclKind::Struct(fields) => {
                     for f in fields {
@@ -460,47 +489,93 @@ impl Checker {
                     }
                 }
             }
-            let mut path = Vec::new();
-            if self.contains_itself(&d.name, &d.name, &mut path) {
+            let own = if d.params.is_empty() { Type::Named(d.name.clone()) } else { Type::App(d.name.clone(), d.params.iter().cloned().map(Type::Param).collect()) };
+            if self.contains_itself(&own, &d.name, &mut HashSet::new()) {
                 self.error(d.line, format!("`{}` contains itself; use a list like `[]{}` instead", d.name, d.name));
             }
         }
     }
 
-    /// Does `name` contain `target` by value (not through a list or routine)?
-    fn contains_itself(&self, name: &str, target: &str, seen: &mut Vec<String>) -> bool {
-        if seen.iter().any(|s| s == name) {
-            return false;
+    /// Type parameters must not hide types.
+    fn check_generics(&mut self, names: &[String], line: usize) {
+        for n in names {
+            if self.exists(&self.full(n)) {
+                self.error(line, format!("type parameter `{n}` has the name of something else in this module"));
+            }
         }
-        seen.push(name.to_string());
-        let mut parts: Vec<Type> = Vec::new();
-        if let Some(fs) = self.structs.get(name) {
-            parts.extend(fs.iter().map(|f| f.ty.clone()));
-        }
-        if let Some(vs) = self.unions.get(name) {
-            parts.extend(vs.iter().flat_map(|v| v.fields.clone()));
-        }
-        parts.iter().any(|t| self.by_value_names(t).iter().any(|n| n == target || self.contains_itself(n, target, seen)))
     }
 
-    fn by_value_names(&self, t: &Type) -> Vec<String> {
-        match t {
-            Type::Named(n) => vec![n.clone()],
-            Type::Maybe { inner, .. } => self.by_value_names(inner),
-            _ => Vec::new(),
+    /// The fields of a struct type, with its type arguments filled in.
+    fn struct_of(&self, t: &Type) -> Option<Vec<FieldInfo>> {
+        let (Type::Named(n) | Type::App(n, _)) = t else { return None };
+        let mut fields = self.structs.get(n)?.clone();
+        if let (Type::App(_, args), Some(names)) = (t, self.type_params.get(n)) {
+            fields.iter_mut().for_each(|f| f.ty = generic::subst(&f.ty, names, args));
         }
+        Some(fields)
+    }
+
+    /// The cases of a union type, with its type arguments filled in.
+    fn union_of(&self, t: &Type) -> Option<Vec<VariantInfo>> {
+        let (Type::Named(n) | Type::App(n, _)) = t else { return None };
+        let mut cases = self.unions.get(n)?.clone();
+        if let (Type::App(_, args), Some(names)) = (t, self.type_params.get(n)) {
+            cases.iter_mut().flat_map(|v| &mut v.fields).for_each(|f| *f = generic::subst(f, names, args));
+        }
+        Some(cases)
+    }
+
+    /// Does `t` contain `target` by value (not through a list or routine)?
+    fn contains_itself(&self, t: &Type, target: &str, seen: &mut HashSet<Type>) -> bool {
+        // Types that grow forever are reported by `generic::expand`.
+        if seen.len() > 1000 || !seen.insert(t.clone()) {
+            return false;
+        }
+        let mut parts: Vec<Type> = self.struct_of(t).into_iter().flatten().map(|f| f.ty).collect();
+        parts.extend(self.union_of(t).into_iter().flatten().flat_map(|v| v.fields));
+        parts.iter().any(|p| {
+            let p = if let Type::Maybe { inner, .. } = p { inner } else { p };
+            matches!(p, Type::Named(n) | Type::App(n, _) if n == target) || self.contains_itself(p, target, seen)
+        })
+    }
+
+    /// May this be a type argument? `T | none` inside the generic code would
+    /// mean two things at once if `T` had a `none` of its own.
+    fn valid_argument(&mut self, name: &str, t: &Type, line: usize) -> bool {
+        if matches!(t, Type::Maybe { .. } | Type::Void | Type::ErrorVal | Type::NoneVal) {
+            self.error(line, format!("`{name}` can't be `{t}`; put it in a type of your own"));
+            return false;
+        }
+        true
     }
 
     /// Report unknown or misplaced types.
     fn valid_type(&mut self, t: &Type, line: usize, allow_void: bool) -> bool {
         match t {
             Type::Named(n) => {
-                if self.structs.contains_key(n) || self.unions.contains_key(n) {
+                if let Some(ps) = self.type_params.get(n) {
+                    let ps = ps.join(", ");
+                    self.error(line, format!("`{n}` needs type arguments: `{n}[{ps}]`"));
+                    false
+                } else if self.structs.contains_key(n) || self.unions.contains_key(n) {
                     true
                 } else {
                     self.error(line, format!("unknown type `{n}`"));
                     false
                 }
+            }
+            Type::App(n, args) => {
+                let Some(ps) = self.type_params.get(n).cloned() else {
+                    let known = self.structs.contains_key(n) || self.unions.contains_key(n);
+                    self.error(line, if known { format!("`{n}` takes no type arguments") } else { format!("unknown type `{n}`") });
+                    return false;
+                };
+                if ps.len() != args.len() {
+                    let s = if ps.len() == 1 { "" } else { "s" };
+                    self.error(line, format!("`{n}` takes {} type argument{s}, got {}", ps.len(), args.len()));
+                    return false;
+                }
+                args.iter().zip(&ps).all(|(a, p)| self.valid_argument(p, a, line) && self.valid_type(a, line, false))
             }
             Type::Handle(_) if !self.has_std("net") => {
                 self.error(line, format!("`{t}` needs `import std.net`"));
@@ -524,7 +599,7 @@ impl Checker {
             Type::List(el) | Type::Inbox(el) => self.valid_type(el, line, false),
             Type::Map(k, v) => {
                 if **k != Type::Str && !k.is_int() {
-                    self.error(line, format!("map keys must be str or integers, found {k}"));
+                    self.error(line, format!("map keys must be str or integers, found {k}{}", if matches!(**k, Type::Param(_)) { "; make the key a str" } else { "" }));
                     return false;
                 }
                 if matches!(**v, Type::Maybe { .. }) {
@@ -562,14 +637,15 @@ impl Checker {
             Type::Map(k, _) if **k != Type::Str => Some(format!("{t} can't be JSON, because JSON objects need str keys")),
             Type::Map(_, v) => self.not_json(v, seen),
             Type::Maybe { inner, err: false, .. } => self.not_json(inner, seen),
-            Type::Named(n) => {
-                if !seen.insert(n.clone()) {
+            Type::Named(n) | Type::App(n, _) => {
+                if !seen.insert(t.to_string()) {
                     return None;
                 }
-                if let Some(fs) = self.structs.get(n) {
+                if let Some(fs) = self.struct_of(t) {
                     return fs.iter().find_map(|f| self.not_json(&f.ty, seen));
                 }
-                let with = self.unions.get(n)?.iter().find(|v| !v.fields.is_empty())?;
+                let cases = self.union_of(t)?;
+                let with = cases.iter().find(|v| !v.fields.is_empty())?;
                 Some(format!("`{n}` can't be JSON, because its case `{}` carries values", with.name))
             }
             t => Some(format!("{t} can't be JSON")),
@@ -926,8 +1002,8 @@ impl Checker {
         for sl in lines.iter_mut() {
             let t = self.expr(&mut sl.call, None);
             let is_call = match &sl.call.kind {
-                ExprKind::Call { res, .. } => matches!(res, CallRes::Routine(_) | CallRes::Closure),
-                ExprKind::Method { res, .. } => matches!(res, CallRes::Routine(_)),
+                ExprKind::Call { res, .. } => matches!(res, CallRes::Routine(_) | CallRes::Generic(..) | CallRes::Closure),
+                ExprKind::Method { res, .. } => matches!(res, CallRes::Routine(_) | CallRes::Generic(..)),
                 _ => false,
             };
             if !is_call {
@@ -1084,7 +1160,9 @@ impl Checker {
                 }
                 return true;
             }
-            Type::Named(n) if self.unions.contains_key(n) => self.unions[n]
+            t if self.union_of(t).is_some() => self
+                .union_of(t)
+                .unwrap_or_default()
                 .iter()
                 .enumerate()
                 .map(|(i, v)| (v.name.clone(), i as u32, v.fields.clone()))
@@ -1120,7 +1198,7 @@ impl Checker {
                     wild = true;
                     None
                 }
-                (Pattern::Variant { name, binds: bs }, Type::Named(u)) => {
+                (Pattern::Variant { name, binds: bs }, Type::Named(u) | Type::App(u, _)) => {
                     match cases.iter().position(|c| &c.0 == name) {
                         Some(i) => {
                             let fields = &cases[i].2;
@@ -1137,7 +1215,7 @@ impl Checker {
                         }
                     }
                 }
-                (Pattern::Variants(names), Type::Named(u)) => {
+                (Pattern::Variants(names), Type::Named(u) | Type::App(u, _)) => {
                     let names = names.clone();
                     for name in &names {
                         match cases.iter().position(|c| &c.0 == name) {
@@ -1219,6 +1297,11 @@ impl Checker {
     /// Check that `e` can be used as `want`, widening if needed.
     fn expect_ty(&mut self, e: &mut Expr, want: &Type) {
         let got = self.expr(e, Some(want));
+        self.accept(e, got, want);
+    }
+
+    /// `e` has type `got`; make it a `want`.
+    fn accept(&mut self, e: &mut Expr, got: Type, want: &Type) {
         if got == Type::Error || *want == Type::Error {
             return;
         }
@@ -1374,7 +1457,7 @@ impl Checker {
                             t if t.is_num() || matches!(t, Type::Bool | Type::Str | Type::ErrorVal | Type::Duration | Type::Error) => {}
                             t if t.can_fail() => self.error(x.line, CAN_FAIL),
                             Type::Void => self.error(x.line, "this has no value to put in a string"),
-                            t => self.error(x.line, format!("cannot put {t} in a string")),
+                            t => self.error(x.line, format!("cannot put {t} in a string{}", any_type(&t))),
                         }
                     }
                 }
@@ -1386,20 +1469,38 @@ impl Checker {
                 if let Some(t) = self.use_var(&name, line) {
                     t
                 } else if let Some(sig) = self.sigs.get(&full).cloned() {
-                    replace = Some(ExprKind::RoutineRef(full));
-                    Type::Func(sig.params, Box::new(sig.ret), sig.caps)
+                    if sig.generics.is_empty() {
+                        replace = Some(ExprKind::RoutineRef(full));
+                        Type::Func(sig.params, Box::new(sig.ret), sig.caps)
+                    } else {
+                        let mut h = Holes::new(&sig.generics);
+                        let own = h.open(&Type::Func(sig.params, Box::new(sig.ret), sig.caps));
+                        if let Some(w) = want {
+                            let w = if let Type::Maybe { inner, .. } = w { inner } else { w };
+                            h.learn(&own, w);
+                        }
+                        match self.arguments_found(&h, line) {
+                            Some(args) => {
+                                replace = Some(ExprKind::GenericRef(full, args));
+                                h.fill(&own)
+                            }
+                            None => Type::Error,
+                        }
+                    }
                 } else if let Some((u, tag)) = self.variants.get(&full).cloned() {
                     let nfields = self.unions[&u][tag as usize].fields.len();
                     if nfields > 0 {
                         self.error(line, format!("`{name}` needs {nfields} value(s): `{name}(...)`"));
                         Type::Error
-                    } else {
+                    } else if let Some(t) = self.case_type(&u, want, line) {
                         replace = Some(ExprKind::Call {
                             callee: Box::new(Expr::new(ExprKind::Name(name), line)),
                             args: Vec::new(),
                             res: CallRes::Variant { union: u.clone(), tag },
                         });
-                        Type::Named(u)
+                        t
+                    } else {
+                        Type::Error
                     }
                 } else if self.structs.contains_key(&full) {
                     self.error(line, format!("`{name}` is a type; build one with `{name}(field: value)`"));
@@ -1411,6 +1512,10 @@ impl Checker {
                     self.error(line, format!("`{name}` is not declared"));
                     Type::Error
                 }
+            }
+            ExprKind::GenericRef(name, args) => {
+                let sig = self.sigs[name.as_str()].clone();
+                generic::subst(&Type::Func(sig.params, Box::new(sig.ret), sig.caps), &sig.generics, args)
             }
             ExprKind::RoutineRef(name) => {
                 let sig = self.sigs[name.as_str()].clone();
@@ -1508,15 +1613,15 @@ impl Checker {
             ExprKind::Call { callee, args, res } => self.call(callee, args, res, want, line),
             ExprKind::Method { recv, name, args, res } => {
                 let name = name.clone();
-                self.method(recv, &name, args, res, line)
+                self.method(recv, &name, args, res, want, line)
             }
             ExprKind::Field(recv, name) => {
                 let name = name.clone();
                 let rt = self.expr(recv, None);
                 match &rt {
                     Type::Error => Type::Error,
-                    Type::Named(s) if self.structs.contains_key(s) => {
-                        match self.structs[s].iter().find(|f| f.name == name) {
+                    Type::Named(s) | Type::App(s, _) if self.structs.contains_key(s) => {
+                        match self.struct_of(&rt).unwrap_or_default().iter().find(|f| f.name == name) {
                             Some(f) => f.ty.clone(),
                             None => {
                                 self.error(line, format!("`{s}` has no field `{name}`"));
@@ -1529,10 +1634,15 @@ impl Checker {
                         Type::Error
                     }
                     t => {
-                        self.error(line, format!("{t} has no field `{name}`"));
+                        self.error(line, format!("{t} has no field `{name}`{}", any_type(t)));
                         Type::Error
                     }
                 }
+            }
+            ExprKind::Index(list, _) if self.generic_name(list).is_some() => {
+                let name = self.generic_name(list).unwrap_or_default();
+                self.error(line, format!("type arguments aren't written in calls; write `{name}(...)`, and give the result a type if needed"));
+                Type::Error
             }
             ExprKind::Index(list, idx) => {
                 let lt = self.expr(list, None);
@@ -1590,9 +1700,9 @@ impl Checker {
             ExprKind::With(base, args) => {
                 let bt = self.expr(base, None);
                 match &bt {
-                    Type::Named(s) if self.structs.contains_key(s) => {
+                    Type::Named(s) | Type::App(s, _) if self.structs.contains_key(s) => {
                         let s = s.clone();
-                        let fields = self.structs[&s].clone();
+                        let fields = self.struct_of(&bt).unwrap_or_default();
                         for a in args.iter_mut() {
                             match &a.name {
                                 Some(n) => match fields.iter().position(|f| &f.name == n) {
@@ -1748,7 +1858,7 @@ impl Checker {
     fn compare(&mut self, op: BinOp, l: &mut Expr, r: &mut Expr, line: usize) -> Type {
         let sym = op.symbol();
         let lt = self.expr(l, None);
-        let rt = self.expr(r, if lt.is_num() { Some(&lt) } else { None });
+        let rt = self.expr(r, if lt.is_num() || matches!(lt, Type::App(..)) { Some(&lt) } else { None });
         if lt.can_fail() || rt.can_fail() {
             self.error(line, CAN_FAIL);
             return Type::Bool;
@@ -1776,17 +1886,16 @@ impl Checker {
             return Type::Bool;
         }
         if ordered && !t.is_num() {
-            self.error(line, format!("`{sym}` needs numbers, found {t}"));
+            self.error(line, format!("`{sym}` needs numbers, found {t}{}", any_type(&t)));
         } else if !ordered && !(t.is_num() || t == Type::Bool || t == Type::Str) {
             let plain_union = match &t {
-                Type::Named(u) => self.unions.get(u).is_some_and(|vs| vs.iter().all(|v| v.fields.is_empty())),
-                _ => false,
+                t => self.union_of(t).is_some_and(|vs| vs.iter().all(|v| v.fields.is_empty())),
             };
             if !plain_union {
-                let hint = if matches!(&t, Type::Named(u) if self.unions.contains_key(u)) {
-                    "; only unions whose cases have no fields can be compared, use `match`"
+                let hint = if self.union_of(&t).is_some() {
+                    "; only unions whose cases have no fields can be compared, use `match`".to_string()
                 } else {
-                    ""
+                    any_type(&t)
                 };
                 self.error(line, format!("`{sym}` cannot compare {t}{hint}"));
             }
@@ -1837,6 +1946,9 @@ impl Checker {
             if self.find(&name).is_none() {
                 let full = self.full(&name);
                 if let Some(sig) = self.sigs.get(&full).cloned() {
+                    if !sig.generics.is_empty() {
+                        return self.generic_call(&full, &name, &sig, None, args, res, want, line);
+                    }
                     *res = CallRes::Routine(full);
                     self.check_args(&format!("`{name}`"), &sig.params, args, line);
                     self.need_all(&sig.caps, line, &format!("calling `{name}`"));
@@ -1850,13 +1962,20 @@ impl Checker {
                 }
                 if self.structs.contains_key(&full) {
                     *res = CallRes::Struct(full.clone());
-                    return self.construct(&full, args, line);
+                    return self.construct(&full, args, want, line);
                 }
                 if let Some((u, tag)) = self.variants.get(&full).cloned() {
                     *res = CallRes::Variant { union: u.clone(), tag };
                     let fields = self.unions[&u][tag as usize].fields.clone();
-                    self.check_args(&format!("`{name}`"), &fields, args, line);
-                    return Type::Named(u);
+                    let Some(ps) = self.type_params.get(&u).cloned() else {
+                        self.check_args(&format!("`{name}`"), &fields, args, line);
+                        return Type::Named(u);
+                    };
+                    let own = Type::App(u, ps.iter().cloned().map(Type::Param).collect());
+                    self.no_names(args, &format!("`{name}`"));
+                    self.arg_count(&format!("`{name}`"), fields.len(), args.len(), line);
+                    let pairs = args.iter_mut().zip(&fields).map(|(a, f)| (&mut a.value, f.clone())).collect();
+                    return self.solve(Holes::new(&ps), pairs, &own, want, line).map_or(Type::Error, |s| s.1);
                 }
                 match name.as_str() {
                     "error" => {
@@ -1944,8 +2063,159 @@ impl Checker {
         }
     }
 
-    fn construct(&mut self, name: &str, args: &mut [Arg], line: usize) -> Type {
+    /// The type of a case without fields, like `Leaf`.
+    fn case_type(&mut self, union: &str, want: Option<&Type>, line: usize) -> Option<Type> {
+        let Some(ps) = self.type_params.get(union).cloned() else { return Some(Type::Named(union.to_string())) };
+        let own = Type::App(union.to_string(), ps.iter().cloned().map(Type::Param).collect());
+        self.solve(Holes::new(&ps), Vec::new(), &own, want, line).map(|s| s.1)
+    }
+
+    /// The name of the generic routine or type that `e` is, if any.
+    fn generic_name(&self, e: &Expr) -> Option<String> {
+        let full = match &e.kind {
+            ExprKind::Name(n) if self.find(n).is_none() => self.full(n),
+            ExprKind::Field(m, n) => join_name(&self.user_module(m)?, n),
+            _ => return None,
+        };
+        let union = self.variants.get(&full).map(|v| &v.0);
+        let generic = self.sigs.get(&full).is_some_and(|s| !s.generics.is_empty()) || self.type_params.contains_key(union.unwrap_or(&full));
+        generic.then_some(full)
+    }
+
+    /// Does the type of `e` depend on what it's used for? Then the other
+    /// arguments say more about the type arguments, and go first.
+    fn undecided(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::NoneLit | ExprKind::Closure(_) => true,
+            ExprKind::Unary(op, x) => *op != UnOp::Not && self.undecided(x),
+            ExprKind::Binary(op, a, b) => (op.is_arith() || op.is_bits()) && self.undecided(a) && self.undecided(b),
+            ExprKind::List(items) => items.iter().all(|x| self.undecided(x)),
+            ExprKind::Name(_) | ExprKind::Field(..) => self.generic_name(e).is_some(),
+            ExprKind::Call { callee, args, .. } => self.generic_name(callee).is_some() && args.iter().all(|a| self.undecided(&a.value)),
+            ExprKind::Method { recv, name, args, .. } => {
+                let module = self.user_module(recv).map(|m| join_name(&m, name));
+                module.is_some_and(|f| self.sigs.get(&f).is_some_and(|s| !s.generics.is_empty()) || self.type_params.contains_key(&f))
+                    && args.iter().all(|a| self.undecided(&a.value))
+            }
+            _ => false,
+        }
+    }
+
+    /// Work out type arguments from values and the types they're used as, and
+    /// from what the result is used for. Gives them and the result's type.
+    fn solve(&mut self, mut h: Holes, pairs: Vec<(&mut Expr, Type)>, result: &Type, want: Option<&Type>, line: usize) -> Option<(Vec<Type>, Type)> {
+        let (later, first): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(e, _)| self.undecided(e));
+        for (e, t) in first {
+            self.solve_one(&mut h, e, &t);
+        }
+        let result = h.open(result);
+        if let Some(w) = want {
+            match (&result, w) {
+                (Type::Maybe { .. }, w) => h.learn(&result, w),
+                (_, Type::Maybe { inner, .. }) => h.learn(&result, inner),
+                (_, w) => h.learn(&result, w),
+            }
+        }
+        for (e, t) in later {
+            self.solve_one(&mut h, e, &t);
+        }
+        let args = self.arguments_found(&h, line)?;
+        Some((args, h.fill(&result)))
+    }
+
+    fn solve_one(&mut self, h: &mut Holes, e: &mut Expr, t: &Type) {
+        let t = h.open(t);
+        let known = h.fill(&t);
+        if !generic::has_holes(&known) {
+            return self.expect_ty(e, &known);
+        }
+        let closed = |t: &Type| if generic::has_holes(t) { Type::Unknown } else { t.clone() };
+        let hint = match &known {
+            Type::Func(ps, r, caps) => Some(Type::Func(ps.iter().map(closed).collect(), Box::new(closed(r)), caps.clone())),
+            _ => None,
+        };
+        let before = self.diags.len();
+        let got = self.expr(e, hint.as_ref());
+        if got == Type::Error {
+            h.bad |= self.diags.len() > before;
+            return;
+        }
+        if got.can_fail() && !matches!(t, Type::Maybe { err: true, .. }) {
+            self.error(e.line, CAN_FAIL);
+            h.bad = true;
+            return;
+        }
+        h.learn(&t, if got == Type::UntypedInt { &Type::I64 } else { &got });
+        let known = h.fill(&t);
+        if generic::has_holes(&known) {
+            // `none` says nothing about `T`; anything else doesn't fit at all.
+            if got != Type::NoneVal && got != Type::ErrorVal {
+                self.error(e.line, format!("expected {known}, found {got}"));
+                h.bad = true;
+            }
+            return;
+        }
+        self.accept(e, got, &known);
+    }
+
+    fn arguments_found(&mut self, h: &Holes, line: usize) -> Option<Vec<Type>> {
+        let mut out = Vec::new();
+        for (name, found) in h.names.iter().zip(&h.found) {
+            match found {
+                _ if h.bad => return None,
+                Some(t) if self.valid_argument(name, t, line) => out.push(t.clone()),
+                Some(_) => return None,
+                None => {
+                    self.error(line, format!("can't tell what `{name}` is here; give the result or an argument a type, like `[]str xs = []`"));
+                    return None;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// A call of a generic routine; `recv` is the type of `x` in `x.f()`.
+    #[allow(clippy::too_many_arguments)]
+    fn generic_call(
+        &mut self,
+        full: &str,
+        shown: &str,
+        sig: &Sig,
+        recv: Option<&Type>,
+        args: &mut [Arg],
+        res: &mut CallRes,
+        want: Option<&Type>,
+        line: usize,
+    ) -> Type {
+        let mut h = Holes::new(&sig.generics);
+        let mut params = sig.params.as_slice();
+        if let Some(t) = recv {
+            h.learn(&h.open(&params[0]), t);
+            params = &params[1..];
+        }
+        let what = format!("`{shown}`");
+        self.no_names(args, &what);
+        self.arg_count(&what, params.len(), args.len(), line);
+        let wrong_count = params.len() != args.len();
+        let pairs = args.iter_mut().zip(params).map(|(a, p)| (&mut a.value, p.clone())).collect();
+        h.bad = wrong_count;
+        self.need_all(&sig.caps, line, &format!("calling {what}"));
+        let Some((found, ret)) = self.solve(h, pairs, &sig.ret, want, line) else { return Type::Error };
+        *res = CallRes::Generic(full.to_string(), found);
+        ret
+    }
+
+    fn arg_count(&mut self, what: &str, want: usize, got: usize, line: usize) {
+        if want != got {
+            let s = if want == 1 { "" } else { "s" };
+            self.error(line, format!("{what} takes {want} argument{s}, got {got}"));
+        }
+    }
+
+    fn construct(&mut self, name: &str, args: &mut [Arg], want: Option<&Type>, line: usize) -> Type {
         let fields = self.structs[name].clone();
+        let generics = self.type_params.get(name).cloned().unwrap_or_default();
+        let mut pairs = Vec::new();
         let mut seen = vec![false; fields.len()];
         for a in args.iter_mut() {
             match a.name.clone() {
@@ -1960,8 +2230,7 @@ impl Checker {
                         }
                         seen[i] = true;
                         a.slot = i;
-                        let ft = fields[i].ty.clone();
-                        self.expect_ty(&mut a.value, &ft);
+                        pairs.push((&mut a.value, fields[i].ty.clone()));
                     }
                     None => {
                         self.error(a.value.line, format!("`{name}` has no field `{n}`"));
@@ -1970,12 +2239,21 @@ impl Checker {
                 },
             }
         }
+        let mut h = Holes::new(&generics);
         for (f, s) in fields.iter().zip(&seen) {
             if !s && !f.has_default {
                 self.error(line, format!("missing field `{}`", f.name));
+                h.bad = true;
             }
         }
-        Type::Named(name.to_string())
+        if generics.is_empty() {
+            for (e, t) in pairs {
+                self.expect_ty(e, &t);
+            }
+            return Type::Named(name.to_string());
+        }
+        let own = Type::App(name.to_string(), generics.iter().cloned().map(Type::Param).collect());
+        self.solve(h, pairs, &own, want, line).map_or(Type::Error, |s| s.1)
     }
 
     fn conversion(&mut self, to: Type, args: &mut [Arg], line: usize) -> Type {
@@ -1993,7 +2271,7 @@ impl Checker {
         to
     }
 
-    fn method(&mut self, recv: &mut Expr, name: &str, args: &mut [Arg], res: &mut CallRes, line: usize) -> Type {
+    fn method(&mut self, recv: &mut Expr, name: &str, args: &mut [Arg], res: &mut CallRes, want: Option<&Type>, line: usize) -> Type {
         if let ExprKind::Name(m) = &recv.kind {
             let m = m.clone();
             let is_std = STD_MODULES.iter().any(|(_, short)| *short == m);
@@ -2036,7 +2314,7 @@ impl Checker {
                     _ if self.structs.contains_key(&format!("{m}.{name}")) => {
                         let full = format!("{m}.{name}");
                         *res = CallRes::Struct(full.clone());
-                        self.construct(&full, args, line)
+                        self.construct(&full, args, want, line)
                     }
                     _ => match self.std_call(&m, name, args, line) {
                         Some((f, t)) => {
@@ -2181,13 +2459,16 @@ impl Checker {
         // `x.f(y)` is `f(x, y)`: this module's `f`, or else the one that comes
         // with the type of `x`.
         let mut places = vec![self.full(name)];
-        if let Type::Named(n) = &rt {
+        if let Type::Named(n) | Type::App(n, _) = &rt {
             places.push(join_name(split_name(n).0, name));
         }
         for full in places {
             let Some(sig) = self.sigs.get(&full).cloned() else { continue };
-            if sig.params.first() == Some(&rt) {
+            if sig.params.first().is_some_and(|p| generic::takes(&sig.generics, p, &rt)) {
                 self.visible(&full, line);
+                if !sig.generics.is_empty() {
+                    return self.generic_call(&full, name, &sig, Some(&rt), args, res, want, line);
+                }
                 *res = CallRes::Routine(full.clone());
                 self.check_args(&format!("`{name}`"), &sig.params[1..], args, line);
                 self.need_all(&sig.caps, line, &format!("calling `{full}`"));
@@ -2200,7 +2481,7 @@ impl Checker {
         if rt.can_fail() {
             self.error(line, CAN_FAIL);
         } else {
-            self.error(line, format!("{rt} has no method `{name}`"));
+            self.error(line, format!("{rt} has no method `{name}`{}", any_type(&rt)));
         }
         Type::Error
     }
@@ -2391,8 +2672,8 @@ impl Checker {
                     t
                 }
                 None => match &wf {
-                    Some((ps, _)) => ps[i].clone(),
-                    None => {
+                    Some((ps, _)) if ps[i] != Type::Unknown => ps[i].clone(),
+                    _ => {
                         self.error(line_of_body, format!("can't tell the type of `{pname}`; write it like `rn(i64 {pname}) -> ...`"));
                         Type::Error
                     }

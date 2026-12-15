@@ -1,0 +1,25 @@
+# expect-output:
+# b: bee
+# a: ant ape
+import std.io
+
+rn group_by[T]([]T xs, rn(T) <- str key) <- map[str, []T] {
+    mut groups = map[str, []T]()
+    for x in xs {
+        k = key(x)
+        []T empty = []
+        groups = groups.set(k, groups.get_or(k, empty).push(x))
+    }
+    return groups
+}
+
+rn main {
+    g = group_by(["ant", "bee", "ape"], rn(w) -> w[..1])
+    for k, words in g {
+        mut s = "$k:"
+        for w in words {
+            s = "$s $w"
+        }
+        io.out(s)
+    }
+}

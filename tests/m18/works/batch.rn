@@ -1,0 +1,34 @@
+# expect-output:
+# 1,2
+# 3,4
+# 5
+# 0 batches
+import std.io
+
+rn batch[T]([]T xs, i64 n) <- [][]T {
+    mut [][]T out = []
+    mut i = 0
+    for {
+        if i + n >= len(xs) {
+            break
+        }
+        out = out.push(xs[i..i + n])
+        i = i + n
+    }
+    if i < len(xs) {
+        out = out.push(xs[i..])
+    }
+    return out
+}
+
+rn main {
+    for b in batch([1, 2, 3, 4, 5], 2) {
+        mut s = "${b[0]}"
+        for x in b[1..] {
+            s = "$s,$x"
+        }
+        io.out(s)
+    }
+    []str none_here = []
+    io.out("${len(batch(none_here, 3))} batches")
+}

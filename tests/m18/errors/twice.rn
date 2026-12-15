@@ -1,0 +1,8 @@
+import std.io
+
+rn f[T, T](T x) {    # error: type parameter `T` is declared twice
+}
+
+rn main {
+    io.out("x")
+}

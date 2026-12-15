@@ -1,0 +1,14 @@
+mod box
+
+## The module never learns what T is, so a private type of the caller is fine.
+pub type Box[T] {
+    T item
+}
+
+pub rn of[T](T item) <- Box[T] {
+    return Box(item: item)
+}
+
+pub rn open[T](Box[T] b) <- T {
+    return b.item
+}

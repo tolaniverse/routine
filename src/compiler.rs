@@ -159,6 +159,7 @@ pub fn build(file: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
         let what = format!("no `rn main` found; this file is module `{}`, so run the program that imports it", prog.files[0].module);
         return Err(BuildFailure::Compile(vec![Diagnostic::new(1, what)]));
     }
+    let prog = crate::generic::expand(&prog).map_err(|d| BuildFailure::Compile(vec![d]))?;
     let c_code = crate::emit::emit(&prog);
 
     let stem = file

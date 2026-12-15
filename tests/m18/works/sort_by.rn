@@ -1,0 +1,33 @@
+# expect-output:
+# cy bob ada
+import std.io
+
+type Job {
+    str name
+    i64 pri
+}
+
+rn insert[T]([]T sorted, T x, rn(T) <- i64 key) <- []T {
+    mut i = 0
+    for y in sorted {
+        if key(y) > key(x) {
+            break
+        }
+        i = i + 1
+    }
+    return sorted[..i].push(x).concat(sorted[i..])
+}
+
+rn sort_by[T]([]T xs, rn(T) <- i64 key) <- []T {
+    mut []T out = []
+    for x in xs {
+        out = insert(out, x, key)
+    }
+    return out
+}
+
+rn main {
+    jobs = [Job(name: "ada", pri: 3), Job(name: "bob", pri: 2), Job(name: "cy", pri: 1)]
+    s = sort_by(jobs, rn(j) -> j.pri)
+    io.out("${s[0].name} ${s[1].name} ${s[2].name}")
+}

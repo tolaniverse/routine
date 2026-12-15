@@ -79,6 +79,7 @@ See [tests/README.md](tests/README.md).
 | 15 | Fixes from bug hunting: name clashes with C, characters in `${...}`, nested options in `match`, file checks that links could escape, slow loops with large state | Done (11 tests) |
 | 16 | Ping, ICMP probes, network interfaces; installable with cargo | Done (6 tests) |
 | 17 | Programs of several files: modules, `pub`, imports | Done (15 tests) |
+| 18 | Generic routines and types | Done (34 tests) |
 
 ## Editors
 
@@ -108,6 +109,7 @@ cargo run -- run examples/github.rn            # call a JSON API
 cargo run -- run examples/netcheck.rn          # check a host layer by layer
 cargo run -- run examples/traceroute.rn github.com
 cargo run -- run examples/interfaces.rn
+cargo run -- run examples/jobs.rn              # generic helpers: retry, parallel map, sort
 cargo run -- run examples/uptime/main.rn       # a program of several files
 cargo run -- doc examples/filesize.rn --run   # docs, capabilities, measurements
 ```
@@ -119,6 +121,7 @@ Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtim
 | `src/lexer.rs` | Text to tokens |
 | `src/parser.rs` | Tokens to syntax tree |
 | `src/check.rs` | Types, `mut`, unused variables, returns |
+| `src/generic.rs` | Type arguments, and one version per set of them |
 | `src/emit.rs` | Syntax tree to C |
 | `src/doc.rs` | `routine doc` |
 | `src/lsp.rs`, `editors/` | `routine lsp` and editor plugins |

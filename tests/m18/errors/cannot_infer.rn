@@ -1,0 +1,10 @@
+import std.io
+
+rn none_of[T] <- []T {
+    return []
+}
+
+rn main {
+    xs = none_of()              # error: can't tell what `T` is
+    io.out("${len(xs)}")
+}

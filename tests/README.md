@@ -81,6 +81,7 @@ stderr contains the text.
 | `m15/` | Bugs found by fuzzing and bug hunts |
 | `m16/` | Ping, probes, interfaces (on Linux, needs `net.ipv4.ping_group_range` to allow your user) |
 | `m17/` | Programs of several files. Files with no `rn main` and no expectations are parts of other tests, and are skipped |
+| `m18/` | Generics |
 | `net/` | `net.fetch` against a local server; run `tests/net/run.sh` (needs python3, openssl, internet) |
 
 When you find a bug, add a test file for it before it gets fixed.

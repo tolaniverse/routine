@@ -23,13 +23,15 @@ pub struct Names {
     /// For the standard library's own types, whose names are written in full.
     prelude: bool,
     refs: RefCell<Vec<(String, usize)>>,
+    /// `T` and `U`, while inside `rn f[T, U]` or `type X[T, U]`.
+    generics: RefCell<Vec<String>>,
     /// How deeply nested the code being parsed is.
     depth: Cell<usize>,
 }
 
 impl Names {
     pub fn new(module: &str, users: HashMap<String, String>, std: HashSet<String>) -> Names {
-        Names { module: module.to_string(), users, std, prelude: false, refs: RefCell::default(), depth: Cell::new(0) }
+        Names { module: module.to_string(), users, std, prelude: false, refs: RefCell::default(), generics: RefCell::default(), depth: Cell::new(0) }
     }
 
     pub fn std(module: &str) -> Names {
@@ -237,6 +239,43 @@ impl Parser {
         Ok(prog)
     }
 
+    /// An optional `[T, U]` after the name in a declaration.
+    fn generics(&mut self) -> PResult<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        if self.eat(&Tok::LBracket) {
+            loop {
+                let line = self.line();
+                let name = self.ident("a type parameter, like `T`")?;
+                if out.contains(&name) {
+                    return err(line, format!("type parameter `{name}` is declared twice"));
+                }
+                if Type::from_name(&name).is_some() || name == "map" {
+                    return err(line, format!("`{name}` is a type; call the type parameter something else, like `T`"));
+                }
+                out.push(name);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RBracket, "`]`")?;
+        }
+        self.names.generics.replace(out.clone());
+        Ok(out)
+    }
+
+    /// The type called `name`, with its arguments if it has any.
+    fn named_type(&mut self, name: String) -> PResult<Type> {
+        if !self.eat(&Tok::LBracket) {
+            return Ok(Type::Named(name));
+        }
+        let mut args = vec![self.parse_type()?];
+        while self.eat(&Tok::Comma) {
+            args.push(self.parse_type()?);
+        }
+        self.expect(Tok::RBracket, "`]` after the type arguments")?;
+        Ok(Type::App(name, args))
+    }
+
     fn type_decl(&mut self, public: bool) -> PResult<TypeDecl> {
         let line = self.line();
         self.bump(); // type
@@ -248,6 +287,7 @@ impl Parser {
             }
         }
         let name = join_name(&self.names.module, &name);
+        let params = self.generics()?;
         if self.eat(&Tok::Assign) {
             self.skip_newlines();
             self.eat(&Tok::Pipe);
@@ -264,7 +304,7 @@ impl Parser {
                 }
             }
             self.end_stmt()?;
-            return Ok(TypeDecl { name, kind: TypeDeclKind::Union(variants), public, line });
+            return Ok(TypeDecl { name, params, kind: TypeDeclKind::Union(variants), public, line });
         }
         self.expect(Tok::LBrace, "`{` or `=`")?;
         let mut fields = Vec::new();
@@ -285,7 +325,7 @@ impl Parser {
                 return err(self.line(), format!("expected end of line, found {}", describe(self.peek())));
             }
         }
-        Ok(TypeDecl { name, kind: TypeDeclKind::Struct(fields), public, line })
+        Ok(TypeDecl { name, params, kind: TypeDeclKind::Struct(fields), public, line })
     }
 
     fn variant(&mut self) -> PResult<Variant> {
@@ -358,7 +398,7 @@ impl Parser {
                 if let Some(module) = self.names.users.get(&n) {
                     let full = join_name(module, &name);
                     self.names.refs.borrow_mut().push((full.clone(), line));
-                    return Ok(Type::Named(full));
+                    return self.named_type(full);
                 }
                 let full = format!("{n}.{name}");
                 if let Some(h) = Handle::from_name(&full) {
@@ -374,7 +414,8 @@ impl Parser {
                 match Type::from_name(&n) {
                     Some(t) => Ok(t),
                     None if n == "f32" => err(line, "there is no `f32`; use `f64`"),
-                    None => Ok(Type::Named(join_name(&self.names.module, &n))),
+                    None if self.names.generics.borrow().contains(&n) => Ok(Type::Param(n)),
+                    None => self.named_type(join_name(&self.names.module, &n)),
                 }
             }
             Tok::Kw(Kw::None) => {
@@ -444,33 +485,35 @@ impl Parser {
     fn type_starts_decl(&self) -> bool {
         match self.peek() {
             Tok::Ident(_) if self.peek_at(1) == &Tok::Dot => {
-                matches!(self.peek_at(2), Tok::Ident(_)) && matches!(self.peek_at(3), Tok::Ident(_) | Tok::Pipe)
+                matches!(self.peek_at(2), Tok::Ident(_))
+                    && (matches!(self.peek_at(3), Tok::Ident(_) | Tok::Pipe) || self.peek_at(3) == &Tok::LBracket && self.brackets_then_name(3))
             }
             Tok::Ident(_) if matches!(self.peek_at(1), Tok::Ident(_) | Tok::Pipe) => true,
             Tok::LBracket => self.peek_at(1) == &Tok::RBracket,
             Tok::Kw(Kw::Rn) => true,
-            Tok::Ident(n) if n != "map" && self.peek_at(1) == &Tok::LBracket => false,
             Tok::Ident(_) if self.peek_at(1) != &Tok::LBracket => false,
-            Tok::Kw(Kw::Inbox) | Tok::Ident(_) => {
-                // `inbox[T] name = ...` declares; `inbox[T](...)` is a value.
-                let mut depth = 0;
-                let mut i = 1;
-                loop {
-                    match self.peek_at(i) {
-                        Tok::LBracket => depth += 1,
-                        Tok::RBracket => {
-                            depth -= 1;
-                            if depth == 0 {
-                                return matches!(self.peek_at(i + 1), Tok::Ident(_) | Tok::Pipe);
-                            }
-                        }
-                        Tok::Eof | Tok::Newline => return false,
-                        _ => {}
-                    }
-                    i += 1;
-                }
-            }
+            // `inbox[T] name = ...` declares; `inbox[T](...)` is a value.
+            Tok::Kw(Kw::Inbox) | Tok::Ident(_) => self.brackets_then_name(1),
             _ => false,
+        }
+    }
+
+    /// Is the `[` at `i` closed on this line, with a name or `|` after it?
+    fn brackets_then_name(&self, mut i: usize) -> bool {
+        let mut depth = 0;
+        loop {
+            match self.peek_at(i) {
+                Tok::LBracket => depth += 1,
+                Tok::RBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return matches!(self.peek_at(i + 1), Tok::Ident(_) | Tok::Pipe);
+                    }
+                }
+                Tok::Eof | Tok::Newline => return false,
+                _ => {}
+            }
+            i += 1;
         }
     }
 
@@ -479,6 +522,7 @@ impl Parser {
         self.bump(); // rn
         let name = self.ident("a routine name")?;
         let name = join_name(&self.names.module, &name);
+        let generics = self.generics()?;
         let params = if self.eat(&Tok::LParen) { self.params()? } else { Vec::new() };
         let ret = if self.eat(&Tok::LArrow) { self.parse_type()? } else { Type::Void };
         let save = self.pos;
@@ -492,7 +536,7 @@ impl Parser {
             None
         };
         let body = self.block()?;
-        Ok(Routine { name, public, params, ret, uses, body, line })
+        Ok(Routine { name, public, generics, params, ret, uses, body, line })
     }
 
     /// `fs.read("./photos"), net("*.example.com:443"), proc, env, all`

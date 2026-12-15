@@ -1,0 +1,17 @@
+import std.io
+
+rn or_else[T](T | none v, T other) <- T {
+    match v {
+        T x -> return x
+        none -> return other
+    }
+}
+
+rn count[T]([]T xs) <- i64 {
+    return len(xs)
+}
+
+rn main {
+    io.out("${count([])}")      # error: an empty list needs a type
+    io.out(or_else(none, "x"))
+}

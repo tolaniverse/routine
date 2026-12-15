@@ -67,9 +67,14 @@ pub fn doc_comment(prog: &Program, line: usize) -> String {
     out.join("\n")
 }
 
+fn generics(names: &[String]) -> String {
+    if names.is_empty() { String::new() } else { format!("[{}]", names.join(", ")) }
+}
+
 pub fn signature(r: &Routine) -> String {
     let ps: Vec<String> = r.params.iter().map(|p| format!("{} {}", p.ty, p.name)).collect();
     let mut s = format!("{}rn {}", if r.public { "pub " } else { "" }, r.name);
+    s += &generics(&r.generics);
     if !ps.is_empty() {
         write!(s, "({})", ps.join(", ")).unwrap();
     }
@@ -91,7 +96,7 @@ pub fn type_text(t: &TypeDecl) -> String {
     match &t.kind {
         TypeDeclKind::Struct(fs) => {
             let f: Vec<String> = fs.iter().map(|f| format!("{} {}{}", f.ty, f.name, wire_text(&f.wire))).collect();
-            format!("type {} {{ {} }}", t.name, f.join("; "))
+            format!("type {}{} {{ {} }}", t.name, generics(&t.params), f.join("; "))
         }
         TypeDeclKind::Union(vs) => {
             let v: Vec<String> = vs
@@ -105,7 +110,7 @@ pub fn type_text(t: &TypeDecl) -> String {
                     }
                 })
                 .collect();
-            format!("type {} = {}", t.name, v.join(" | "))
+            format!("type {}{} = {}", t.name, generics(&t.params), v.join(" | "))
         }
     }
 }
@@ -181,8 +186,8 @@ fn walk_stmt(s: &Stmt, f: &mut Facts) {
             };
             for l in lines {
                 let (callee, args): (String, Vec<&Expr>) = match &l.call.kind {
-                    ExprKind::Call { res: CallRes::Routine(n), args, .. } => (n.clone(), args.iter().map(|a| &a.value).collect()),
-                    ExprKind::Method { res: CallRes::Routine(n), recv, args, .. } => {
+                    ExprKind::Call { res: CallRes::Routine(n) | CallRes::Generic(n, _), args, .. } => (n.clone(), args.iter().map(|a| &a.value).collect()),
+                    ExprKind::Method { res: CallRes::Routine(n) | CallRes::Generic(n, _), recv, args, .. } => {
                         let mut v = vec![recv.as_ref()];
                         v.extend(args.iter().map(|a| &a.value));
                         (n.clone(), v)
@@ -205,7 +210,7 @@ fn walk_stmt(s: &Stmt, f: &mut Facts) {
 fn walk_expr(e: &Expr, f: &mut Facts) {
     match &e.kind {
         ExprKind::Call { callee, args, res } => {
-            if let CallRes::Routine(n) = res {
+            if let CallRes::Routine(n) | CallRes::Generic(n, _) = res {
                 f.calls.insert(n.clone());
             } else {
                 walk_expr(callee, f);
@@ -215,7 +220,7 @@ fn walk_expr(e: &Expr, f: &mut Facts) {
             }
         }
         ExprKind::Method { recv, args, res, .. } => {
-            if let CallRes::Routine(n) = res {
+            if let CallRes::Routine(n) | CallRes::Generic(n, _) = res {
                 f.calls.insert(n.clone());
             }
             walk_expr(recv, f);
@@ -223,7 +228,7 @@ fn walk_expr(e: &Expr, f: &mut Facts) {
                 walk_expr(&a.value, f);
             }
         }
-        ExprKind::RoutineRef(n) => {
+        ExprKind::RoutineRef(n) | ExprKind::GenericRef(n, _) => {
             f.calls.insert(n.clone());
         }
         ExprKind::JsonParse(_, x) | ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) => walk_expr(x, f),

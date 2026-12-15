@@ -390,7 +390,45 @@ job.size()                                     # same as size(job)
 
 **Generics**
 
-Square brackets on types and routines: `rn first_of[T]([]T xs) <- T | none`.
+A routine or type can work with any type. Its type parameters go in square
+brackets after the name:
+
+```
+type Queue[T] {
+    []T items = []
+}
+
+type Result[A, B] = Won(A value) | Lost(B why)
+
+rn put[T](Queue[T] q, T x) <- Queue[T] {
+    return q with (items: q.items.push(x))
+}
+
+Queue[str] q = Queue()
+full = q.put("a").put("b")
+```
+
+- **Type arguments are never written in calls.** They come from the arguments
+  and from the type the result is used as. Arguments whose own type depends on
+  the use (`[]`, `none`, whole numbers, closures) are looked at last. If that
+  isn't enough, the error asks for a type: `Queue[str] q = Queue()`.
+- In types they're always written: `Queue[str]`, `shop.Page[cart.Item]`.
+- **The body is checked once, where it's written**, for every possible `T`. So a
+  `T` can be stored, passed on, returned, copied and sent, but not compared,
+  printed, used as a map key or turned into JSON. Take a routine that does it:
+  `rn join[T]([]T xs, rn(T) <- str text) <- str`. A caller never gets an error
+  about the inside of a generic routine.
+- A type argument can't be `void`, `error`, or have its own `| none` or
+  `| error`. Put it in a type of your own.
+- `x.f()` works when the first parameter says something about the type, like
+  `Queue[T]` or `[]T`. A bare `T` doesn't count.
+- A generic routine can be a value where the routine type is known:
+  `rn(str) <- str f = id`, or `xs.map(id)`.
+- Every set of type arguments gets its own compiled version, so there's no cost
+  at run time. Code that would need endless versions is an error. Measurements
+  count all versions of a routine as one.
+- Capabilities are fixed in the signature, as everywhere: a parameter
+  `rn() <- T uses net f` takes routines that use at most `net`.
 
 **Left out of v1:** classes, inheritance, interfaces/traits, operator
 overloading, null.

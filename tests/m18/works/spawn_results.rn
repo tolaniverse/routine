@@ -1,0 +1,26 @@
+# expect-output:
+# 2 4 6 8
+# A! B!
+import std.io
+
+rn par_map[A, B]([]A xs, rn(A) <- B f) <- []B {
+    if len(xs) == 0 {
+        return []
+    }
+    if len(xs) == 1 {
+        return [f(xs[0])]
+    }
+    half = len(xs) / 2
+    spawn {
+        l = par_map(xs[..half], f)
+        r = par_map(xs[half..], f)
+    }
+    return l.concat(r)
+}
+
+rn main {
+    n = par_map([1, 2, 3, 4], rn(i64 x) -> x * 2)
+    io.out("${n[0]} ${n[1]} ${n[2]} ${n[3]}")
+    s = par_map(["A", "B"], rn(str x) -> "$x!")
+    io.out("${s[0]} ${s[1]}")
+}

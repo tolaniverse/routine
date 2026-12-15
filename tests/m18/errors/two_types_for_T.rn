@@ -1,0 +1,12 @@
+import std.io
+
+rn pick[T](bool left, T a, T b) <- T {
+    if left {
+        return a
+    }
+    return b
+}
+
+rn main {
+    io.out(pick(true, "a", 2))  # error: expected str, found i64
+}

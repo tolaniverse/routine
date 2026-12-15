@@ -1,0 +1,11 @@
+import std.io
+import std.fs
+
+rn twice[T](rn() <- T f) <- []T {
+    return [f(), f()]
+}
+
+rn main {
+    r = twice(rn() -> fs.read("a") catch -> "")   # error: needs `fs.read
+    io.out(r[0])
+}

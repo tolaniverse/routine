@@ -1,0 +1,9 @@
+import std.io
+
+rn show[T](T x) <- str {
+    return "value: $x"          # error: cannot put T in a string
+}
+
+rn main {
+    io.out(show(1))
+}

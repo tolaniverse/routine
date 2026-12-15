@@ -1,0 +1,10 @@
+import std.io
+
+rn count[T]([]T xs) <- i64 {
+    return len(xs)
+}
+
+rn main {
+    [](i64 | none) xs = [1, none]
+    io.out("${count(xs)}")      # error: `T` can't be `i64 | none`
+}

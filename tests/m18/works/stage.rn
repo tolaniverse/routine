@@ -1,0 +1,40 @@
+# expect-output:
+# 3 results, total 12
+import std.io
+
+rn feed[T](inbox[T] out, []T xs) {
+    for x in xs {
+        out.send(x)
+    }
+    out.close()
+}
+
+rn stage[A, B](inbox[A] input, inbox[B] out, rn(A) <- B f) {
+    for x in input {
+        out.send(f(x))
+    }
+    out.close()
+}
+
+rn collect[T](inbox[T] input) <- []T {
+    mut []T all = []
+    for x in input {
+        all = all.push(x)
+    }
+    return all
+}
+
+rn main {
+    words = inbox[str](size: 1)
+    sizes = inbox[i64](size: 1)
+    spawn {
+        feed(words, ["ab", "cde", "fghijkl"])
+        stage(words, sizes, rn(str s) -> len(s))
+        got = collect(sizes)
+    }
+    mut total = 0
+    for n in got {
+        total = total + n
+    }
+    io.out("${len(got)} results, total $total")
+}

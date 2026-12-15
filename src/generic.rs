@@ -1,0 +1,395 @@
+//! Generics: working out type arguments, and turning every version of a
+//! generic routine or type that a program uses into an ordinary one.
+//!
+//! The checker looks at a generic body once, with `T` as a type it knows
+//! nothing about (`Type::Param`). At a call, the callee's parameters become
+//! holes (`Type::Var`) that the arguments fill. After checking, `expand` copies
+//! each routine and type per set of type arguments, so the emitter only ever
+//! sees concrete types. The copies are named like `first_or[i64]`.
+
+use crate::ast::*;
+use crate::compiler::Diagnostic;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+/// Replace parts of a type, from the inside out.
+pub fn map_type(t: &Type, f: &mut impl FnMut(Type) -> Type) -> Type {
+    let new = match t {
+        Type::Maybe { inner, err, none } => Type::Maybe { inner: Box::new(map_type(inner, f)), err: *err, none: *none },
+        Type::List(x) => Type::List(Box::new(map_type(x, f))),
+        Type::Inbox(x) => Type::Inbox(Box::new(map_type(x, f))),
+        Type::Map(k, v) => Type::Map(Box::new(map_type(k, f)), Box::new(map_type(v, f))),
+        Type::Func(ps, r, caps) => {
+            let ps = ps.iter().map(|p| map_type(p, f)).collect();
+            Type::Func(ps, Box::new(map_type(r, f)), caps.clone())
+        }
+        Type::App(n, args) => Type::App(n.clone(), args.iter().map(|a| map_type(a, f)).collect()),
+        t => t.clone(),
+    };
+    f(new)
+}
+
+/// Put `args` in place of the parameters `names`.
+pub fn subst(t: &Type, names: &[String], args: &[Type]) -> Type {
+    map_type(t, &mut |t| match &t {
+        Type::Param(p) => names.iter().position(|n| n == p).and_then(|i| args.get(i)).cloned().unwrap_or(t),
+        _ => t,
+    })
+}
+
+pub fn has_holes(t: &Type) -> bool {
+    let mut found = false;
+    map_type(t, &mut |t| {
+        found |= matches!(t, Type::Var(_));
+        t
+    });
+    found
+}
+
+/// The type arguments of one call, as far as they're known.
+pub struct Holes {
+    pub names: Vec<String>,
+    pub found: Vec<Option<Type>>,
+    /// Something was wrong and has been reported.
+    pub bad: bool,
+}
+
+impl Holes {
+    pub fn new(names: &[String]) -> Holes {
+        Holes { names: names.to_vec(), found: vec![None; names.len()], bad: false }
+    }
+
+    /// The callee's `T` becomes a hole, so it can't be mistaken for the caller's.
+    pub fn open(&self, t: &Type) -> Type {
+        let holes: Vec<Type> = (0..self.names.len()).map(Type::Var).collect();
+        subst(t, &self.names, &holes)
+    }
+
+    pub fn fill(&self, t: &Type) -> Type {
+        map_type(t, &mut |t| match t {
+            Type::Var(i) => self.found[i].clone().unwrap_or(t),
+            t => t,
+        })
+    }
+
+    /// Learn from a value of type `got` used as `want`. Whether it really fits
+    /// is checked later, when the holes are filled.
+    pub fn learn(&mut self, want: &Type, got: &Type) {
+        match (want, got) {
+            (Type::Var(i), g) => {
+                let says_nothing = matches!(g, Type::Unknown | Type::NoneVal | Type::UntypedInt) || has_holes(g);
+                if *g == Type::Error {
+                    self.bad = true;
+                } else if self.found[*i].is_none() && !says_nothing {
+                    self.found[*i] = Some(g.clone());
+                }
+            }
+            (Type::Maybe { .. }, Type::NoneVal | Type::ErrorVal) => {}
+            (Type::Maybe { inner: w, .. }, Type::Maybe { inner: g, .. }) => self.learn(w, g),
+            (Type::Maybe { inner: w, .. }, g) => self.learn(w, g),
+            (Type::List(w), Type::List(g)) | (Type::Inbox(w), Type::Inbox(g)) => self.learn(w, g),
+            (Type::Map(wk, wv), Type::Map(gk, gv)) => {
+                self.learn(wk, gk);
+                self.learn(wv, gv);
+            }
+            (Type::Func(wp, wr, _), Type::Func(gp, gr, _)) if wp.len() == gp.len() => {
+                wp.iter().zip(gp).for_each(|(w, g)| self.learn(w, g));
+                self.learn(wr, gr);
+            }
+            (Type::App(wn, w), Type::App(gn, g)) if wn == gn => w.iter().zip(g).for_each(|(w, g)| self.learn(w, g)),
+            _ => {}
+        }
+    }
+}
+
+/// Can `x.f()` with `x` of type `got` mean a routine whose first parameter is
+/// `first`? A bare `T` doesn't count: it would be a method on everything.
+pub fn takes(names: &[String], first: &Type, got: &Type) -> bool {
+    if names.is_empty() || matches!(first, Type::Param(_)) {
+        return names.is_empty() && first == got;
+    }
+    let mut h = Holes::new(names);
+    let first = h.open(first);
+    h.learn(&first, got);
+    h.fill(&first) == *got
+}
+
+// ---------- making the versions ----------
+
+/// Names longer than this, or more versions, mean that there's no end to it.
+const MAX_NAME: usize = 1000;
+const MAX_VERSIONS: usize = 10_000;
+
+struct Expander {
+    types: HashMap<String, TypeDecl>,
+    routines: HashMap<String, Routine>,
+    made: HashSet<String>,
+    queue: VecDeque<(bool, String, String, Vec<Type>)>, // routine?, version, name, arguments
+    names: Vec<String>,
+    args: Vec<Type>,
+    line: usize,
+    endless: Option<Diagnostic>,
+}
+
+/// The program with every generic routine and type replaced by the versions it uses.
+pub fn expand(prog: &Program) -> Result<Program, Diagnostic> {
+    let mut x = Expander {
+        types: prog.types.iter().filter(|d| !d.params.is_empty()).map(|d| (d.name.clone(), d.clone())).collect(),
+        routines: prog.routines.iter().filter(|r| !r.generics.is_empty()).map(|r| (r.name.clone(), r.clone())).collect(),
+        made: HashSet::new(),
+        queue: VecDeque::new(),
+        names: Vec::new(),
+        args: Vec::new(),
+        line: 1,
+        endless: None,
+    };
+    let mut out = Program { files: prog.files.clone(), ..Program::default() };
+    for d in prog.types.iter().filter(|d| d.params.is_empty()) {
+        let mut d = d.clone();
+        x.type_decl(&mut d);
+        out.types.push(d);
+    }
+    for r in prog.routines.iter().filter(|r| r.generics.is_empty()) {
+        let mut r = r.clone();
+        x.routine(&mut r);
+        out.routines.push(r);
+    }
+    while let Some((routine, version, name, args)) = x.queue.pop_front() {
+        if let Some(d) = x.endless {
+            return Err(d);
+        }
+        x.args = args;
+        if routine {
+            let mut r = x.routines[&name].clone();
+            x.names = std::mem::take(&mut r.generics);
+            r.name = version;
+            x.routine(&mut r);
+            out.routines.push(r);
+        } else {
+            let mut d = x.types[&name].clone();
+            x.names = std::mem::take(&mut d.params);
+            d.name = version;
+            x.type_decl(&mut d);
+            out.types.push(d);
+        }
+    }
+    x.endless.map_or(Ok(out), Err)
+}
+
+impl Expander {
+    fn version(&mut self, routine: bool, name: &str, args: Vec<Type>) -> String {
+        let version = Type::App(name.to_string(), args.clone()).to_string();
+        if version.len() > MAX_NAME || self.made.len() > MAX_VERSIONS {
+            let short: String = version.chars().take(60).collect();
+            let why = format!("this needs endless versions of `{name}`: `{short}...`");
+            self.endless.get_or_insert(Diagnostic::new(self.line, why));
+        } else if self.made.insert(format!("{routine}{version}")) {
+            self.queue.push_back((routine, version.clone(), name.to_string(), args));
+        }
+        version
+    }
+
+    fn ty(&mut self, t: &mut Type) {
+        let (names, args) = (std::mem::take(&mut self.names), std::mem::take(&mut self.args));
+        let full = subst(t, &names, &args);
+        (self.names, self.args) = (names, args);
+        *t = map_type(&full, &mut |t| match t {
+            Type::App(n, args) => Type::Named(self.version(false, &n, args)),
+            t => t,
+        });
+    }
+
+    fn type_decl(&mut self, d: &mut TypeDecl) {
+        match &mut d.kind {
+            TypeDeclKind::Struct(fs) => {
+                for f in fs {
+                    self.line = f.line;
+                    self.ty(&mut f.ty);
+                    f.default.iter_mut().for_each(|e| self.expr(e));
+                }
+            }
+            TypeDeclKind::Union(vs) => {
+                for v in vs {
+                    self.line = v.line;
+                    v.fields.iter_mut().for_each(|p| self.ty(&mut p.ty));
+                }
+            }
+        }
+    }
+
+    fn routine(&mut self, r: &mut Routine) {
+        self.line = r.line;
+        r.params.iter_mut().for_each(|p| self.ty(&mut p.ty));
+        self.ty(&mut r.ret);
+        self.block(&mut r.body);
+    }
+
+    fn block(&mut self, b: &mut Block) {
+        b.iter_mut().for_each(|s| self.stmt(s));
+    }
+
+    fn stmt(&mut self, s: &mut Stmt) {
+        self.line = s.line;
+        match &mut s.kind {
+            StmtKind::Let { ty, value, .. } => {
+                ty.iter_mut().for_each(|t| self.ty(t));
+                self.expr(value);
+            }
+            StmtKind::AssignOrLet { value, ty, .. } => {
+                self.ty(ty);
+                self.expr(value);
+            }
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => self.expr(e),
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::If { cond, then, els } => {
+                self.expr(cond);
+                self.block(then);
+                els.iter_mut().for_each(|b| self.block(b));
+            }
+            StmtKind::For { val, iter, body, var_ty, .. } => {
+                val.iter_mut().for_each(|(_, t)| self.ty(t));
+                self.ty(var_ty);
+                match iter {
+                    Iter::Range(a, b) => {
+                        self.expr(a);
+                        self.expr(b);
+                    }
+                    Iter::Expr(e) => self.expr(e),
+                }
+                self.block(body);
+            }
+            StmtKind::Forever(b, _) => self.block(b),
+            StmtKind::First(arms) => {
+                for a in arms {
+                    self.ty(&mut a.bind_ty);
+                    self.expr(&mut a.wait);
+                    self.block(&mut a.body);
+                }
+            }
+            StmtKind::Match { subject, arms, .. } => {
+                self.expr(subject);
+                for a in arms {
+                    match &mut a.pat {
+                        Pattern::Typed { ty, .. } => self.ty(ty),
+                        Pattern::Lit(es) => es.iter_mut().for_each(|e| self.expr(e)),
+                        _ => {}
+                    }
+                    a.bind_tys.iter_mut().for_each(|t| self.ty(t));
+                    self.block(&mut a.body);
+                }
+            }
+            StmtKind::Spawn { lines, catch, restart, .. } => {
+                for l in lines {
+                    l.declared.iter_mut().for_each(|t| self.ty(t));
+                    self.ty(&mut l.value_ty);
+                    self.expr(&mut l.call);
+                }
+                catch.iter_mut().for_each(|c| self.block(&mut c.body));
+                if let Some(r) = restart {
+                    if let Some((a, b)) = &mut r.backoff {
+                        self.expr(a);
+                        self.expr(b);
+                    }
+                    r.max.iter_mut().for_each(|e| self.expr(e));
+                }
+            }
+        }
+    }
+
+    fn arguments(&mut self, args: &mut [Arg]) {
+        args.iter_mut().for_each(|a| self.expr(&mut a.value));
+    }
+
+    /// `ty` is the type of the call itself.
+    fn resolution(&mut self, res: &mut CallRes, ty: &Type) {
+        match (&mut *res, ty) {
+            (CallRes::Generic(name, args), _) => {
+                args.iter_mut().for_each(|t| self.ty(t));
+                *res = CallRes::Routine(self.version(true, name, args.clone()));
+            }
+            (CallRes::Struct(name) | CallRes::Variant { union: name, .. }, Type::Named(n)) => *name = n.clone(),
+            _ => {}
+        }
+    }
+
+    fn expr(&mut self, e: &mut Expr) {
+        self.line = e.line;
+        self.ty(&mut e.ty);
+        e.coerce.iter_mut().for_each(|t| self.ty(t));
+        match &mut e.kind {
+            ExprKind::GenericRef(name, args) => {
+                args.iter_mut().for_each(|t| self.ty(t));
+                e.kind = ExprKind::RoutineRef(self.version(true, name, args.clone()));
+            }
+            ExprKind::Call { callee, args, res } => {
+                self.resolution(res, &e.ty);
+                self.expr(callee);
+                self.arguments(args);
+            }
+            ExprKind::Method { recv, args, res, .. } => {
+                self.resolution(res, &e.ty);
+                self.expr(recv);
+                self.arguments(args);
+            }
+            ExprKind::With(x, args) => {
+                self.expr(x);
+                self.arguments(args);
+            }
+            ExprKind::MapLit { key, val, items } => {
+                self.ty(key);
+                self.ty(val);
+                for (k, v) in items {
+                    self.expr(k);
+                    self.expr(v);
+                }
+            }
+            ExprKind::NewInbox { elem, size } => {
+                self.ty(elem);
+                self.expr(size);
+            }
+            ExprKind::JsonParse(t, x) => {
+                self.ty(t);
+                self.expr(x);
+            }
+            ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) => self.expr(x),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
+                self.expr(a);
+                self.expr(b);
+            }
+            ExprKind::Slice(x, a, b) => {
+                self.expr(x);
+                [a, b].into_iter().flatten().for_each(|e| self.expr(e));
+            }
+            ExprKind::List(items) => items.iter_mut().for_each(|e| self.expr(e)),
+            ExprKind::Str(pieces) => {
+                for p in pieces {
+                    if let StrPiece::Expr(x) = p {
+                        self.expr(x);
+                    }
+                }
+            }
+            ExprKind::Catch { value, handler, .. } => {
+                self.expr(value);
+                match handler {
+                    Handler::Value(x) => self.expr(x),
+                    Handler::Block(b) => self.block(b),
+                }
+            }
+            ExprKind::Closure(c) => {
+                c.params.iter_mut().filter_map(|p| p.1.as_mut()).for_each(|t| self.ty(t));
+                c.ret.iter_mut().for_each(|t| self.ty(t));
+                c.captures.iter_mut().for_each(|(_, t)| self.ty(t));
+                match &mut c.body {
+                    ClosureBody::Expr(x) => self.expr(x),
+                    ClosureBody::Block(b) => self.block(b),
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Duration(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Name(_)
+            | ExprKind::RoutineRef(_)
+            | ExprKind::NoneLit => {}
+        }
+    }
+}

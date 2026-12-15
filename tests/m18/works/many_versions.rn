@@ -1,0 +1,60 @@
+# expect-output:
+# 100000
+# 4950
+# 12
+# crash: index out of bounds (line 37)
+import std.io
+
+type Stack[T] {
+    []T items = []
+}
+
+rn push[T](Stack[T] s, T x) <- Stack[T] {
+    return s with (items: s.items.push(x))
+}
+
+rn fold[T, A]([]T xs, A start, rn(A, T) <- A step) <- A {
+    mut a = start
+    for x in xs {
+        a = step(a, x)
+    }
+    return a
+}
+
+## Calls itself with the same T, and another generic with a different one.
+rn depth[T](T x, i64 n) <- i64 {
+    if n == 0 {
+        return len([x])
+    }
+    return depth(x, n - 1) + len([[x]])
+}
+
+rn last[T]([]T xs) <- T {
+    n = len(xs)
+    if n > 1000 {
+        return xs[0]
+    }
+    return xs[n - 1]
+}
+
+rn main {
+    mut Stack[str] s = Stack()
+    for i in 0..100000 {
+        s = s.push("item $i")
+    }
+    io.out("${len(s.items)}")
+    mut []i64 ns = []
+    for i in 0..100 {
+        ns = ns.push(i)
+    }
+    io.out("${fold(ns, 0, rn(a, x) -> a + x)}")
+    io.out("${depth("x", 5) + depth(1.5, 5)}")
+    []str empty = []
+    spawn {
+        r = last(empty)
+    } catch (e) {
+        io.out(e)
+        return
+    }
+    io.out(r)
+}

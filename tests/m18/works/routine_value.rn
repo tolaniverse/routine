@@ -1,0 +1,14 @@
+# expect-output:
+# 1 b
+import std.io
+
+rn id[T](T x) <- T {
+    return x
+}
+
+## A generic routine used as a value: the expected type picks T.
+rn main {
+    a = [1].map(id)
+    rn(str) <- str f = id
+    io.out("${a[0]} ${f("b")}")
+}

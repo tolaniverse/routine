@@ -1,0 +1,141 @@
+# expect-output:
+# page 1: pen book
+# {"items":[7,8],"next":null}
+# bad: items[0]: expected i64, found a string
+# u8 200, f64 1.5, i64 3
+# 3 [1 2 3]
+# left 4
+# right x
+# same: true
+# Ok
+# none yet
+# 5
+# boxed box
+# restarted 2
+import std.io
+import std.json
+
+type Page[T] {
+    []T items
+    i64 | none next = none
+}
+
+type Item {
+    str name
+}
+
+type Either[A, B] = Left(A a) | Right(B b)
+
+type State[T] = Waiting | Done(T value)
+
+## No values in any case, so it can be compared, whatever T is.
+type Flag[T] = On | Off
+
+type Box[T] {
+    T item
+}
+
+rn choose[T](bool one, T a, T b) <- T {
+    if one {
+        return a
+    }
+    return b
+}
+
+rn show[A, B](Either[A, B] e, rn(A) <- str a, rn(B) <- str b) <- str {
+    match e {
+        Left(x)  -> return "left ${a(x)}"
+        Right(x) -> return "right ${b(x)}"
+    }
+}
+
+rn join[T]([]T xs, rn(T) <- str text) <- str {
+    mut s = ""
+    for x in xs {
+        if len(s) > 0 {
+            s = "$s "
+        }
+        s = "$s${text(x)}"
+    }
+    return s
+}
+
+rn state_name[T](State[T] s) <- str {
+    match s {
+        Waiting -> return "none yet"
+        Done(_) -> return "done"
+    }
+}
+
+rn safely[T](rn() <- T f) <- T | error {
+    spawn {
+        r = f()
+    } catch (e) {
+        return e
+    }
+    return r
+}
+
+rn attempts[T](inbox[T] seen, T x, i64 want) <- i64 | error {
+    seen.send(x)
+    if want > 1 {
+        return error("again")
+    }
+    return want
+}
+
+rn main <- void | error {
+    p = json.parse[Page[Item]]("{\"items\": [{\"name\": \"pen\"}, {\"name\": \"book\"}], \"next\": 1}")?
+    match p.next {
+        i64 n -> io.out("page $n: ${join(p.items, rn(i) -> i.name)}")
+        none  -> io.out("no page")
+    }
+    Page[i64] q = Page(items: [7, 8])
+    io.out(json.text(q))
+    json.parse[Page[i64]]("{\"items\": [\"x\"]}") catch (e) {
+        io.out("bad: ${"$e"[..e_len("$e")]}")
+    }
+    u8 small = choose(true, 200, 1)
+    f64 real = choose(false, 1, 1.5)
+    io.out("u8 $small, f64 $real, i64 ${choose(true, 3, 4)}")
+    nested = Box(item: Box(item: [1, 2, 3]))
+    io.out("${len(nested.item.item)} [${join(nested.item.item, rn(n) -> "$n")}]")
+    num = rn(i64 n) -> "$n"
+    same = rn(str s) -> s
+    Either[i64, str] l = Left(4)
+    io.out(show(l, num, same))
+    Either[i64, str] r = Right("x")
+    io.out(r.show(num, same))
+    Flag[Item] f = On
+    io.out("same: ${f == On}")
+    io.out(safely(rn() -> "Ok")?)
+    State[[]Item] s = Waiting
+    io.out(s.state_name())
+    m = map[str, Box[i64]]("a": Box(item: 5))
+    io.out("${m.get_or("a", Box(item: 0)).item}")
+    ib = inbox[Box[str]](size: 1)
+    ib.send(Box(item: "boxed"))
+    match ib.recv() {
+        Box[str] b -> io.out("${b.item} box")
+        none       -> {}
+    }
+    seen = inbox[str](size: 5)
+    spawn restart(on-error, max: 1) {
+        attempts(seen, "x", 2)
+    } catch {
+        seen.close()
+    }
+    mut count = 0
+    for _ in seen {
+        count = count + 1
+    }
+    io.out("restarted $count")
+}
+
+## The message up to the position.
+rn e_len(str s) <- i64 {
+    match s.find(" (") {
+        i64 n -> return n
+        none  -> return len(s)
+    }
+}

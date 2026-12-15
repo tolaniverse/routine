@@ -1,0 +1,18 @@
+# expect-output:
+# 41
+# hidden
+mod main
+
+import std.io
+import box
+
+type Secret {
+    str s
+}
+
+rn main {
+    a = box.of(41)
+    b = box.of(Secret(s: "hidden"))
+    io.out("${a.open()}")
+    io.out(b.open().s)
+}

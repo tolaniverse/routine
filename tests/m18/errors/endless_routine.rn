@@ -1,0 +1,12 @@
+import std.io
+
+rn deeper[T](T x, i64 n) <- i64 {
+    if n == 0 {
+        return 0
+    }
+    return deeper([x], n - 1)   # error: endless
+}
+
+rn main {
+    io.out("${deeper(1, 3)}")
+}

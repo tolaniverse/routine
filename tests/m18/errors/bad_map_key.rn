@@ -1,0 +1,16 @@
+import std.io
+
+rn index[K]([]K xs) <- map[K, i64] {   # error: map keys must be str or integers, found K; make the key a str
+    mut m = map[K, i64]()
+    mut i = 0
+    for x in xs {
+        m = m.set(x, i)
+        i = i + 1
+    }
+    return m
+}
+
+rn main {
+    m = index([1.5])
+    io.out("${len(m)}")
+}

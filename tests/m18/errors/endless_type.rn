@@ -1,0 +1,12 @@
+import std.io
+
+type Nest[T] = Stop | More([]Nest[[]T] next)   # error: endless
+
+rn main {
+    []Nest[[]i64] no = []
+    Nest[i64] n = More(no)
+    match n {
+        Stop -> io.out("stop")
+        More(next) -> io.out("${len(next)}")
+    }
+}

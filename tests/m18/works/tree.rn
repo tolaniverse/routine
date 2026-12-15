@@ -1,0 +1,28 @@
+# expect-output:
+# 4
+# 3
+import std.io
+
+type Tree[T] = Leaf | Node(T value, []Tree[T] kids)
+
+rn size[T](Tree[T] t) <- i64 {
+    match t {
+        Leaf -> return 0
+        Node(_, kids) -> {
+            mut n = 1
+            for k in kids {
+                n = n + size(k)
+            }
+            return n
+        }
+    }
+}
+
+rn main {
+    []Tree[i64] no = []
+    a = Node(2, no)
+    t = Node(1, [a, Node(3, [Node(4, no)])])
+    io.out("${size(t)}")
+    w = Node("x", [Node("y", []), Node("z", [])])
+    io.out("${w.size()}")
+}

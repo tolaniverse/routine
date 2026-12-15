@@ -1,0 +1,13 @@
+import std.io
+
+type Wrap[T] {
+    T item
+}
+
+type Node {                     # error: contains itself
+    Wrap[Node] next
+}
+
+rn main {
+    io.out("x")
+}

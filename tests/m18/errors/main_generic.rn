@@ -1,0 +1,5 @@
+import std.io
+
+rn main[T] {    # error: `main` can't be generic
+    io.out("x")
+}

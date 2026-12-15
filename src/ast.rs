@@ -26,6 +26,12 @@ pub enum Type {
     Maybe { inner: Box<Type>, err: bool, none: bool },
     /// A user struct or union.
     Named(String),
+    /// A generic one with its arguments: `Pair[i64, str]`.
+    App(String, Vec<Type>),
+    /// `T` inside a generic routine or type: could be anything.
+    Param(String),
+    /// A type argument being worked out (see generic.rs).
+    Var(usize),
     /// `[]T`
     List(Box<Type>),
     /// `rn(A, B) <- R uses caps` (caps sorted; empty = pure)
@@ -154,7 +160,12 @@ impl fmt::Display for Type {
                 }
                 Ok(())
             }
-            Type::Named(n) => f.write_str(n),
+            Type::Named(n) | Type::Param(n) => f.write_str(n),
+            Type::App(n, args) => {
+                let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+                write!(f, "{n}[{}]", args.join(", "))
+            }
+            Type::Var(_) => f.write_str("_"),
             Type::List(t) => write!(f, "[]{t}"),
             Type::Inbox(t) => write!(f, "inbox[{t}]"),
             Type::Map(k, v) => write!(f, "map[{k}, {v}]"),
@@ -386,7 +397,7 @@ pub const MAX_FILES: usize = 2000;
 /// Where the lines of the standard library's own types start.
 pub const STD_LINE: usize = 2047 * FILE_LINES;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SourceFile {
     pub path: PathBuf,
     /// The path from the program's folder, for messages.
@@ -441,22 +452,24 @@ pub fn join_name(module: &str, name: &str) -> String {
     if module.is_empty() { name.to_string() } else { format!("{module}.{name}") }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TypeDecl {
     /// In full, like `shop.cart.Item`.
     pub name: String,
+    /// `A` and `B` in `type Pair[A, B]`.
+    pub params: Vec<String>,
     pub kind: TypeDeclKind,
     pub public: bool,
     pub line: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum TypeDeclKind {
     Struct(Vec<Field>),
     Union(Vec<Variant>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Field {
     pub name: String,
     /// `as "type"`: the name in JSON, when it differs.
@@ -466,7 +479,7 @@ pub struct Field {
     pub line: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Variant {
     pub name: String,
     /// `as "admin"`: the name in JSON, when it differs.
@@ -481,11 +494,13 @@ pub struct Param {
     pub ty: Type,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Routine {
     /// In full, like `shop.cart.total`.
     pub name: String,
     pub public: bool,
+    /// `T` in `rn first_of[T](...)`.
+    pub generics: Vec<String>,
     pub params: Vec<Param>,
     pub ret: Type,
     /// Declared `uses` list; `None` means pure (or `all` for `main`).
@@ -507,13 +522,13 @@ impl Routine {
 
 pub type Block = Vec<Stmt>;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Stmt {
     pub kind: StmtKind,
     pub line: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum StmtKind {
     /// `mut x = e`, `i8 x = e`, `mut i8 x = e`. `ty` is filled in when inferred.
     Let { name: String, mutable: bool, ty: Option<Type>, value: Expr },
@@ -537,7 +552,7 @@ pub enum StmtKind {
 }
 
 /// One line of a `spawn` block: an optional result variable and a call.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SpawnLine {
     pub target: Option<String>,
     pub declared: Option<Type>,
@@ -556,7 +571,7 @@ pub enum Policy {
 }
 
 /// `restart(on-error, backoff: 1s..30s, max: 5)`
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Restart {
     pub policy: Policy,
     pub backoff: Option<(Expr, Expr)>,
@@ -565,7 +580,7 @@ pub struct Restart {
 }
 
 /// One arm of `first { }`: `job = jobs.recv() -> action` or `after(5s) -> action`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FirstArm {
     pub bind: Option<String>,
     pub wait: Expr,
@@ -576,20 +591,20 @@ pub struct FirstArm {
     pub bind_ty: Type,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SpawnCatch {
     pub bind: Option<String>,
     pub body: Block,
     pub line: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Iter {
     Range(Expr, Expr),
     Expr(Expr),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Arm {
     pub pat: Pattern,
     pub body: Block,
@@ -601,7 +616,7 @@ pub struct Arm {
     pub bind_tys: Vec<Type>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Pattern {
     /// `_`
     Wild,
@@ -619,7 +634,7 @@ pub enum Pattern {
     Lit(Vec<Expr>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Expr {
     pub kind: ExprKind,
     pub line: usize,
@@ -698,7 +713,7 @@ impl BinOp {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Arg {
     pub name: Option<String>,
     pub value: Expr,
@@ -771,6 +786,8 @@ pub enum CallRes {
     Unresolved,
     /// A named routine. For method calls the receiver is the first argument.
     Routine(String),
+    /// A generic routine and its type arguments.
+    Generic(String, Vec<Type>),
     /// Integer conversion like `i32(x)`.
     Convert,
     /// Building a struct.
@@ -784,7 +801,7 @@ pub enum CallRes {
     ListFilter,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Handler {
     /// `catch (e) -> value`
     Value(Box<Expr>),
@@ -792,13 +809,13 @@ pub enum Handler {
     Block(Block),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ClosureBody {
     Expr(Box<Expr>),
     Block(Block),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Closure {
     /// Parameter names and (possibly inferred) types.
     pub params: Vec<(String, Option<Type>)>,
@@ -810,7 +827,7 @@ pub struct Closure {
     pub caps: Vec<Cap>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(u128),
     Float(f64),
@@ -824,6 +841,8 @@ pub enum ExprKind {
     Name(String),
     /// A named routine used as a value. Set by the checker.
     RoutineRef(String),
+    /// A generic routine used as a value, with its type arguments.
+    GenericRef(String, Vec<Type>),
     NoneLit,
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
@@ -842,7 +861,7 @@ pub enum ExprKind {
     JsonParse(Type, Box<Expr>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum StrPiece {
     Lit(String),
     Expr(Expr),

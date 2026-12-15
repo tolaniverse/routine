@@ -6,7 +6,7 @@
 
 use crate::ast::*;
 use crate::compiler::Diagnostic;
-use crate::{doc, load, netlib};
+use crate::{doc, generic, load, netlib};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -548,9 +548,9 @@ impl Doc {
 
     /// `x.f(y)` is `f(x, y)`: from this module, or the one `x`'s type is in.
     fn method_routine(&self, ty: &Type, name: &str) -> Option<&Routine> {
-        let takes = |r: &&Routine| r.params.first().is_some_and(|p| p.ty == *ty);
+        let takes = |r: &&Routine| r.params.first().is_some_and(|p| generic::takes(&r.generics, &p.ty, ty));
         self.routine(&self.full(name)).filter(takes).or_else(|| {
-            let Type::Named(n) = ty else { return None };
+            let (Type::Named(n) | Type::App(n, _)) = ty else { return None };
             self.routine(&join_name(split_name(n).0, name)).filter(takes)
         })
     }
@@ -585,12 +585,15 @@ impl Doc {
         before.or_else(|| vars.iter().find(|v| v.name == name)).cloned()
     }
 
-    fn fields(&self, t: &Type) -> &[Field] {
-        let Type::Named(n) = t else { return &[] };
-        match self.user_types().find(|d| &d.name == n).map(|d| &d.kind) {
-            Some(TypeDeclKind::Struct(fs)) => fs,
-            _ => &[],
+    fn fields(&self, t: &Type) -> Vec<Field> {
+        let (Type::Named(n) | Type::App(n, _)) = t else { return Vec::new() };
+        let Some(d) = self.user_types().find(|d| &d.name == n) else { return Vec::new() };
+        let TypeDeclKind::Struct(fs) = &d.kind else { return Vec::new() };
+        let mut fs = fs.clone();
+        if let Type::App(_, args) = t {
+            fs.iter_mut().for_each(|f| f.ty = generic::subst(&f.ty, &d.params, args));
         }
+        fs
     }
 
     fn variant(&self, name: &str) -> Option<(&TypeDecl, &Variant)> {
@@ -1419,6 +1422,25 @@ rn main {
         let (s, dir) = session("broken", &[("main.rn", Some(USER), USER), ("shop/cart.rn", Some("rn {"), "")]);
         assert_eq!(s.docs[&uri_of(&dir.join("main.rn"))].symbols().as_array().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generics() {
+        let src = "type Box[T] {\n    T item\n}\n\nrn open[T](Box[T] b) <- T {\n    return b.item\n}\n\nrn main {\n    b = Box(item: 5)\n    x = b.open() + b.item\n    if x > 1 {\n    }\n}\n";
+        let d = doc(src);
+        assert!(d.diags.is_empty(), "{:?}", d.diags);
+        let hover = |w: &str, n: usize| {
+            let (l, c) = at(src, w, n);
+            d.hover(l, c)["contents"]["value"].as_str().unwrap_or("").to_string()
+        };
+        assert!(hover("b = ", 0).contains("Box[i64] b"), "{}", hover("b = ", 0));
+        assert!(hover("open()", 0).contains("rn open[T](Box[T] b) <- T"));
+        assert!(hover("item\n", 2).contains("i64 item"), "{}", hover("item\n", 2));
+        assert!(hover("x = ", 0).contains("i64 x"));
+        let (l, c) = at(src, "b.open()", 0);
+        let labels = d.completion(l, c + 2).to_string();
+        assert!(labels.contains("\"open\"") && labels.contains("i64 item"), "{labels}");
+        assert_eq!(kind_of(&d, "T", 1), Kind::Type);
     }
 
     #[test]

@@ -3,6 +3,7 @@ mod check;
 mod compiler;
 mod doc;
 mod emit;
+mod generic;
 mod lexer;
 mod load;
 mod lsp;

@@ -1,0 +1,11 @@
+import std.io
+
+type Pair[A, B] {
+    A a
+    B b
+}
+
+rn main {
+    Pair[i64] p = Pair(a: 1, b: 2)   # error: `Pair` takes 2 type
+    io.out("${p.a}")
+}

@@ -1,0 +1,20 @@
+# expect-output:
+# a=1
+# 2=b
+import std.io
+
+type Pair[A, B] {
+    A a
+    B b
+}
+
+rn swap[A, B](Pair[A, B] p) <- Pair[B, A] {
+    return Pair(a: p.b, b: p.a)
+}
+
+rn main {
+    p = Pair(a: "a", b: 1)
+    q = swap(Pair(a: "b", b: 2))
+    io.out("${p.a}=${p.b}")
+    io.out("${q.a}=${q.b}")
+}

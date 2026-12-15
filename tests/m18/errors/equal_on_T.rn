@@ -1,0 +1,14 @@
+import std.io
+
+rn has[T]([]T xs, T want) <- bool {
+    for x in xs {
+        if x == want {          # error: `==` cannot compare T
+            return true
+        }
+    }
+    return false
+}
+
+rn main {
+    io.out("${has([1], 1)}")
+}

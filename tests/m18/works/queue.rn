@@ -1,0 +1,40 @@
+# expect-output:
+# a then b, 1 left
+# empty
+import std.io
+
+type Queue[T] {
+    []T items = []
+}
+
+rn put[T](Queue[T] q, T x) <- Queue[T] {
+    return q with (items: q.items.push(x))
+}
+
+rn head[T](Queue[T] q) <- T | none {
+    if len(q.items) == 0 {
+        return none
+    }
+    return q.items[0]
+}
+
+rn rest[T](Queue[T] q) <- Queue[T] {
+    return q with (items: q.items[1..])
+}
+
+rn main {
+    Queue[str] q = Queue()
+    full = q.put("a").put("b").put("c")
+    second = full.rest()
+    match full.head() {
+        str x -> match second.head() {
+            str y -> io.out("$x then $y, ${len(second.rest().items)} left")
+            none -> io.out("?")
+        }
+        none -> io.out("?")
+    }
+    match q.head() {
+        str x -> io.out(x)
+        none -> io.out("empty")
+    }
+}

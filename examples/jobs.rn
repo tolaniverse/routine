@@ -1,0 +1,84 @@
+mod main
+
+import std.io
+
+## Generic helpers for background jobs. They work with any type.
+
+## Runs `f` on every item, all at the same time, and keeps the order.
+rn par_map[A, B]([]A xs, rn(A) <- B f) <- []B {
+    if len(xs) < 2 {
+        return xs.map(f)
+    }
+    half = len(xs) / 2
+    spawn {
+        a = par_map(xs[..half], f)
+        b = par_map(xs[half..], f)
+    }
+    return a.concat(b)
+}
+
+## Tries up to `tries` times, waiting in between.
+rn retry[T](i64 tries, duration wait, rn(i64) <- T | error f) <- T | error {
+    for n in 1..tries {
+        got = f(n) catch {
+            sleep(wait)
+            continue
+        }
+        return got
+    }
+    return f(tries)
+}
+
+## Sorts by a number, smallest first. Equal items keep their order.
+rn sort_by[T]([]T xs, rn(T) <- i64 key) <- []T {
+    if len(xs) < 2 {
+        return xs
+    }
+    half = len(xs) / 2
+    a = sort_by(xs[..half], key)
+    b = sort_by(xs[half..], key)
+    mut []T out = []
+    mut i = 0
+    mut j = 0
+    for _ in xs {
+        if j == len(b) or (i < len(a) and key(a[i]) <= key(b[j])) {
+            out = out.push(a[i])
+            i = i + 1
+        } else {
+            out = out.push(b[j])
+            j = j + 1
+        }
+    }
+    return out
+}
+
+type Job {
+    str name
+    i64 size
+}
+
+type Done {
+    Job job
+    str note
+}
+
+## Pretend work that fails the first time for big jobs.
+rn attempt(Job j, i64 n) <- str | error {
+    sleep(20ms)
+    if j.size > 50 and n == 1 {
+        return error("too busy")
+    }
+    return "done on try $n"
+}
+
+rn work(Job j) <- Done {
+    note = retry(3, 10ms, rn(i64 n) <- str | error { return attempt(j, n) }) catch (e) -> "failed: $e"
+    return Done(job: j, note: note)
+}
+
+rn main {
+    jobs = [Job(name: "video", size: 90), Job(name: "thumbnail", size: 5), Job(name: "report", size: 60), Job(name: "mail", size: 1)]
+    for d in sort_by(par_map(jobs, work), rn(d) -> d.job.size) {
+        io.out("${d.job.name}: ${d.note}")
+    }
+}
