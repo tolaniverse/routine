@@ -1,0 +1,6 @@
+import std.io
+import std.json
+
+rn main {
+    x = json.parse("1")     # error: say what to parse into
+}

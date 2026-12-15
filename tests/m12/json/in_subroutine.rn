@@ -1,0 +1,24 @@
+# expect-output:
+# ada 3
+import std.io
+import std.json
+
+type User {
+    str name
+    []i64 scores
+}
+
+## Parsed strings point into the text; they must survive it.
+rn load <- User | error {
+    n = "ada"
+    return json.parse[User]("{\"name\":\"$n\",\"scores\":[1,2,3]}")
+}
+
+rn main <- void | error {
+    spawn {
+        u = load()
+    } catch (e) {
+        return e
+    }
+    io.out("${u.name} ${len(u.scores)}")
+}

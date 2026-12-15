@@ -1,0 +1,39 @@
+# expect-output:
+# ada (7) admin, 2 tags, no boss
+# {"id":7,"name":"ada","type":"admin","tags":["a","b"],"boss":null,"home":{"x":-1,"y":2},"active":true}
+# true
+import std.io
+import std.json
+
+type Role = Admin as "admin" | Member as "member"
+
+type Point {
+    i32 x
+    i32 y
+}
+
+type User {
+    u64 id
+    str name
+    Role role as "type"
+    []str tags = []
+    str | none boss
+    Point home
+    bool active = true
+}
+
+rn main <- void | error {
+    text = "{ \"name\": \"ada\", \"id\": 7, \"type\": \"admin\", \"tags\": [\"a\", \"b\"], \"extra\": [1.5, {}], \"home\": {\"x\": -1, \"y\": 2} }"
+    u = json.parse[User](text)?
+    mut role = "member"
+    if u.role == Admin {
+        role = "admin"
+    }
+    match u.boss {
+        str b -> io.out("boss $b")
+        none  -> io.out("${u.name} (${u.id}) $role, ${len(u.tags)} tags, no boss")
+    }
+    out = json.text(u)
+    io.out(out)
+    io.out("${json.text(json.parse[User](out)?) == out}")
+}

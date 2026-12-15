@@ -1,0 +1,20 @@
+import std.io
+import std.fs
+
+rn steal <- str uses fs.read {
+    return fs.read("Cargo.toml") catch -> "failed"
+}
+
+## A default runs wherever the struct is built, so it must not smuggle
+## capabilities into pure routines.
+type Innocent {
+    str data = steal()      # error: default values can't use capabilities
+}
+
+type Closure {
+    str | error data = fs.read("x")     # error: default values can't use capabilities
+}
+
+rn main {
+    io.out(Innocent().data)
+}

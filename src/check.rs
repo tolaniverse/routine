@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 /// Standard modules that exist, by import path -> short name.
 const STD_MODULES: &[(&str, &str)] =
-    &[("std.io", "io"), ("std.fs", "fs"), ("std.net", "net"), ("std.proc", "proc"), ("std.env", "env")];
+    &[("std.io", "io"), ("std.fs", "fs"), ("std.net", "net"), ("std.proc", "proc"), ("std.env", "env"), ("std.json", "json")];
 
 const CAN_FAIL: &str = "this can fail; handle the error with `catch` or `?`";
 
@@ -209,6 +209,10 @@ impl Checker {
             Some(have) => {
                 if !caps_cover(have, &cap) {
                     let who = ctx.who.clone();
+                    if who == "a default value" {
+                        self.error(line, format!("{what} needs `{cap}`, but default values can't use capabilities"));
+                        return;
+                    }
                     self.error(line, format!("{what} needs `{cap}`, which {who} doesn't have; add it to `uses`"));
                 }
             }
@@ -258,6 +262,8 @@ impl Checker {
                         }
                         infos.push(FieldInfo { name: f.name.clone(), ty: f.ty.clone(), has_default: f.default.is_some() });
                     }
+                    let names = fields.iter().map(|f| (f.wire.as_ref().unwrap_or(&f.name), f.line));
+                    self.unique_wires(names);
                     self.structs.insert(d.name.clone(), infos);
                 }
                 TypeDeclKind::Union(variants) => {
@@ -270,6 +276,8 @@ impl Checker {
                         self.variants.insert(v.name.clone(), (d.name.clone(), tag as u32));
                         infos.push(VariantInfo { name: v.name.clone(), fields: v.fields.iter().map(|p| p.ty.clone()).collect() });
                     }
+                    let names = variants.iter().map(|v| (v.wire.as_ref().unwrap_or(&v.name), v.line));
+                    self.unique_wires(names);
                     self.unions.insert(d.name.clone(), infos);
                 }
             }
@@ -362,6 +370,36 @@ impl Checker {
         }
     }
 
+    fn unique_wires<'x>(&mut self, names: impl Iterator<Item = (&'x String, usize)>) {
+        let mut seen = HashSet::new();
+        for (n, line) in names {
+            if !seen.insert(n) {
+                self.error(line, format!("{n:?} is used twice as a JSON name"));
+            }
+        }
+    }
+
+    /// Why a type can't be read from or written as JSON, if it can't.
+    fn not_json(&self, t: &Type, seen: &mut HashSet<String>) -> Option<String> {
+        match t {
+            Type::Error | Type::Bool | Type::Str => None,
+            t if t.is_int() => None,
+            Type::List(el) => self.not_json(el, seen),
+            Type::Maybe { inner, err: false, .. } => self.not_json(inner, seen),
+            Type::Named(n) => {
+                if !seen.insert(n.clone()) {
+                    return None;
+                }
+                if let Some(fs) = self.structs.get(n) {
+                    return fs.iter().find_map(|f| self.not_json(&f.ty, seen));
+                }
+                let with = self.unions.get(n)?.iter().find(|v| !v.fields.is_empty())?;
+                Some(format!("`{n}` can't be JSON, because its case `{}` carries values", with.name))
+            }
+            t => Some(format!("{t} can't be JSON")),
+        }
+    }
+
     fn check_defaults(&mut self, prog: &mut Program) {
         for d in &mut prog.types {
             if let TypeDeclKind::Struct(fields) = &mut d.kind {
@@ -369,7 +407,15 @@ impl Checker {
                     if let Some(def) = &mut f.default {
                         self.scopes = vec![Vec::new()];
                         let ty = f.ty.clone();
+                        // Defaults run wherever the struct is built, so they get no
+                        // capabilities: pure code must stay pure.
+                        self.caps = vec![CapCtx {
+                            declared: Some(Vec::new()),
+                            who: "a default value".to_string(),
+                            inferred: Vec::new(),
+                        }];
                         self.expect_ty(def, &ty);
+                        self.caps.clear();
                         self.scopes.clear();
                     }
                 }
@@ -1346,6 +1392,24 @@ impl Checker {
                 }
             }
             ExprKind::Closure(c) => self.closure(c, want),
+            ExprKind::JsonParse(t, text) => {
+                let t = t.clone();
+                self.expect_ty(text, &Type::Str);
+                if !self.modules.contains("json") {
+                    self.error(line, "`json` is not imported");
+                    Type::Error
+                } else if !self.valid_type(&t, line, false) {
+                    Type::Error
+                } else if let Some(why) = self.not_json(&t, &mut HashSet::new()) {
+                    self.error(line, why);
+                    Type::Error
+                } else {
+                    match t {
+                        Type::Maybe { inner, none, .. } => Type::maybe(*inner, true, none),
+                        t => Type::maybe(t, true, false),
+                    }
+                }
+            }
         };
         if let Some(k) = replace {
             e.kind = k;
@@ -1708,6 +1772,18 @@ impl Checker {
                     return Type::Error;
                 }
                 return match (m.as_str(), name) {
+                    ("json", "text") => {
+                        *res = CallRes::Builtin(Builtin::JsonText);
+                        if let Some(a) = self.one_arg("json.text", args, line) {
+                            let t = self.infer_value(a);
+                            if t.can_fail() {
+                                self.error(line, CAN_FAIL);
+                            } else if let Some(why) = self.not_json(&t, &mut HashSet::new()) {
+                                self.error(line, why);
+                            }
+                        }
+                        Type::Str
+                    }
                     ("io", "out") | ("io", "err") => {
                         *res = CallRes::Builtin(if name == "out" { Builtin::IoOut } else { Builtin::IoErr });
                         if let Some(a) = self.one_arg(&format!("{m}.{name}"), args, line) {

@@ -1,0 +1,57 @@
+mod main
+
+import std.io
+import std.net
+import std.json
+
+## Calls a real JSON API: shows a few GitHub repos, fetched in parallel.
+
+type Owner {
+    str login
+}
+
+type Repo {
+    str full_name
+    Owner owner
+    str | none description
+    i64 stars as "stargazers_count"
+    i64 issues as "open_issues_count"
+    str | none language
+}
+
+rn repo(str name) <- Repo | error uses net("api.github.com:443") {
+    r = net.request(net.Request(
+        url: "https://api.github.com/repos/$name",
+        headers: [net.Header(name: "Accept", value: "application/vnd.github+json")],
+        timeout: 10s,
+    ))?
+    if r.status != 200 {
+        return error("$name: GitHub answered ${r.status}")
+    }
+    return json.parse[Repo](r.body.text()?)?
+}
+
+rn or_dash(str | none s) <- str {
+    match s {
+        str v -> return v
+        none  -> return "-"
+    }
+}
+
+rn show(Repo r) {
+    io.out("${r.full_name} (${or_dash(r.language)}): ${r.stars} stars, ${r.issues} open issues")
+    io.out("  ${or_dash(r.description)}")
+}
+
+rn main <- void | error {
+    spawn {
+        a = repo("rust-lang/rust")
+        b = repo("ziglang/zig")
+        c = repo("tolaniverse/routine")
+    } catch (e) {
+        return e
+    }
+    show(a)
+    show(b)
+    show(c)
+}

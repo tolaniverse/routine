@@ -395,6 +395,8 @@ pub enum TypeDeclKind {
 #[derive(Debug)]
 pub struct Field {
     pub name: String,
+    /// `as "type"`: the name in JSON, when it differs.
+    pub wire: Option<String>,
     pub ty: Type,
     pub default: Option<Expr>,
     pub line: usize,
@@ -403,6 +405,8 @@ pub struct Field {
 #[derive(Debug)]
 pub struct Variant {
     pub name: String,
+    /// `as "admin"`: the name in JSON, when it differs.
+    pub wire: Option<String>,
     pub fields: Vec<Param>,
     pub line: usize,
 }
@@ -652,6 +656,7 @@ pub enum Builtin {
     Str(StrOp),
     ListPush,
     ListConcat,
+    JsonText,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -751,6 +756,8 @@ pub enum ExprKind {
     Catch { value: Box<Expr>, bind: Option<String>, handler: Handler },
     With(Box<Expr>, Vec<Arg>),
     Closure(Box<Closure>),
+    /// `json.parse[T](text)`
+    JsonParse(Type, Box<Expr>),
 }
 
 #[derive(Debug)]

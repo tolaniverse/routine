@@ -1,0 +1,46 @@
+# expect-output:
+# items[1].price: expected i64, found a string (line 1, column 47)
+# items[0]: missing field "price" (line 1, column 22)
+# items[0].price: expected i64, found 1.5 (line 1, column 29)
+# items[0].price: 99999999999999999999 does not fit in i64 (line 1, column 20)
+# items[0]: field "id" is given twice (line 1, column 24)
+# expected an object, found a list (line 1, column 1)
+# expected `,` or `}`, found the end of the text (line 1, column 12)
+# expected the end of the text, found a number (line 1, column 15)
+# expected a field name in quotes, found something that isn't JSON (line 2, column 2)
+# items: expected a list, found null (line 1, column 11)
+# not valid UTF-8 at byte 1
+import std.io
+import std.json
+
+type Item {
+    u8 id
+    i64 price
+}
+
+type Order {
+    []Item items
+}
+
+rn main {
+    for t in [
+        "{\"items\": [{\"id\":1,\"price\":2},{\"id\":2,\"price\":\"x\"}]}",
+        "{\"items\": [{\"id\": 1 }]}",
+        "{\"items\": [{\"id\":1,\"price\": 1.5}]}",
+        "{\"items\":[{\"price\":99999999999999999999}]}",
+        "{\"items\":[{\"id\":1,\"id\":2}]}",
+        "[]",
+        "{\"items\":[]",
+        "{\"items\":[]}  7",
+        "{\n x",
+        "{\"items\": null}",
+    ] {
+        json.parse[Order](t) catch (e) {
+            io.out("$e")
+        }
+    }
+    []u8 bad = [34, 0xFF, 34]
+    bad.text() catch (e) {
+        io.out("$e")
+    }
+}

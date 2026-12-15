@@ -50,6 +50,7 @@ pub fn emit(prog: &Program) -> String {
     c.push('\n');
     c.push_str(&em.copy_defs);
     c.push_str(&protos);
+    c.push_str(&em.json_protos);
     c.push('\n');
     c.push_str(&em.wrappers);
     c.push_str(&em.lifted);
@@ -178,6 +179,8 @@ struct Emitter<'a> {
     wrapper_done: HashSet<String>,
     lifted: String,
     copy_protos: String,
+    json_protos: String,
+    json_done: HashSet<String>,
     copy_defs: String,
     copy_done: HashSet<String>,
     /// Inbox loops being emitted: (arena outside the loop, scratch arena var).
@@ -1507,6 +1510,14 @@ impl<'a> Emitter<'a> {
                         }
                         self.rt_call(name, *caps, &atoms, &ty, line)
                     }
+                    CallRes::Builtin(Builtin::JsonText) => {
+                        let a = self.expr(&args[0].value);
+                        let f = self.json_fn(&concrete(&args[0].value.ty), false);
+                        let b = self.fresh("jb");
+                        self.line(&format!("rt_jbuf {b} = {{0}};"));
+                        self.line(&format!("{f}(&{b}, {a});"));
+                        self.temp(&Type::Str, format!("rt_jbuf_done(&{b})"))
+                    }
                     CallRes::Builtin(Builtin::ListConcat) => {
                         let x = self.expr(recv);
                         let y = self.expr(&args[0].value);
@@ -1741,6 +1752,214 @@ impl<'a> Emitter<'a> {
                 t
             }
             ExprKind::Closure(c) => self.closure(c),
+            ExprKind::JsonParse(t, text) => {
+                let a = self.expr(text);
+                let f = self.json_fn(t, true);
+                let (p, v, bad, e) = (self.fresh("js"), self.fresh("v"), self.fresh("bad"), self.fresh("e"));
+                let (tc, rc) = (self.ct(t), self.ct(&ty));
+                self.line(&format!("rt_json {p};"));
+                self.line(&format!("{tc} {v};"));
+                self.line(&format!("memset(&{v}, 0, sizeof {v});"));
+                self.line(&format!("int {bad} = rt_json_start(&{p}, {a}) || {f}(&{p}, &{v}) || rt_json_finish(&{p});"));
+                self.line(&format!("rt_error {e} = {{{{0}}}};"));
+                self.line(&format!("if ({bad}) {e} = rt_json_error(&{p});"));
+                let (tag, val) = match t {
+                    Type::Maybe { .. } => (format!("{v}.tag"), format!("{v}.val")),
+                    _ => ("0".to_string(), v),
+                };
+                self.temp(&ty, format!("({rc}){{.tag = {bad} ? 1 : {tag}, .val = {val}, .err = {e}}}"))
+            }
+        }
+    }
+
+    // ---------- JSON ----------
+
+    /// The C function that reads (`int f(rt_json *, T *)`, 1 on failure) or
+    /// writes (`void f(rt_jbuf *, T)`) values of type `t`. Emitted on first use.
+    fn json_fn(&mut self, t: &Type, read: bool) -> String {
+        let t = concrete(t);
+        let name = format!("rt_json_{}_{}", if read { "get" } else { "put" }, mangle(&t));
+        if !self.json_done.insert(name.clone()) {
+            return name;
+        }
+        let c = self.ct(&t);
+        let sig = if read {
+            format!("static int {name}(rt_json *p, {c} *out)")
+        } else {
+            format!("static void {name}(rt_jbuf *b, {c} v)")
+        };
+        writeln!(self.json_protos, "{sig};").unwrap();
+
+        // Written as a function of its own, wherever we are right now.
+        let saved_out = std::mem::take(&mut self.out);
+        let saved_indent = std::mem::replace(&mut self.indent, 0);
+        let saved_mode = std::mem::take(&mut self.mode);
+        let saved_scratch = std::mem::take(&mut self.scratch);
+        let saved_depth = std::mem::take(&mut self.var_depth);
+        let saved_loops = std::mem::take(&mut self.loops);
+        let pure = self.cap_table(&[]);
+        self.cap_stack.push(pure);
+        self.line(&format!("{sig} {{"));
+        self.indent += 1;
+        if read {
+            self.json_read_body(&t);
+        } else {
+            self.json_write_body(&t);
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+        self.cap_stack.pop();
+        let text = std::mem::replace(&mut self.out, saved_out);
+        self.indent = saved_indent;
+        self.mode = saved_mode;
+        self.scratch = saved_scratch;
+        self.var_depth = saved_depth;
+        self.loops = saved_loops;
+        self.lifted.push_str(&text);
+        name
+    }
+
+    fn json_read_body(&mut self, t: &Type) {
+        match t {
+            Type::Bool => self.line("return rt_json_bool(p, out);"),
+            Type::Str => self.line("return rt_json_str(p, out);"),
+            Type::List(el) => {
+                let (ec, f) = (self.ct(el), self.json_fn(el, true));
+                self.line(&format!("{ec} *items = NULL;"));
+                self.line("int64_t n = 0, cap = 0;");
+                self.line("int more;");
+                self.line("if (rt_json_open(p, '[')) return 1;");
+                self.line("while ((more = rt_json_more(p, ']', n == 0)) == 1) {");
+                self.line(&format!("    if (n == cap) items = rt_json_grow(items, n, &cap, (int64_t)sizeof({ec}));"));
+                self.line(&format!("    if ({f}(p, &items[n])) return rt_json_in_index(p, n);"));
+                self.line("    n++;");
+                self.line("}");
+                self.line("if (more < 0) return 1;");
+                self.line("out->ptr = items;");
+                self.line("out->len = n;");
+                self.line("out->cap = 0;");
+                self.line("return 0;");
+            }
+            Type::Maybe { inner, .. } => {
+                let f = self.json_fn(inner, true);
+                self.line("if (rt_json_null(p)) {");
+                self.line("    out->tag = 2;");
+                self.line("    return 0;");
+                self.line("}");
+                self.line("out->tag = 0;");
+                self.line(&format!("return {f}(p, &out->val);"));
+            }
+            Type::Named(n) if n == "json.Raw" => self.line("return rt_json_raw(p, &out->f_text);"),
+            Type::Named(n) => match &self.decls[n.as_str()].kind {
+                TypeDeclKind::Union(vs) => {
+                    self.line("rt_str s;");
+                    self.line("if (rt_json_str(p, &s)) return 1;");
+                    for (tag, v) in vs.iter().enumerate() {
+                        let w = c_str(v.wire.as_ref().unwrap_or(&v.name));
+                        self.line(&format!("if (rt_str_eq(s, {w})) {{ out->tag = {tag}; return 0; }}"));
+                    }
+                    self.line(&format!("return rt_json_bad_case(p, s, {});", c_str(n)));
+                }
+                TypeDeclKind::Struct(fields) => {
+                    self.line(&format!("bool seen[{}] = {{0}};", fields.len().max(1)));
+                    self.line("rt_str key;");
+                    self.line("int more, first = 1;");
+                    self.line("if (rt_json_open(p, '{')) return 1;");
+                    self.line("while ((more = rt_json_more(p, '}', first)) == 1) {");
+                    self.indent += 1;
+                    self.line("first = 0;");
+                    self.line("if (rt_json_key(p, &key)) return 1;");
+                    for (i, f) in fields.iter().enumerate() {
+                        let w = c_str(f.wire.as_ref().unwrap_or(&f.name));
+                        let g = self.json_fn(&f.ty, true);
+                        self.line(&format!("{}if (rt_str_eq(key, {w})) {{", if i == 0 { "" } else { "} else " }));
+                        self.line(&format!("    if (seen[{i}]) return rt_json_twice(p, key);"));
+                        self.line(&format!("    seen[{i}] = true;"));
+                        self.line(&format!("    if ({g}(p, &out->f_{})) return rt_json_in_field(p, {w});", f.name));
+                    }
+                    if fields.is_empty() {
+                        self.line("if (rt_json_skip(p)) return 1;");
+                    } else {
+                        self.line("} else if (rt_json_skip(p)) {");
+                        self.line("    return rt_json_in_field(p, key);");
+                        self.line("}");
+                    }
+                    self.indent -= 1;
+                    self.line("}");
+                    self.line("if (more < 0) return 1;");
+                    for (i, f) in fields.iter().enumerate() {
+                        self.line(&format!("if (!seen[{i}]) {{"));
+                        self.indent += 1;
+                        if let Some(def) = &f.default {
+                            let v = self.expr(def);
+                            self.line(&format!("out->f_{} = {v};", f.name));
+                        } else if matches!(f.ty, Type::Maybe { .. }) {
+                            self.line(&format!("out->f_{}.tag = 2;", f.name));
+                        } else {
+                            let w = c_str(f.wire.as_ref().unwrap_or(&f.name));
+                            self.line(&format!("return rt_json_missing(p, {w});"));
+                        }
+                        self.indent -= 1;
+                        self.line("}");
+                    }
+                    self.line("return 0;");
+                }
+            },
+            t => {
+                let (lo, hi) = t.range();
+                let c = self.ct(t);
+                self.line("__int128 v;");
+                self.line(&format!("if (rt_json_int(p, {}, {}, \"{t}\", &v)) return 1;", i128_lit(lo), i128_lit(hi)));
+                self.line(&format!("*out = ({c})v;"));
+                self.line("return 0;");
+            }
+        }
+    }
+
+    fn json_write_body(&mut self, t: &Type) {
+        match t {
+            Type::Bool => self.line("rt_jbuf_add(b, rt_str_from_bool(v));"),
+            Type::Str => self.line("rt_jbuf_quote(b, v);"),
+            Type::List(el) => {
+                let f = self.json_fn(el, false);
+                self.line("rt_jbuf_add(b, RT_STR(\"[\", 1));");
+                self.line("for (int64_t i = 0; i < v.len; i++) {");
+                self.line("    if (i) rt_jbuf_add(b, RT_STR(\",\", 1));");
+                self.line(&format!("    {f}(b, v.ptr[i]);"));
+                self.line("}");
+                self.line("rt_jbuf_add(b, RT_STR(\"]\", 1));");
+            }
+            Type::Maybe { inner, .. } => {
+                let f = self.json_fn(inner, false);
+                self.line("if (v.tag == 2) rt_jbuf_add(b, RT_STR(\"null\", 4));");
+                self.line(&format!("else {f}(b, v.val);"));
+            }
+            Type::Named(n) if n == "json.Raw" => self.line("rt_jbuf_raw(b, v.f_text);"),
+            Type::Named(n) => match &self.decls[n.as_str()].kind {
+                TypeDeclKind::Union(vs) => {
+                    for (tag, v) in vs.iter().enumerate() {
+                        let w = c_str(v.wire.as_ref().unwrap_or(&v.name));
+                        self.line(&format!("if (v.tag == {tag}) rt_jbuf_quote(b, {w});"));
+                    }
+                }
+                TypeDeclKind::Struct(fields) => {
+                    self.line("rt_jbuf_add(b, RT_STR(\"{\", 1));");
+                    for (i, f) in fields.iter().enumerate() {
+                        let w = c_str(f.wire.as_ref().unwrap_or(&f.name));
+                        let g = self.json_fn(&f.ty, false);
+                        if i > 0 {
+                            self.line("rt_jbuf_add(b, RT_STR(\",\", 1));");
+                        }
+                        self.line(&format!("rt_jbuf_quote(b, {w});"));
+                        self.line("rt_jbuf_add(b, RT_STR(\":\", 1));");
+                        self.line(&format!("{g}(b, v.f_{});", f.name));
+                    }
+                    self.line("rt_jbuf_add(b, RT_STR(\"}\", 1));");
+                }
+            },
+            t if t.is_signed() => self.line("rt_jbuf_int(b, v);"),
+            _ => self.line("rt_jbuf_int(b, (__int128)v);"),
         }
     }
 

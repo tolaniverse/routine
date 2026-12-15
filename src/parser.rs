@@ -20,6 +20,10 @@ pub fn parse(src: &str) -> PResult<Program> {
         let toks = lexer::lex(crate::netlib::PRELUDE)?;
         prog.types.extend(Parser { toks, pos: 0 }.program()?.types);
     }
+    if prog.imports.iter().any(|i| i.path == ["std", "json"]) {
+        let toks = lexer::lex("type json.Raw {\n    str text\n}\n")?;
+        prog.types.extend(Parser { toks, pos: 0 }.program()?.types);
+    }
     Ok(prog)
 }
 
@@ -227,8 +231,9 @@ impl Parser {
             let fline = self.line();
             let ty = self.parse_type()?;
             let fname = self.ident("a field name")?;
+            let wire = self.wire_name()?;
             let default = if self.eat(&Tok::Assign) { Some(self.expr()?) } else { None };
-            fields.push(Field { name: fname, ty, default, line: fline });
+            fields.push(Field { name: fname, wire, ty, default, line: fline });
             if !matches!(self.peek(), Tok::Newline | Tok::Semi | Tok::Comma | Tok::RBrace) {
                 return err(self.line(), format!("expected end of line, found {}", describe(self.peek())));
             }
@@ -240,7 +245,23 @@ impl Parser {
         let line = self.line();
         let name = self.ident("a variant name")?;
         let fields = if self.eat(&Tok::LParen) { self.params()? } else { Vec::new() };
-        Ok(Variant { name, fields, line })
+        let wire = self.wire_name()?;
+        Ok(Variant { name, wire, fields, line })
+    }
+
+    /// An optional `as "name"` after a field or union case.
+    fn wire_name(&mut self) -> PResult<Option<String>> {
+        if self.peek() != &Tok::Ident("as".into()) {
+            return Ok(None);
+        }
+        let line = self.bump().line;
+        match self.bump().tok {
+            Tok::Str(parts) => match parts.as_slice() {
+                [StrPart::Lit(s)] => Ok(Some(s.clone())),
+                _ => err(line, "the name after `as` must be a plain string"),
+            },
+            other => err(line, format!("expected a string after `as`, found {}", describe(&other))),
+        }
     }
 
     /// `type name, type name)` — after the opening paren.
@@ -951,6 +972,19 @@ impl Parser {
                 Tok::Dot => {
                     self.bump();
                     let name = self.ident("a name after `.`")?;
+                    let is_json = matches!(&e.kind, ExprKind::Name(m) if m == "json");
+                    if is_json && name == "parse" {
+                        if !self.eat(&Tok::LBracket) {
+                            return err(line, "say what to parse into: `json.parse[User](text)`");
+                        }
+                        let ty = self.parse_type()?;
+                        self.expect(Tok::RBracket, "`]`")?;
+                        self.expect(Tok::LParen, "`(`")?;
+                        let text = self.expr()?;
+                        self.expect(Tok::RParen, "`)`")?;
+                        e = Expr::new(ExprKind::JsonParse(ty, Box::new(text)), line);
+                        continue;
+                    }
                     if self.eat(&Tok::LParen) {
                         let args = self.args()?;
                         e = Expr::new(

@@ -583,7 +583,8 @@ host, command or variable.
    `sleep` need no capability.
 2. A routine may only call or spawn routines whose capabilities fit inside its
    own. Capabilities narrow down the tree, never widen.
-3. A routine with no `uses` line is pure.
+3. A routine with no `uses` line is pure. Default values of struct fields
+   must be pure too, since they run wherever the struct is built.
 4. `main` defaults to `uses all`. With an explicit `uses`, `main` is limited too.
 5. When the path/host/command is written literally, the compiler checks it.
    When it is computed, the compiler checks that some capability of that kind
@@ -616,6 +617,7 @@ host, command or variable.
 | | `list(str dir) <- []str \| error` (sorted names) | `fs.read` |
 | | `remove(str path) <- void \| error` | `fs.write` |
 | `std.net` | see section 8d | `net`, `net.listen` |
+| `std.json` | see section 8e | none |
 | `std.proc` | `run(str cmd, []str args) <- str \| error` (stdout) | `proc` |
 | `std.env` | `get(str name) <- str \| none` | `env` |
 | | `args() <- []str` | none |
@@ -727,6 +729,45 @@ the last hop.
 **Bytes and durations:** `s.bytes() <- []u8`, `b.text() <- str | error` (must be
 valid UTF-8), `b.hex() <- str`, `xs.concat(ys)` for any list, and
 `d.ms()`, `d.us()` `<- i64`.
+
+## 8e. `std.json`
+
+```
+type Role = Admin as "admin" | Member as "member"
+
+type User {
+    u64 id
+    Role role as "type"          # the name in JSON, when it differs
+    []str tags = []              # used when the field is missing
+    str | none boss              # missing or null gives none
+}
+
+u = json.parse[User](text)?      # User | error
+text = json.text(u)              # str
+```
+
+| Routine type | JSON |
+|---|---|
+| integers | a whole number that fits; `1.5` and `1e3` are errors |
+| `bool`, `str` | the same |
+| `[]T` | a list |
+| struct | an object |
+| union whose cases carry no values | a string: the case name, or its `as` name |
+| `T \| none` | the value, or `null` |
+| `json.Raw` | any value, kept as text in `.text` (decimals, or parts read later) |
+
+- Reading into a type that can't be JSON (`duration`, sockets, routines,
+  unions with values) is a compile error.
+- A missing field is an error unless it has a default or is `| none`. Unknown
+  fields are ignored. A known field given twice is an error.
+- Errors say where: `items[2].price: expected i64, found a string (line 1, column 47)`.
+- The reader is strict (no comments, trailing commas or `NaN`) and allows 256
+  levels of nesting.
+- `json.text` writes compact JSON with fields in declaration order. `none` is
+  written as `null`. A `json.Raw` that doesn't hold valid JSON crashes, so it
+  can't be used to inject fields.
+- No capability is needed. There is no type for objects with arbitrary keys
+  yet; `json.Raw` keeps them as text.
 
 ## 9. Docs and `routine doc`
 

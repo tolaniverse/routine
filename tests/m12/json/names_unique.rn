@@ -1,0 +1,7 @@
+type A {
+    str kind
+    str other as "kind"     # error: "kind" is used twice as a JSON name
+}
+
+rn main {
+}

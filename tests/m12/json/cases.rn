@@ -1,0 +1,14 @@
+# expect-output:
+# "Debug"
+# "Trace" is not a case of Level (line 1, column 8)
+import std.io
+import std.json
+
+type Level = Debug | Info
+
+rn main {
+    io.out(json.text(Debug))
+    json.parse[Level]("\"Trace\"") catch (e) {
+        io.out("$e")
+    }
+}

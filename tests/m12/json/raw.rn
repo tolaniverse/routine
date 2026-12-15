@@ -1,0 +1,24 @@
+# expect-output:
+# price is 12.50 {"a": [1, 2]}
+# {"price":0.1,"rest":[true]}
+# inner 2
+import std.io
+import std.json
+
+## `json.Raw` keeps a value as it was written: decimals, or parts whose
+## shape is only known later.
+type Offer {
+    json.Raw price
+    json.Raw rest
+}
+
+type Inner {
+    []i64 a
+}
+
+rn main <- void | error {
+    o = json.parse[Offer]("{\"price\": 12.50, \"rest\": {\"a\": [1, 2]}}")?
+    io.out("price is ${o.price.text} ${o.rest.text}")
+    io.out(json.text(Offer(price: json.Raw(text: "0.1"), rest: json.Raw(text: "[true]"))))
+    io.out("inner ${len(json.parse[Inner](o.rest.text)?.a)}")
+}

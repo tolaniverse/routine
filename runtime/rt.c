@@ -1664,3 +1664,4 @@ void *rt_list_push(void *ptr, int64_t len, int64_t cap, int64_t elem, int64_t *n
 }
 
 #include "net.inc"
+#include "json.inc"

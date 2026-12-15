@@ -79,6 +79,10 @@ fn signature(r: &Routine) -> String {
     s
 }
 
+fn wire_text(wire: &Option<String>) -> String {
+    wire.as_ref().map(|w| format!(" as {w:?}")).unwrap_or_default()
+}
+
 fn caps_text(caps: &[Cap]) -> String {
     if caps.is_empty() { "none (pure)".to_string() } else { caps.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ") }
 }
@@ -187,7 +191,7 @@ fn walk_expr(e: &Expr, f: &mut Facts) {
         ExprKind::RoutineRef(n) => {
             f.calls.insert(n.clone());
         }
-        ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) => walk_expr(x, f),
+        ExprKind::JsonParse(_, x) | ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) => walk_expr(x, f),
         ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
             walk_expr(a, f);
             walk_expr(b, f);
@@ -387,7 +391,7 @@ pub fn render(file: &str, source: &str, prog: &Program, measured: Option<&HashMa
         for t in prog.types.iter().filter(|t| !t.name.contains('.')) {
             let body = match &t.kind {
                 TypeDeclKind::Struct(fs) => {
-                    let f: Vec<String> = fs.iter().map(|f| format!("{} {}", f.ty, f.name)).collect();
+                    let f: Vec<String> = fs.iter().map(|f| format!("{} {}{}", f.ty, f.name, wire_text(&f.wire))).collect();
                     format!("type {} {{ {} }}", t.name, f.join("; "))
                 }
                 TypeDeclKind::Union(vs) => {
@@ -395,7 +399,7 @@ pub fn render(file: &str, source: &str, prog: &Program, measured: Option<&HashMa
                         .iter()
                         .map(|v| {
                             if v.fields.is_empty() {
-                                v.name.clone()
+                                format!("{}{}", v.name, wire_text(&v.wire))
                             } else {
                                 let p: Vec<String> = v.fields.iter().map(|p| format!("{} {}", p.ty, p.name)).collect();
                                 format!("{}({})", v.name, p.join(", "))

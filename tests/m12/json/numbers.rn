@@ -1,0 +1,30 @@
+# expect-output:
+# -128 255 18446744073709551615 -9223372036854775808
+# [-128,255,18446744073709551615]
+# 300 does not fit in u8 (line 1, column 1)
+# -1 does not fit in u64 (line 1, column 1)
+# bad number (line 1, column 1)
+# bad number (line 1, column 1)
+# expected i64, found 1e3 (line 1, column 1)
+import std.io
+import std.json
+
+rn main <- void | error {
+    a = json.parse[i8]("-128")?
+    b = json.parse[u8](" 255 ")?
+    c = json.parse[u64]("18446744073709551615")?
+    d = json.parse[i64]("-9223372036854775808")?
+    io.out("$a $b $c $d")
+    io.out("[${json.text(a)},${json.text(b)},${json.text(c)}]")
+    json.parse[u8]("300") catch (e) {
+        io.out("$e")
+    }
+    json.parse[u64]("-1") catch (e) {
+        io.out("$e")
+    }
+    for t in ["01", "-", "1e3"] {
+        json.parse[i64](t) catch (e) {
+            io.out("$e")
+        }
+    }
+}

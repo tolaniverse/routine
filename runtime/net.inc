@@ -1255,18 +1255,25 @@ int rt_str_bytes(rt_str s, rt_bytes *out, rt_error *err, int line) {
     return 0;
 }
 
+/* Length of the UTF-8 character at `p` (`left` bytes follow), 0 if invalid. */
+static int utf8_len(const uint8_t *p, int64_t left) {
+    uint8_t c = p[0];
+    int n = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+    if (n > left) return 0;
+    for (int k = 1; k < n; k++) {
+        if ((p[k] & 0xC0) != 0x80) return 0;
+    }
+    /* Overlong forms, surrogates, and beyond U+10FFFF. */
+    if (n == 3 && ((c == 0xE0 && p[1] < 0xA0) || (c == 0xED && p[1] >= 0xA0))) return 0;
+    if (n == 4 && ((c == 0xF0 && p[1] < 0x90) || (c == 0xF4 && p[1] >= 0x90))) return 0;
+    return n;
+}
+
 int rt_bytes_text(rt_bytes b, rt_str *out, rt_error *err, int line) {
     (void)line;
-    const uint8_t *p = b.ptr;
     for (int64_t i = 0; i < b.len;) {
-        uint8_t c = p[i];
-        int n = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
-        int ok = n > 0 && i + n <= b.len;
-        for (int k = 1; ok && k < n; k++) ok = (p[i + k] & 0xC0) == 0x80;
-        /* Overlong forms, surrogates, and beyond U+10FFFF. */
-        if (ok && n == 3) ok = !(c == 0xE0 && p[i + 1] < 0xA0) && !(c == 0xED && p[i + 1] >= 0xA0);
-        if (ok && n == 4) ok = !(c == 0xF0 && p[i + 1] < 0x90) && !(c == 0xF4 && p[i + 1] >= 0x90);
-        if (!ok) {
+        int n = utf8_len(b.ptr + i, b.len - i);
+        if (!n) {
             char at[32];
             snprintf(at, sizeof at, "%lld", (long long)i);
             *err = error_text("not valid UTF-8 at byte %s%s", at, "");

@@ -1,0 +1,22 @@
+# expect-output:
+# 6 c3a9 f09f9880 true
+# "a\"b\\c\nd\te\u0001/é"
+# half a character (line 1, column 2)
+# bad escape (line 1, column 2)
+# a string can't contain a raw line break or control character (line 1, column 2)
+import std.io
+import std.json
+
+rn main <- void | error {
+    a = json.parse[str]("\"\\\"\\\\\\/\\n\\t\\u0041\"")?
+    b = json.parse[[]str]("[\"\\u00e9\", \"\\ud83d\\ude00\"]")?
+    io.out("${len(a)} ${b[0].bytes().hex()} ${b[1].bytes().hex()} ${a == "\"\\/\n\tA"}")
+    []u8 one = [1]
+    s = "a\"b\\c\nd\te${one.text()?}/é"
+    io.out(json.text(s))
+    for t in ["\"\\ud83d\"", "\"\\x\"", "\"\n\""] {
+        json.parse[str](t) catch (e) {
+            io.out("$e")
+        }
+    }
+}

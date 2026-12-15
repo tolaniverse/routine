@@ -259,6 +259,45 @@ int rt_headers_get(rt_headers h, rt_str name, rt_str *out, rt_error *err, int li
 int rt_duration_ms(int64_t ns, int64_t *out, rt_error *err, int line);
 int rt_duration_us(int64_t ns, int64_t *out, rt_error *err, int line);
 
+/* std.json (json.inc). Readers return 1 on failure, with the reason in `p`;
+ * the compiler generates one reader and one writer per type from these. */
+typedef struct {
+    const char *s;
+    int64_t i, n, at; /* position, length, position of the error */
+    int depth;
+    char msg[160], path[256];
+} rt_json;
+int rt_json_start(rt_json *p, rt_str text);
+int rt_json_finish(rt_json *p);
+rt_error rt_json_error(rt_json *p);
+int rt_json_int(rt_json *p, __int128 lo, __int128 hi, const char *type, __int128 *out);
+int rt_json_bool(rt_json *p, bool *out);
+int rt_json_str(rt_json *p, rt_str *out);
+int rt_json_null(rt_json *p); /* 1 if there was a null */
+int rt_json_raw(rt_json *p, rt_str *out);
+int rt_json_open(rt_json *p, char open);
+/* At the next item of a list or object: 1 yes, 0 closed, -1 failed. */
+int rt_json_more(rt_json *p, char close, int first);
+int rt_json_key(rt_json *p, rt_str *out);
+int rt_json_skip(rt_json *p);
+void *rt_json_grow(void *items, int64_t n, int64_t *cap, int64_t elem);
+/* These always return 1. */
+int rt_json_bad_case(rt_json *p, rt_str got, rt_str type);
+int rt_json_twice(rt_json *p, rt_str key);
+int rt_json_missing(rt_json *p, rt_str key);
+int rt_json_in_field(rt_json *p, rt_str key);
+int rt_json_in_index(rt_json *p, int64_t i);
+
+typedef struct {
+    char *ptr;
+    int64_t len, cap;
+} rt_jbuf;
+void rt_jbuf_add(rt_jbuf *b, rt_str s);
+void rt_jbuf_quote(rt_jbuf *b, rt_str s);
+void rt_jbuf_int(rt_jbuf *b, __int128 v);
+void rt_jbuf_raw(rt_jbuf *b, rt_str text);
+rt_str rt_jbuf_done(rt_jbuf *b);
+
 /* Strings. */
 rt_strs rt_str_split(rt_str s, rt_str sep, int line);
 rt_str rt_str_trim(rt_str s);

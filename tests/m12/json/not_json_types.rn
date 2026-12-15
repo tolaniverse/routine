@@ -1,0 +1,15 @@
+import std.io
+import std.json
+
+type Cmd = Stop | Pause(i64 secs)
+
+type Job {
+    duration every
+}
+
+rn main {
+    json.parse[Cmd]("1") catch {}       # error: `Cmd` can't be JSON, because its case `Pause` carries values
+    json.parse[Job]("1") catch {}       # error: duration can't be JSON
+    io.out(json.text(rn() -> 1))        # error: can't be JSON
+    json.parse[Nope]("1") catch {}      # error: unknown type `Nope`
+}

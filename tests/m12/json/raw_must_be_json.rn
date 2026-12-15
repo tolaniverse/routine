@@ -1,0 +1,7 @@
+# expect-crash: json.Raw holds text that isn't JSON
+import std.io
+import std.json
+
+rn main {
+    io.out(json.text(json.Raw(text: "1, \"admin\": true")))
+}

@@ -1,0 +1,54 @@
+# expect-output:
+# depth 3
+# none none 5
+# {"name":"a","kids":[{"name":"b","kids":[{"name":"c","kids":[]}]}]}
+# nested too deeply
+import std.io
+import std.json
+
+type Tree {
+    str name
+    []Tree kids = []
+}
+
+rn depth(Tree t) <- i64 {
+    mut most = 0
+    for k in t.kids {
+        d = depth(k)
+        if d > most {
+            most = d
+        }
+    }
+    return most + 1
+}
+
+rn show(i64 | none n) <- str {
+    match n {
+        i64 v -> return "$v"
+        none  -> return "none"
+    }
+}
+
+rn main <- void | error {
+    t = json.parse[Tree]("{\"name\":\"a\",\"kids\":[{\"name\":\"b\",\"kids\":[{\"name\":\"c\"}]}]}")?
+    io.out("depth ${depth(t)}")
+    xs = json.parse[[](i64 | none)]("[null, 5]")?
+    top = json.parse[i64 | none]("null")
+    match top {
+        i64 v   -> io.out("$v")
+        none    -> io.out("none ${show(xs[0])} ${show(xs[1])}")
+        error e -> io.out("$e")
+    }
+    io.out(json.text(t))
+    mut deep = ""
+    for _i in 0..100000 {
+        deep = "["
+    }
+    mut s = deep
+    for _i in 0..12 {
+        s = "$s$s"
+    }
+    json.parse[json.Raw](s) catch (e) {
+        io.out("$e"[..17])
+    }
+}
