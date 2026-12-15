@@ -298,10 +298,10 @@ spawn first {
 
 | Kind | Example | Notes |
 |---|---|---|
-| Numbers | `i8 … i64`, `u8 … u64`, `f32`, `f64` | Overflow follows decision 8 |
+| Numbers | `i8 … i64`, `u8 … u64`, `f64` | Overflow follows decision 8 |
 | Basics | `bool`, `str` | `str` is immutable UTF-8 |
 | List | `[]u8`, `[]Job` | Ordered, sliceable: `xs[..half]` |
-| Map | `map[str, i64]` | Key to value |
+| Map | `map[str, i64]` | Key to value; see 7d |
 | Concurrency | `inbox[Job]`, `store[str, Page]` | See sections 6 and 8a |
 | Struct | `type Job { ... }` | Named fields, type first |
 | Union | `type Cmd = Stop \| Pause(duration d)` | One of several shapes |
@@ -500,6 +500,53 @@ match word {
   `\t`, `\r`, `\0`, `\\`, `\'`. Characters outside ASCII are an error (they
   are more than one byte; use a string).
 
+
+## 7d. Decimals and maps
+
+**`f64`** is the one decimal type.
+
+- Literals: `1.5`, `2.5e-3`, `1_000.25`. A whole-number literal becomes `f64`
+  where one is expected: `f64 x = 2`, `x / 3`. Variables never convert by
+  themselves: write `f64(n)` or `i64(x)`.
+- **An `f64` is always a finite number.** Division by zero crashes with
+  `division by zero`, a result that is too large with `overflow`, and a
+  meaningless one (`(-1.0) ** 0.5`) with `the result is not a number`.
+  `checked(...)` turns these into errors. `wrap(...)` is for integers only.
+- `i64(x)` drops the decimals, and crashes with `overflow` if it doesn't fit.
+  `f64("1.5")` parses text and gives `f64 | error`.
+- Methods: `round()`, `floor()`, `ceil()`, `abs()`, `sqrt()` give `f64`;
+  `fixed(2)` gives text with that many decimals.
+- In a string, an `f64` is the shortest text that reads back as the same
+  number, always with a decimal point or exponent: `2.0`, `0.1`, `1e16`.
+- As everywhere, decimals are binary: `0.1 + 0.2` is `0.30000000000000004`.
+  Keep money in whole cents.
+
+**`map[K, V]`**: keys are `str` or any integer type.
+
+```
+ages = map[str, i64]("ada": 36, "bob": 41)
+more = ages.set("cy", 7)          # ages itself doesn't change
+match more.get("ada") {
+    i64 a -> io.out("$a")
+    none  -> io.out("unknown")
+}
+for name, age in more { io.out("$name $age") }
+```
+
+| | |
+|---|---|
+| `get(k)` | `V \| none` |
+| `get_or(k, v)` | `V` |
+| `has(k)` | `bool` |
+| `set(k, v)`, `remove(k)` | a new map |
+| `keys()`, `values()` | lists |
+| `len(m)` | how many keys |
+
+- Maps are values, like lists. Versions share memory, so `set` takes about
+  constant time when it extends the newest version, and copies otherwise.
+- The order is the order in which keys were last set.
+- Values can't be `| none` or `| error`; leave the key out instead.
+- In JSON, a map with `str` keys is an object, and `f64` is any number.
 
 ## 8. Memory
 
@@ -748,12 +795,14 @@ text = json.text(u)              # str
 | Routine type | JSON |
 |---|---|
 | integers | a whole number that fits; `1.5` and `1e3` are errors |
+| `f64` | any number that fits |
+| `map[str, T]` | an object |
 | `bool`, `str` | the same |
 | `[]T` | a list |
 | struct | an object |
 | union whose cases carry no values | a string: the case name, or its `as` name |
 | `T \| none` | the value, or `null` |
-| `json.Raw` | any value, kept as text in `.text` (decimals, or parts read later) |
+| `json.Raw` | any value, kept as text in `.text`, to read later |
 
 - Reading into a type that can't be JSON (`duration`, sockets, routines,
   unions with values) is a compile error.
@@ -765,8 +814,7 @@ text = json.text(u)              # str
 - `json.text` writes compact JSON with fields in declaration order. `none` is
   written as `null`. A `json.Raw` that doesn't hold valid JSON crashes, so it
   can't be used to inject fields.
-- No capability is needed. There is no type for objects with arbitrary keys
-  yet; `json.Raw` keeps them as text.
+- No capability is needed.
 
 ## 9. Docs and `routine doc`
 

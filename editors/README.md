@@ -39,6 +39,19 @@ code --install-extension routine-lang-0.0.1.vsix
 
 If `routine` isn't on the PATH your editor sees, set `routine.path`.
 
+## OpenCode
+
+OpenCode V2 accepts an `lsp` setting but doesn't start language servers yet
+(checked with 2.5.1). This plugin does the useful part: whenever the agent
+edits a `.rn` file, it gets the compiler's errors back with the edit.
+
+It's already on inside this repo (see `opencode.json`). For your other projects,
+add it to `~/.config/opencode/opencode.json`, with the path to your copy:
+
+```json
+"plugins": ["/path/to/routine/editors/opencode"]
+```
+
 ## Other editors
 
 Point any LSP client at `routine lsp` (it talks over stdin and stdout) for

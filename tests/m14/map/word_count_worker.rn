@@ -1,0 +1,29 @@
+# expect-output:
+# the 3000, cat 1000, 4 words
+import std.io
+
+rn feed(inbox[str] out) {
+    for _i in 0..1000 {
+        out.send("the cat the dog the end")
+    }
+    out.close()
+}
+
+rn count(inbox[str] lines) <- map[str, i64] {
+    mut m = map[str, i64]()
+    for line in lines {
+        for w in line.split(" ") {
+            m = m.set(w, m.get_or(w, 0) + 1)
+        }
+    }
+    return m
+}
+
+rn main {
+    lines = inbox[str](size: 8)
+    spawn {
+        feed(lines)
+        m = count(lines)
+    }
+    io.out("the ${m.get_or("the", 0)}, cat ${m.get_or("cat", 0)}, ${len(m)} words")
+}

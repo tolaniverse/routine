@@ -1,0 +1,7 @@
+# expect-crash: overflow
+import std.io
+
+rn main {
+    z = 0.0
+    io.out("${1e308 * (z + 10)}")
+}

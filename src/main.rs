@@ -16,6 +16,7 @@ const USAGE: &str = "\
 usage:
   routine test [path]     run the language tests (default: tests)
   routine build <file>    compile a .rn file to a binary
+  routine check <file>    report errors without building
   routine run <file>      compile and run a .rn file
   routine doc <file>      print documentation (add --run to measure it too)
   routine lsp             language server, for editors";
@@ -44,6 +45,10 @@ fn main() -> ExitCode {
                 None => usage(),
             }
         }
+        Some("check") => match args.get(1) {
+            Some(file) => check(Path::new(file)),
+            None => usage(),
+        },
         Some("build") | Some("run") => match args.get(1) {
             Some(file) => build_or_run(&args[0], Path::new(file)),
             None => usage(),
@@ -55,6 +60,19 @@ fn main() -> ExitCode {
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
     ExitCode::from(2)
+}
+
+fn check(file: &Path) -> ExitCode {
+    let result = std::fs::read_to_string(file)
+        .map_err(|e| compiler::BuildFailure::Tool(format!("cannot read {}: {e}", file.display())))
+        .and_then(|s| compiler::compile_to_c(&s).map_err(compiler::BuildFailure::Compile));
+    match result {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(failure) => {
+            eprintln!("{failure}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn build_or_run(cmd: &str, file: &Path) -> ExitCode {

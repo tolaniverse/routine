@@ -6,6 +6,7 @@ use crate::compiler::Diagnostic;
 pub enum Tok {
     Ident(String),
     Int(u128),
+    Float(f64),
     /// A duration literal in nanoseconds: `30s`, `100ms`, `5m`, `1h`.
     Duration(i64),
     Str(Vec<StrPart>),
@@ -236,8 +237,41 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                     }
                     i += 1;
                 }
-                if i + 1 < c.len() && c[i] == '.' && c[i + 1].is_ascii_digit() {
-                    return Err(err(line, "decimal numbers are not supported yet"));
+                let digit = |k: usize| c.get(k).is_some_and(|d| d.is_ascii_digit());
+                let dot = c.get(i) == Some(&'.') && digit(i + 1);
+                let exp = |k: usize| {
+                    matches!(c.get(k), Some('e' | 'E'))
+                        && (digit(k + 1) || matches!(c.get(k + 1), Some('+' | '-')) && digit(k + 2))
+                };
+                if dot || exp(i) {
+                    let mut text = value.to_string();
+                    if dot {
+                        text.push('.');
+                        i += 1;
+                        while i < c.len() && (digit(i) || c[i] == '_') {
+                            if c[i] != '_' {
+                                text.push(c[i]);
+                            }
+                            i += 1;
+                        }
+                    }
+                    if exp(i) {
+                        text.extend(&c[i..i + 2]);
+                        i += 2;
+                        while digit(i) {
+                            text.push(c[i]);
+                            i += 1;
+                        }
+                    }
+                    if i < c.len() && is_ident_start(c[i]) {
+                        return Err(err(line, "durations are whole numbers; write `1500ms` instead of `1.5s`"));
+                    }
+                    let v: f64 = text.parse().map_err(|_| err(line, "bad number"))?;
+                    if !v.is_finite() {
+                        return Err(err(line, "number is too large"));
+                    }
+                    push(&mut out, Tok::Float(v), line);
+                    continue;
                 }
                 if i < c.len() && is_ident_start(c[i]) {
                     let start = i;

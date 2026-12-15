@@ -1,0 +1,3 @@
+rn main {
+    sleep(1.5s)             # error: write `1500ms` instead
+}

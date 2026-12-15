@@ -359,6 +359,17 @@ impl Checker {
                 self.valid_type(inner, line, allow_void)
             }
             Type::List(el) | Type::Inbox(el) => self.valid_type(el, line, false),
+            Type::Map(k, v) => {
+                if **k != Type::Str && !k.is_int() {
+                    self.error(line, format!("map keys must be str or integers, found {k}"));
+                    return false;
+                }
+                if matches!(**v, Type::Maybe { .. }) {
+                    self.error(line, "map values can't be `| none` or `| error`; leave the key out instead");
+                    return false;
+                }
+                self.valid_type(v, line, false)
+            }
             Type::Func(ps, r, _) => {
                 let mut ok = true;
                 for p in ps {
@@ -383,8 +394,10 @@ impl Checker {
     fn not_json(&self, t: &Type, seen: &mut HashSet<String>) -> Option<String> {
         match t {
             Type::Error | Type::Bool | Type::Str => None,
-            t if t.is_int() => None,
+            t if t.is_num() => None,
             Type::List(el) => self.not_json(el, seen),
+            Type::Map(k, _) if **k != Type::Str => Some(format!("{t} can't be JSON, because JSON objects need str keys")),
+            Type::Map(_, v) => self.not_json(v, seen),
             Type::Maybe { inner, err: false, .. } => self.not_json(inner, seen),
             Type::Named(n) => {
                 if !seen.insert(n.clone()) {
@@ -493,6 +506,9 @@ impl Checker {
     }
 
     fn declare(&mut self, name: &str, ty: Type, mutable: bool, line: usize) {
+        if name == "map" {
+            self.error(line, "`map` is a type name");
+        }
         if self.find(name).is_some() {
             self.error(line, format!("`{name}` is already declared"));
             return;
@@ -616,21 +632,44 @@ impl Checker {
                     self.block(els);
                 }
             }
-            StmtKind::For { var, iter, body, var_ty } => {
+            StmtKind::For { var, val, iter, body, var_ty } => {
                 let t = match iter {
                     Iter::Range(lo, hi) => self.range(lo, hi),
-                    Iter::Expr(e) => match self.expr(e, None) {
-                        Type::List(el) | Type::Inbox(el) => *el,
-                        Type::Error => Type::Error,
-                        t => {
-                            self.error(e.line, format!("can only loop over a range (`a..b`), a list or an inbox, found {t}"));
-                            Type::Error
-                        }
-                    },
+                    Iter::Expr(e) => self.expr(e, None),
                 };
-                *var_ty = t.clone();
+                let each = match t {
+                    Type::Error => Type::Error,
+                    Type::Map(k, v) => {
+                        match val {
+                            Some((_, vt)) => *vt = *v,
+                            None => self.error(line, "a map needs two names: `for key, value in ...`"),
+                        }
+                        *k
+                    }
+                    _ if val.is_some() => {
+                        self.error(line, "two names are only for maps: `for key, value in ...`");
+                        Type::Error
+                    }
+                    t if matches!(iter, Iter::Range(..)) => t,
+                    Type::List(el) | Type::Inbox(el) => *el,
+                    t => {
+                        self.error(line, format!("can only loop over a range (`a..b`), a list, a map or an inbox, found {t}"));
+                        Type::Error
+                    }
+                };
+                *var_ty = each.clone();
                 self.scopes.push(Vec::new());
-                self.declare(var, t, false, line);
+                if var != "_" {
+                    self.declare(var, each, false, line);
+                }
+                if let Some((name, vt)) = val {
+                    if *vt == Type::Unknown {
+                        *vt = Type::Error;
+                    }
+                    if name != "_" {
+                        self.declare(name, vt.clone(), false, line);
+                    }
+                }
                 self.loops.push(false);
                 self.block(body);
                 self.loops.pop();
@@ -1024,7 +1063,7 @@ impl Checker {
                 Type::Maybe { inner, .. } => (**inner).clone(),
                 t => t.clone(),
             };
-            if target.is_int() {
+            if target.is_num() {
                 self.settle(e, &target);
                 if target != *want {
                     e.coerce = Some(want.clone());
@@ -1064,6 +1103,12 @@ impl Checker {
     }
 
     fn fits(&mut self, value: i128, t: &Type, line: usize) {
+        if *t == Type::F64 {
+            if value.abs() > 1 << 53 {
+                self.error(line, format!("{value} can't be held exactly by f64"));
+            }
+            return;
+        }
         let (lo, hi) = t.range();
         if value < lo || value > hi {
             self.error(line, format!("{value} does not fit in {t}"));
@@ -1090,6 +1135,10 @@ impl Checker {
                     self.settle(x, t);
                 }
             }
+            ExprKind::Binary(op, ..) if *t == Type::F64 && op.is_bits() => {
+                self.error(line, format!("`{}` needs integers, found f64", op.symbol()));
+            }
+            ExprKind::Unary(UnOp::BitNot, _) if *t == Type::F64 => self.error(line, "`~` needs an integer, found f64"),
             ExprKind::Binary(_, l, r) => {
                 self.settle(l, t);
                 self.settle(r, t);
@@ -1116,7 +1165,7 @@ impl Checker {
             Some(t) => Some(t.clone()),
             None => None,
         }
-        .filter(|t| t.is_int());
+        .filter(|t| t.is_num());
         let mut replace: Option<ExprKind> = None;
 
         let ty = match &mut e.kind {
@@ -1128,6 +1177,16 @@ impl Checker {
                 }
                 None => Type::UntypedInt,
             },
+            ExprKind::Float(_) => Type::F64,
+            ExprKind::MapLit { key, val, items } => {
+                let t = Type::Map(Box::new(key.clone()), Box::new(val.clone()));
+                let ok = self.valid_type(&t, line, false);
+                for (k, v) in items.iter_mut() {
+                    self.expect_ty(k, key);
+                    self.expect_ty(v, val);
+                }
+                if ok { t } else { Type::Error }
+            }
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Duration(_) => Type::Duration,
             ExprKind::NewInbox { elem, size } => {
@@ -1144,7 +1203,7 @@ impl Checker {
                     if let StrPiece::Expr(x) = p {
                         let t = self.expr(x, None);
                         match self.untyped_to_i64(x, t) {
-                            t if t.is_int() || matches!(t, Type::Bool | Type::Str | Type::ErrorVal | Type::Duration | Type::Error) => {}
+                            t if t.is_num() || matches!(t, Type::Bool | Type::Str | Type::ErrorVal | Type::Duration | Type::Error) => {}
                             t if t.can_fail() => self.error(x.line, CAN_FAIL),
                             Type::Void => self.error(x.line, "this has no value to put in a string"),
                             t => self.error(x.line, format!("cannot put {t} in a string")),
@@ -1210,6 +1269,7 @@ impl Checker {
                             self.error(line, CAN_FAIL);
                             Type::Error
                         }
+                        Type::F64 => t,
                         t if !t.is_int() => {
                             self.error(line, format!("`-` needs a number, found {t}"));
                             Type::Error
@@ -1269,7 +1329,7 @@ impl Checker {
                     }
                 } else if op.is_arith() {
                     let lt = self.expr(l, int_want.as_ref());
-                    let rhint = if lt.is_int() { Some(lt.clone()) } else { int_want.clone() };
+                    let rhint = if lt.is_num() { Some(lt.clone()) } else { int_want.clone() };
                     let rt = self.expr(r, rhint.as_ref());
                     self.unify_numbers(op, l, &lt, r, &rt, line)
                 } else {
@@ -1317,7 +1377,8 @@ impl Checker {
                     Type::Str => Type::U8,
                     Type::Error => Type::Error,
                     t => {
-                        self.error(line, format!("can only index lists and str, found {t}"));
+                        let hint = if matches!(t, Type::Map(..)) { "; use `get`, which gives `| none`" } else { "" };
+                        self.error(line, format!("can only index lists and str, found {t}{hint}"));
                         Type::Error
                     }
                 }
@@ -1443,7 +1504,7 @@ impl Checker {
             if t == Type::UntypedInt {
                 saw_untyped = true;
             } else if elem.is_none() && t != Type::Error {
-                elem = Some(if saw_untyped && !t.is_int() { Type::I64 } else { t.clone() });
+                elem = Some(if saw_untyped && !t.is_num() { Type::I64 } else { t.clone() });
             }
             types.push(t);
         }
@@ -1454,7 +1515,7 @@ impl Checker {
         }
         for (it, t) in items.iter_mut().zip(types) {
             if t == Type::UntypedInt {
-                if et.is_int() {
+                if et.is_num() {
                     self.settle(it, &et);
                 } else {
                     self.error(it.line, format!("list items must all be {et}, found i64"));
@@ -1482,11 +1543,13 @@ impl Checker {
             self.error(line, CAN_FAIL);
             return Type::Error;
         }
+        let fine = |t: &Type| if op.is_bits() { t.is_int() } else { t.is_num() };
+        let kind = if op.is_bits() { "integers" } else { "numbers" };
         match (lt, rt) {
             (Type::Error, _) | (_, Type::Error) => Type::Error,
             (Type::UntypedInt, Type::UntypedInt) => Type::UntypedInt,
-            (Type::UntypedInt, t) | (t, Type::UntypedInt) if !t.is_int() => {
-                self.error(line, format!("`{sym}` needs numbers, found {t}"));
+            (Type::UntypedInt, t) | (t, Type::UntypedInt) if !fine(t) => {
+                self.error(line, format!("`{sym}` needs {kind}, found {t}"));
                 Type::Error
             }
             (Type::UntypedInt, t) => {
@@ -1497,12 +1560,12 @@ impl Checker {
                 self.settle(r, t);
                 t.clone()
             }
-            (a, _) if !a.is_int() => {
-                self.error(line, format!("`{sym}` needs numbers, found {a}"));
+            (a, _) if !fine(a) => {
+                self.error(line, format!("`{sym}` needs {kind}, found {a}"));
                 Type::Error
             }
-            (_, b) if !b.is_int() => {
-                self.error(line, format!("`{sym}` needs numbers, found {b}"));
+            (_, b) if !fine(b) => {
+                self.error(line, format!("`{sym}` needs {kind}, found {b}"));
                 Type::Error
             }
             (a, b) if a != b => {
@@ -1516,7 +1579,7 @@ impl Checker {
     fn compare(&mut self, op: BinOp, l: &mut Expr, r: &mut Expr, line: usize) -> Type {
         let sym = op.symbol();
         let lt = self.expr(l, None);
-        let rt = self.expr(r, if lt.is_int() { Some(&lt) } else { None });
+        let rt = self.expr(r, if lt.is_num() { Some(&lt) } else { None });
         if lt.can_fail() || rt.can_fail() {
             self.error(line, CAN_FAIL);
             return Type::Bool;
@@ -1525,7 +1588,7 @@ impl Checker {
             (Type::Error, _) | (_, Type::Error) => return Type::Bool,
             (Type::UntypedInt, Type::UntypedInt) => Type::I64,
             (Type::UntypedInt, t) | (t, Type::UntypedInt) => {
-                if !t.is_int() {
+                if !t.is_num() {
                     self.error(line, format!("mismatched types {lt} and {rt}"));
                     return Type::Bool;
                 }
@@ -1543,9 +1606,9 @@ impl Checker {
         if t == Type::Duration {
             return Type::Bool;
         }
-        if ordered && !t.is_int() {
+        if ordered && !t.is_num() {
             self.error(line, format!("`{sym}` needs numbers, found {t}"));
-        } else if !ordered && !(t.is_int() || t == Type::Bool || t == Type::Str) {
+        } else if !ordered && !(t.is_num() || t == Type::Bool || t == Type::Str) {
             let plain_union = match &t {
                 Type::Named(u) => self.unions.get(u).is_some_and(|vs| vs.iter().all(|v| v.fields.is_empty())),
                 _ => false,
@@ -1610,7 +1673,7 @@ impl Checker {
                     return sig.ret;
                 }
                 if let Some(t) = Type::from_name(&name) {
-                    if t.is_int() {
+                    if t.is_num() {
                         *res = CallRes::Convert;
                         return self.conversion(t, args, line);
                     }
@@ -1634,13 +1697,14 @@ impl Checker {
                         return Type::ErrorVal;
                     }
                     "checked" | "wrap" => {
+                        let checked = name == "checked";
+                        let fine = |t: &Type| if checked { t.is_num() } else { t.is_int() };
                         let hint = match want {
                             Some(Type::Maybe { inner, .. }) => Some((**inner).clone()),
                             Some(t) => Some(t.clone()),
                             None => None,
                         }
-                        .filter(|t| t.is_int());
-                        let checked = name == "checked";
+                        .filter(fine);
                         *res = CallRes::Builtin(if checked { Builtin::Checked } else { Builtin::Wrap });
                         let Some(a) = self.one_arg(&name, args, line) else { return Type::Error };
                         let t = self.expr(a, hint.as_ref());
@@ -1651,9 +1715,9 @@ impl Checker {
                         } else {
                             t
                         };
-                        if !t.is_int() {
+                        if !fine(&t) {
                             if t != Type::Error {
-                                self.error(line, format!("`{name}` needs integer math, found {t}"));
+                                self.error(line, format!("`{name}` needs {} math, found {t}", if checked { "number" } else { "integer" }));
                             }
                             return Type::Error;
                         }
@@ -1671,8 +1735,8 @@ impl Checker {
                         *res = CallRes::Builtin(Builtin::Len);
                         let Some(a) = self.one_arg("len", args, line) else { return Type::I64 };
                         match self.expr(a, None) {
-                            Type::List(_) | Type::Str | Type::Error => {}
-                            t => self.error(line, format!("`len` needs a list or str, found {t}")),
+                            Type::List(_) | Type::Map(..) | Type::Str | Type::Error => {}
+                            t => self.error(line, format!("`len` needs a list, map or str, found {t}")),
                         }
                         return Type::I64;
                     }
@@ -1753,7 +1817,7 @@ impl Checker {
             Type::UntypedInt => self.settle(arg, &to),
             Type::Error => {}
             t if t.can_fail() => self.error(line, CAN_FAIL),
-            t if !t.is_int() => self.error(line, format!("cannot convert {t} to {to}")),
+            t if !t.is_num() => self.error(line, format!("cannot convert {t} to {to}")),
             _ => {}
         }
         to
@@ -1874,6 +1938,24 @@ impl Checker {
             if let Some((op, n, ret)) = op {
                 *res = CallRes::Builtin(Builtin::Str(op));
                 let params = vec![Type::Str; n];
+                self.check_args(&format!("`{name}`"), &params, args, line);
+                return ret;
+            }
+        }
+        if let Type::Map(k, v) = &rt {
+            let (k, v) = ((**k).clone(), (**v).clone());
+            let op = match name {
+                "get" => Some((MapOp::Get, vec![k], Type::maybe(v, false, true))),
+                "get_or" => Some((MapOp::GetOr, vec![k, v.clone()], v)),
+                "set" => Some((MapOp::Set, vec![k, v], rt.clone())),
+                "remove" => Some((MapOp::Remove, vec![k], rt.clone())),
+                "has" => Some((MapOp::Has, vec![k], Type::Bool)),
+                "keys" => Some((MapOp::Keys, vec![], Type::List(Box::new(k)))),
+                "values" => Some((MapOp::Values, vec![], Type::List(Box::new(v)))),
+                _ => None,
+            };
+            if let Some((op, params, ret)) = op {
+                *res = CallRes::Builtin(Builtin::Map(op));
                 self.check_args(&format!("`{name}`"), &params, args, line);
                 return ret;
             }

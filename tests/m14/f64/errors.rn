@@ -1,0 +1,12 @@
+import std.io
+
+rn main {
+    i64 n = 1
+    f64 x = 1.5
+    io.out("${x + n}")          # error: mismatched types f64 and i64
+    i64 a = 1.5                 # error: expected i64, found f64
+    io.out("${x & 1}")          # error: `&` needs integers, found f64
+    io.out("${x + (1 << 2)}")   # error: `<<` needs integers, found f64
+    f64 big = 9007199254740993  # error: can't be held exactly by f64
+    io.out("${wrap(x * 2)} $a $big")    # error: `wrap` needs integer math, found f64
+}

@@ -869,6 +869,7 @@ rt_error rt_arith_error(int code) {
     case 1: return (rt_error){RT_STR("overflow", 8)};
     case 2: return (rt_error){RT_STR("division by zero", 16)};
     case 3: return (rt_error){RT_STR("negative exponent", 17)};
+    case 4: return (rt_error){RT_STR("the result is not a number", 26)};
     default: return (rt_error){RT_STR("", 0)};
     }
 }
@@ -1697,3 +1698,5 @@ void *rt_list_push(void *ptr, int64_t len, int64_t cap, int64_t elem, int64_t *n
 
 #include "net.inc"
 #include "json.inc"
+#include "float.inc"
+#include "map.inc"

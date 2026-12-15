@@ -1,0 +1,29 @@
+# expect-output:
+# 12.5 3.0 2
+# {"price":12.5,"rates":{"eur":0.92,"usd":1.0},"big":1e300}
+# rates.x: expected f64, found a string (line 1, column 35)
+# field "a" is given twice (line 1, column 12)
+# this number does not fit in f64 (line 1, column 1)
+import std.io
+import std.json
+
+type Quote {
+    f64 price
+    map[str, f64] rates
+    f64 big = 1e300
+}
+
+rn main <- void | error {
+    q = json.parse[Quote]("{\"price\": 12.50, \"rates\": {\"eur\": 0.92, \"usd\": 1}}")?
+    io.out("${q.price} ${json.parse[f64]("3")?} ${len(q.rates)}")
+    io.out(json.text(q))
+    json.parse[Quote]("{\"price\": 1, \"rates\": {\"y\":1,\"x\": \"1\"}}") catch (e) {
+        io.out("$e")
+    }
+    json.parse[map[str, i64]]("{\"a\":1,\"a\":2}") catch (e) {
+        io.out("$e")
+    }
+    json.parse[f64]("1e999") catch (e) {
+        io.out("$e")
+    }
+}

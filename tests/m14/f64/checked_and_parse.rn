@@ -1,0 +1,25 @@
+# expect-output:
+# division by zero
+# overflow
+# not a number: "1.2.3"
+# not a number: "nan"
+# "1e999" does not fit in f64
+# -1500.0
+import std.io
+
+rn main {
+    z = 0.0
+    checked(1 / z) catch (e) {
+        io.out("$e")
+    }
+    checked(i32(1e10 + z)) catch (e) {
+        io.out("$e")
+    }
+    for s in ["1.2.3", "nan", "1e999", " -1.5e3 "] {
+        v = f64(s) catch (e) {
+            io.out("$e")
+            continue
+        }
+        io.out("$v")
+    }
+}

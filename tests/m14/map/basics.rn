@@ -1,0 +1,47 @@
+# expect-output:
+# 2 1 none true false 0
+# old still 1, has c false
+# a=1 b=2 c=3
+# b=2 c=3 a=9
+# c=3 a=9 count 2
+# bac 123
+# 7:x 300:y
+import std.io
+
+rn show(map[str, i64] m) <- str {
+    mut s = ""
+    for k, v in m {
+        s = "$s$k=$v "
+    }
+    return s.trim()
+}
+
+rn main {
+    a = map[str, i64]("a": 1, "b": 2)
+    b = a.set("c", 3)
+    match a.get("z") {
+        i64 v -> io.out("$v")
+        none  -> io.out("${len(a)} ${a.get_or("a", 0)} none ${a.has("b")} ${a.has("c")} ${a.get_or("q", 0)}")
+    }
+    c = b.set("a", 9)
+    io.out("old still ${a.get_or("a", 0)}, has c ${a.has("c")}")
+    io.out(show(b))
+    io.out(show(c))
+    d = c.remove("b").remove("nope")
+    io.out("${show(d)} count ${len(d)}")
+    mut keys = ""
+    for k in map[str, i64]("b": 1, "a": 2, "c": 3).keys() {
+        keys = "$keys$k"
+    }
+    mut sum = ""
+    for v in map[str, i64]("b": 1, "a": 2, "c": 3).values() {
+        sum = "$sum$v"
+    }
+    io.out("$keys $sum")
+    byid = map[u16, str](7: "x").set(300, "y")
+    mut s = ""
+    for id, name in byid {
+        s = "$s$id:$name "
+    }
+    io.out(s.trim())
+}

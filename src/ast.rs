@@ -12,6 +12,7 @@ pub enum Type {
     U16,
     U32,
     U64,
+    F64,
     Bool,
     Str,
     Void,
@@ -29,6 +30,8 @@ pub enum Type {
     Func(Vec<Type>, Box<Type>, Vec<Cap>),
     /// `inbox[T]`
     Inbox(Box<Type>),
+    /// `map[K, V]`; keys are `str` or integers
+    Map(Box<Type>, Box<Type>),
     /// `duration`
     Duration,
     /// A socket: `net.Conn`, `net.Listener`, `net.Udp`
@@ -53,6 +56,7 @@ impl Type {
             "u16" => Type::U16,
             "u32" => Type::U32,
             "u64" => Type::U64,
+            "f64" => Type::F64,
             "bool" => Type::Bool,
             "str" => Type::Str,
             "void" => Type::Void,
@@ -76,6 +80,10 @@ impl Type {
             self,
             Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::U8 | Type::U16 | Type::U32 | Type::U64
         )
+    }
+
+    pub fn is_num(&self) -> bool {
+        self.is_int() || *self == Type::F64
     }
 
     pub fn is_signed(&self) -> bool {
@@ -120,6 +128,7 @@ impl Type {
             Type::U16 => "u16",
             Type::U32 => "u32",
             Type::U64 => "u64",
+            Type::F64 => "f64",
             _ => "i64",
         }
     }
@@ -146,6 +155,7 @@ impl fmt::Display for Type {
             Type::Named(n) => f.write_str(n),
             Type::List(t) => write!(f, "[]{t}"),
             Type::Inbox(t) => write!(f, "inbox[{t}]"),
+            Type::Map(k, v) => write!(f, "map[{k}, {v}]"),
             Type::Duration => f.write_str("duration"),
             Type::Handle(h) => write!(f, "net.{h:?}"),
             Type::Func(ps, r, caps) => {
@@ -456,7 +466,8 @@ pub enum StmtKind {
     Expr(Expr),
     Return(Option<Expr>),
     If { cond: Expr, then: Block, els: Option<Block> },
-    For { var: String, iter: Iter, body: Block, var_ty: Type },
+    /// `for x in ...`, or `for k, v in map` (`val` is the second name).
+    For { var: String, val: Option<(String, Type)>, iter: Iter, body: Block, var_ty: Type },
     /// `for { }`: loops until `return` or `break`. The flag is set by the
     /// checker when a `break` leaves this loop.
     Forever(Block, bool),
@@ -657,6 +668,18 @@ pub enum Builtin {
     ListPush,
     ListConcat,
     JsonText,
+    Map(MapOp),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MapOp {
+    Get,
+    GetOr,
+    Set,
+    Remove,
+    Has,
+    Keys,
+    Values,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -734,7 +757,10 @@ pub struct Closure {
 #[derive(Debug)]
 pub enum ExprKind {
     Int(u128),
+    Float(f64),
     Duration(i64),
+    /// `map[K, V](key: value, ...)`
+    MapLit { key: Type, val: Type, items: Vec<(Expr, Expr)> },
     /// `inbox[T](size: n)`
     NewInbox { elem: Type, size: Box<Expr> },
     Bool(bool),

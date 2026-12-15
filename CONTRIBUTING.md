@@ -46,7 +46,7 @@ Changes to `runtime/rt.c` should pass the suite at several thread counts
 (`ROUTINE_THREADS=1`, `2`, `8`, `32`) and, ideally, under ThreadSanitizer:
 
 ```
-cc -g -O1 -std=c11 -pthread -fsanitize=thread -I runtime build/tests/<test>.c runtime/rt.c -o /tmp/t && /tmp/t
+cc -g -O1 -std=c11 -pthread -fsanitize=thread -I runtime build/tests/<test>.c runtime/rt.c -lm -o /tmp/t && /tmp/t
 ```
 
 ## License

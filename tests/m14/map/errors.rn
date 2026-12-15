@@ -1,0 +1,16 @@
+import std.io
+
+rn main {
+    m = map[str, i64]("a": 1)
+    io.out("${m["a"]}")             # error: use `get`, which gives `| none`
+    for k in m {                    # error: a map needs two names
+        io.out(k)
+    }
+    for a, b in [1, 2] {            # error: two names are only for maps
+        io.out("$a $b")
+    }
+    x = m.set(1, 2)                 # error: expected str, found i64
+    y = map[bool, i64]()            # error: map keys must be str or integers
+    z = map[str, i64 | none]()      # error: map values can't be `| none`
+    io.out("${len(x)}${len(y)}${len(z)}")
+}

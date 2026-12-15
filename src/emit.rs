@@ -92,6 +92,7 @@ fn mangle(t: &Type) -> String {
         }
         Type::Func(..) => "fn".into(),
         Type::Inbox(el) => format!("I{}", mangle(el)),
+        Type::Map(k, v) => format!("P{}_{}", mangle(k), mangle(v)),
         Type::Duration => "dur".into(),
         t => t.int_name().into(),
     }
@@ -104,11 +105,25 @@ fn i128_lit(v: i128) -> String {
 
 /// Does a value of this type hold no pointers, so plain assignment is enough?
 fn is_flat(t: &Type) -> bool {
-    matches!(t, Type::Bool | Type::Duration | Type::Inbox(_)) || t.is_int()
+    matches!(t, Type::Bool | Type::Duration | Type::Inbox(_)) || t.is_num()
+}
+
+/// The runtime's form of a map key: integers travel in the length field.
+fn map_key(t: &Type, atom: &str) -> String {
+    if *t == Type::Str { atom.to_string() } else { format!("rt_int_key((int64_t){atom})") }
+}
+
+/// The key of entry `i` of map `m`.
+fn map_key_at(t: &Type, m: &str, i: &str) -> String {
+    let k = format!("rt_map_key({m}, {i})");
+    if *t == Type::Str { k } else { format!("({}){k}.len", ctype_simple(t)) }
 }
 
 /// A C literal of integer type `t`.
 fn c_int(v: i128, t: &Type) -> String {
+    if *t == Type::F64 {
+        return format!("((double){v}LL)");
+    }
     if t.is_signed() {
         if v == i64::MIN as i128 {
             return "INT64_MIN".into();
@@ -134,6 +149,8 @@ fn ctype_simple(t: &Type) -> &'static str {
         Type::ErrorVal => "rt_error",
         Type::Func(..) => "rt_fn",
         Type::Inbox(_) => "rt_inbox *",
+        Type::Map(..) => "rt_map",
+        Type::F64 => "double",
         _ => "int64_t",
     }
 }
@@ -488,7 +505,7 @@ impl<'a> Emitter<'a> {
                 }
                 self.line("}");
             }
-            StmtKind::For { var, iter, body, var_ty } => {
+            StmtKind::For { var, val, iter, body, var_ty } => {
                 let c = self.ct(var_ty);
                 let (brk, cont) = (self.fresh("brk"), self.fresh("cont"));
                 match iter {
@@ -530,6 +547,23 @@ impl<'a> Emitter<'a> {
                         self.loops.pop();
                         self.loop_end(&brk, &cont);
                         return;
+                    }
+                    Iter::Expr(map) if matches!(map.ty, Type::Map(..)) => {
+                        let a = self.expr(map);
+                        let (m, i) = (self.fresh("map"), self.fresh("i"));
+                        self.line("{");
+                        self.indent += 1;
+                        self.line(&format!("rt_map {m} = {a};"));
+                        self.line(&format!("for (int64_t {i} = rt_map_next({m}, 0); {i} >= 0; {i} = rt_map_next({m}, {i} + 1)) {{"));
+                        self.indent += 1;
+                        self.line("rt_check_cancel();");
+                        self.line(&format!("{c} v_{var} = {};", map_key_at(var_ty, &m, &i)));
+                        if let Some((name, vt)) = val.as_ref().filter(|v| v.0 != "_") {
+                            let vc = self.ct(vt);
+                            self.line(&format!("{vc} v_{name} = *({vc} *)rt_map_val({m}, {i});"));
+                        }
+                        self.line("{");
+                        self.indent += 1;
                     }
                     Iter::Expr(list) => {
                         let a = self.expr(list);
@@ -817,7 +851,7 @@ impl<'a> Emitter<'a> {
             Type::Func(..) => format!("rt_fn_copy({atom})"),
             // Not a copy: ownership of the socket moves along with the value.
             Type::Handle(_) => format!("rt_sock_adopt({atom})"),
-            Type::Named(_) | Type::List(_) | Type::Maybe { .. } => {
+            Type::Named(_) | Type::List(_) | Type::Map(..) | Type::Maybe { .. } => {
                 let f = self.copy_fn(&t);
                 format!("{f}({atom})")
             }
@@ -840,6 +874,19 @@ impl<'a> Emitter<'a> {
                 write!(
                     body,
                     "    {c} r;\n    r.cap = 0;\n    r.len = v.len;\n    r.ptr = rt_alloc(v.len * (int64_t)sizeof({ec}));\n    for (int64_t i = 0; i < v.len; i++) r.ptr[i] = {item};\n    return r;\n"
+                )
+                .unwrap();
+            }
+            Type::Map(k, val) => {
+                let vc = self.ct(val);
+                let key = match **k {
+                    Type::Str => "rt_str_copy(rt_map_key(v, i))",
+                    _ => "rt_map_key(v, i)",
+                };
+                let item = self.copy_value(val, &format!("(*({vc} *)rt_map_val(v, i))"));
+                write!(
+                    body,
+                    "    rt_map r = rt_map_sized(v.count, sizeof({vc}));\n    for (int64_t i = rt_map_next(v, 0); i >= 0; i = rt_map_next(v, i + 1)) {{\n        {vc} x = {item};\n        r = rt_map_put(r, {key}, &x, sizeof x);\n    }}\n    return r;\n"
                 )
                 .unwrap();
             }
@@ -1206,6 +1253,7 @@ impl<'a> Emitter<'a> {
             Type::ErrorVal => format!("{atom}.msg"),
             Type::Bool => format!("rt_str_from_bool({atom})"),
             Type::Duration => format!("rt_str_from_duration({atom})"),
+            Type::F64 => format!("rt_str_from_f64({atom})"),
             t if t.is_signed() || *t == Type::UntypedInt => format!("rt_str_from_i64((int64_t){atom})"),
             _ => format!("rt_str_from_u64((uint64_t){atom})"),
         }
@@ -1247,6 +1295,7 @@ impl<'a> Emitter<'a> {
         let call = match self.mode.clone() {
             Mode::Crash => format!("rt_{f}_{n}({args}, {line})"),
             Mode::Checked(flag) => format!("rt_c{f}_{n}({args}, &{flag})"),
+            Mode::Wrap if *ty == Type::F64 => format!("rt_{f}_{n}({args}, {line})"),
             Mode::Wrap => format!("rt_w{f}_{n}({args}, {line})"),
         };
         self.temp(ty, call)
@@ -1255,6 +1304,18 @@ impl<'a> Emitter<'a> {
     fn convert(&mut self, a: String, from: &Type, to: &Type, line: usize) -> String {
         if from == to {
             return a;
+        }
+        if *to == Type::F64 {
+            return self.temp(to, format!("(double){a}"));
+        }
+        if *from == Type::F64 {
+            let ((lo, hi), c) = (to.range(), ctype_simple(to));
+            let bounds = format!("{}, {}", i128_lit(lo), i128_lit(hi));
+            let call = match self.mode.clone() {
+                Mode::Checked(flag) => format!("({c})rt_cf64_to_int({a}, {bounds}, &{flag})"),
+                _ => format!("({c})rt_f64_to_int({a}, {bounds}, {line})"),
+            };
+            return self.temp(to, call);
         }
         let (f, t) = (ctype_simple(from), ctype_simple(to));
         let (fnm, tnm) = (from.int_name(), to.int_name());
@@ -1426,6 +1487,16 @@ impl<'a> Emitter<'a> {
         let line = e.line;
         match &e.kind {
             ExprKind::Int(v) => c_int(*v as i128, &ty),
+            ExprKind::Float(v) => format!("{v:?}"),
+            ExprKind::MapLit { key, val, items } => {
+                let m = self.temp(&ty, "(rt_map){0}".to_string());
+                let vc = self.ct(val);
+                for (k, v) in items {
+                    let (k, v) = (self.expr(k), self.expr(v));
+                    self.line(&format!("{m} = rt_map_put({m}, {}, &({vc}[1]){{{v}}}[0], sizeof({vc}));", map_key(key, &k)));
+                }
+                m
+            }
             ExprKind::Duration(ns) => format!("((int64_t){ns}LL)"),
             ExprKind::NewInbox { size, .. } => {
                 let n = self.expr(size);
@@ -1555,6 +1626,45 @@ impl<'a> Emitter<'a> {
                             atoms.push((a, concrete(&x.value.ty)));
                         }
                         self.rt_call(name, *caps, &atoms, &ty, line)
+                    }
+                    CallRes::Builtin(Builtin::Map(op)) => {
+                        let Type::Map(kt, vt) = concrete(&recv.ty) else { unreachable!() };
+                        let m = self.expr(recv);
+                        let m = self.temp(&recv.ty, m);
+                        let a: Vec<String> = args.iter().map(|x| self.expr(&x.value)).collect();
+                        let key = a.first().map(|k| map_key(&kt, k)).unwrap_or_default();
+                        let (vc, c) = (self.ct(&vt), self.ct(&ty));
+                        match op {
+                            MapOp::Has => self.temp(&ty, format!("(rt_map_find({m}, {key}) != NULL)")),
+                            MapOp::Set => self.temp(&ty, format!("rt_map_put({m}, {key}, &({vc}[1]){{{}}}[0], sizeof({vc}))", a[1])),
+                            MapOp::Remove => self.temp(&ty, format!("rt_map_put({m}, {key}, NULL, sizeof({vc}))")),
+                            MapOp::Get => {
+                                let (p, r) = (self.fresh("p"), self.fresh("r"));
+                                self.line(&format!("{vc} *{p} = rt_map_find({m}, {key});"));
+                                self.line(&format!("{c} {r} = {{.tag = 2}};"));
+                                self.line(&format!("if ({p}) {r} = ({c}){{.tag = 0, .val = *{p}}};"));
+                                r
+                            }
+                            MapOp::GetOr => {
+                                let p = self.fresh("p");
+                                self.line(&format!("{vc} *{p} = rt_map_find({m}, {key});"));
+                                let r = self.temp(&ty, a[1].clone());
+                                self.line(&format!("if ({p}) {r} = *{p};"));
+                                r
+                            }
+                            MapOp::Keys | MapOp::Values => {
+                                let Type::List(el) = &ty else { unreachable!() };
+                                let (ec, p, n, i) = (self.ct(el), self.fresh("p"), self.fresh("n"), self.fresh("i"));
+                                let item = match op {
+                                    MapOp::Keys => map_key_at(&kt, &m, &i),
+                                    _ => format!("*({vc} *)rt_map_val({m}, {i})"),
+                                };
+                                self.line(&format!("{ec} *{p} = rt_alloc({m}.count * (int64_t)sizeof({ec}));"));
+                                self.line(&format!("int64_t {n} = 0;"));
+                                self.line(&format!("for (int64_t {i} = rt_map_next({m}, 0); {i} >= 0; {i} = rt_map_next({m}, {i} + 1)) {p}[{n}++] = {item};"));
+                                self.temp(&ty, format!("({c}){{{p}, {n}}}"))
+                            }
+                        }
                     }
                     CallRes::Builtin(Builtin::JsonText) => {
                         let a = self.expr(&args[0].value);
@@ -1872,6 +1982,26 @@ impl<'a> Emitter<'a> {
         match t {
             Type::Bool => self.line("return rt_json_bool(p, out);"),
             Type::Str => self.line("return rt_json_str(p, out);"),
+            Type::F64 => self.line("return rt_json_f64(p, out);"),
+            Type::Map(_, v) => {
+                let (vc, f) = (self.ct(v), self.json_fn(v, true));
+                self.line("rt_map m = {0};");
+                self.line("rt_str key;");
+                self.line("int more, first = 1;");
+                self.line("if (rt_json_open(p, '{')) return 1;");
+                self.line("while ((more = rt_json_more(p, '}', first)) == 1) {");
+                self.line(&format!("    {vc} v;"));
+                self.line("    memset(&v, 0, sizeof v);");
+                self.line("    first = 0;");
+                self.line("    if (rt_json_key(p, &key)) return 1;");
+                self.line("    if (rt_map_find(m, key)) return rt_json_twice(p, key);");
+                self.line(&format!("    if ({f}(p, &v)) return rt_json_in_field(p, key);"));
+                self.line("    m = rt_map_put(m, key, &v, sizeof v);");
+                self.line("}");
+                self.line("if (more < 0) return 1;");
+                self.line("*out = m;");
+                self.line("return 0;");
+            }
             Type::List(el) => {
                 let (ec, f) = (self.ct(el), self.json_fn(el, true));
                 self.line(&format!("{ec} *items = NULL;"));
@@ -1969,6 +2099,19 @@ impl<'a> Emitter<'a> {
         match t {
             Type::Bool => self.line("rt_jbuf_add(b, rt_str_from_bool(v));"),
             Type::Str => self.line("rt_jbuf_quote(b, v);"),
+            Type::F64 => self.line("rt_jbuf_add(b, rt_str_from_f64(v));"),
+            Type::Map(_, el) => {
+                let (vc, f) = (self.ct(el), self.json_fn(el, false));
+                self.line("int more = 0;");
+                self.line("rt_jbuf_add(b, RT_STR(\"{\", 1));");
+                self.line("for (int64_t i = rt_map_next(v, 0); i >= 0; i = rt_map_next(v, i + 1)) {");
+                self.line("    if (more++) rt_jbuf_add(b, RT_STR(\",\", 1));");
+                self.line("    rt_jbuf_quote(b, rt_map_key(v, i));");
+                self.line("    rt_jbuf_add(b, RT_STR(\":\", 1));");
+                self.line(&format!("    {f}(b, *({vc} *)rt_map_val(v, i));"));
+                self.line("}");
+                self.line("rt_jbuf_add(b, RT_STR(\"}\", 1));");
+            }
             Type::List(el) => {
                 let f = self.json_fn(el, false);
                 self.line("rt_jbuf_add(b, RT_STR(\"[\", 1));");
@@ -2129,7 +2272,7 @@ impl<'a> Emitter<'a> {
     fn holds_socket(&self, t: &Type, seen: &mut HashSet<String>) -> bool {
         match t {
             Type::Handle(_) | Type::Func(..) => true,
-            Type::List(x) | Type::Maybe { inner: x, .. } => self.holds_socket(x, seen),
+            Type::Map(_, x) | Type::List(x) | Type::Maybe { inner: x, .. } => self.holds_socket(x, seen),
             Type::Named(n) => {
                 if !seen.insert(n.clone()) {
                     return false;
@@ -2166,6 +2309,12 @@ impl<'a> Emitter<'a> {
                 let a = self.expr(&args[0].value);
                 if from == Type::Str {
                     let Type::Maybe { inner, .. } = &ty else { unreachable!() };
+                    if **inner == Type::F64 {
+                        let (v, e, f, rc) = (self.fresh("v"), self.fresh("e"), self.fresh("f"), self.ct(&ty));
+                        self.line(&format!("double {v} = 0; rt_error {e} = {{{{0}}}};"));
+                        self.line(&format!("int {f} = rt_parse_f64({a}, &{v}, &{e});"));
+                        return self.temp(&ty, format!("({rc}){{.tag = {f}, .val = {v}, .err = {e}}}"));
+                    }
                     let (lo, hi) = inner.range();
                     let (v, e, f) = (self.fresh("v"), self.fresh("e"), self.fresh("f"));
                     let (rc, ic) = (self.ct(&ty), self.ct(inner));
@@ -2209,7 +2358,7 @@ impl<'a> Emitter<'a> {
             }
             CallRes::Builtin(Builtin::Len) => {
                 let a = self.expr(&args[0].value);
-                format!("{a}.len")
+                if matches!(args[0].value.ty, Type::Map(..)) { format!("{a}.count") } else { format!("{a}.len") }
             }
             CallRes::Builtin(b @ (Builtin::Checked | Builtin::Wrap)) => {
                 if *b == Builtin::Wrap {

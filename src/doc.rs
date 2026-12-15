@@ -243,6 +243,10 @@ fn walk_expr(e: &Expr, f: &mut Facts) {
             ClosureBody::Expr(x) => walk_expr(x, f),
             ClosureBody::Block(b) => walk_block(b, f),
         },
+        ExprKind::MapLit { items, .. } => items.iter().for_each(|(k, v)| {
+            walk_expr(k, f);
+            walk_expr(v, f);
+        }),
         ExprKind::NewInbox { size, .. } => walk_expr(size, f),
         ExprKind::Slice(b, lo, hi) => {
             walk_expr(b, f);

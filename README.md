@@ -54,11 +54,13 @@ See [tests/README.md](tests/README.md).
 | 10 | HTTPS with `net.fetch`, `continue`/`break` in `catch` | Done (8 tests, plus `tests/net/run.sh`) |
 | 11 | `std.net` in layers: DNS, TCP, UDP, TLS, full HTTP requests; `net.listen` capability | Done (18 tests) |
 | 12 | `std.json`: parse into your own types, write them back | Done (13 tests) |
+| 13 | Steady memory in long-running loops; language server | Done (1 test, plus unit tests) |
+| 14 | `f64` and `map[K, V]`, also in JSON | Done (16 tests) |
 
 ## Editors
 
 Colors, errors as you type, hover and completion for Neovim, VS Code and any
-other LSP editor: see [editors/README.md](editors/README.md).
+other LSP editor, and compiler feedback for OpenCode's agent: see [editors/README.md](editors/README.md).
 
 ## Runtime settings
 
@@ -77,6 +79,7 @@ Needs Rust (1.85+) and a C compiler (`cc`; override with `ROUTINE_CC`).
 ```
 cargo build
 cargo run -- test           # run the language tests
+cargo run -- check hello.rn # report errors without building
 cargo run -- run hello.rn   # compile and run a program
 cargo run -- run examples/github.rn            # call a JSON API
 cargo run -- run examples/netcheck.rn          # check a host layer by layer
@@ -96,6 +99,7 @@ Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtim
 | `src/testrun.rs` | `routine test` |
 | `src/netlib.rs`, `runtime/net.inc` | `std.net` |
 | `runtime/json.inc` | `std.json` |
+| `runtime/float.inc`, `runtime/map.inc` | `f64`, `map` |
 | `runtime/` | Scheduler, per-routine memory, crashes, checked arithmetic, strings, I/O |
 
 ## License

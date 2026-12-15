@@ -88,7 +88,7 @@ pub fn build(file: &Path, out_dir: &Path) -> Result<PathBuf, BuildFailure> {
     }
     // dlopen lives in libdl on older Linux systems (and is harmless elsewhere).
     if cfg!(target_os = "linux") {
-        cc.arg("-ldl");
+        cc.arg("-ldl").arg("-lm");
     }
     cc.arg("-o").arg(&bin_path);
 

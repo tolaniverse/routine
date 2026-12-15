@@ -1,0 +1,23 @@
+# expect-output:
+# ada: 2 tags, kids 1
+import std.io
+
+type Node {
+    []str tags
+    map[str, Node] kids
+}
+
+rn build <- map[str, Node] {
+    leaf = Node(tags: [], kids: map[str, Node]())
+    n = "ada"
+    return map[str, Node](n: Node(tags: ["$n-1", "$n-2"], kids: map[str, Node]("x": leaf)))
+}
+
+rn main {
+    spawn {
+        m = build()
+    }
+    for name, node in m {
+        io.out("$name: ${len(node.tags)} tags, kids ${len(node.kids)}")
+    }
+}

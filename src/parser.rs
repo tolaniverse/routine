@@ -40,6 +40,7 @@ fn describe(t: &Tok) -> String {
     let s = match t {
         Tok::Ident(n) => return format!("`{n}`"),
         Tok::Int(v) => return format!("`{v}`"),
+        Tok::Float(v) => return format!("`{v}`"),
         Tok::Duration(_) => return "a duration".into(),
         Tok::Str(_) => return "a string".into(),
         Tok::Kw(k) => return format!("`{}`", format!("{k:?}").to_lowercase()),
@@ -282,9 +283,24 @@ impl Parser {
         }
     }
 
+    /// `map[K, V]`, at the word `map`.
+    fn map_types(&mut self) -> PResult<(Type, Type)> {
+        self.bump();
+        self.expect(Tok::LBracket, "`[` in `map[K, V]`")?;
+        let k = self.parse_type()?;
+        self.expect(Tok::Comma, "`,` in `map[K, V]`")?;
+        let v = self.parse_type()?;
+        self.expect(Tok::RBracket, "`]`")?;
+        Ok((k, v))
+    }
+
     fn base_type(&mut self) -> PResult<Type> {
         let line = self.line();
         match self.peek().clone() {
+            Tok::Ident(n) if n == "map" => {
+                let (k, v) = self.map_types()?;
+                Ok(Type::Map(Box::new(k), Box::new(v)))
+            }
             Tok::Ident(n) if self.peek_at(1) == &Tok::Dot => {
                 self.bump();
                 self.bump();
@@ -295,7 +311,7 @@ impl Parser {
                 self.bump();
                 match Type::from_name(&n) {
                     Some(t) => Ok(t),
-                    None if n == "f32" || n == "f64" => err(line, "decimal numbers are not supported yet"),
+                    None if n == "f32" => err(line, "there is no `f32`; use `f64`"),
                     None => Ok(Type::Named(n)),
                 }
             }
@@ -368,10 +384,12 @@ impl Parser {
             Tok::Ident(_) if self.peek_at(1) == &Tok::Dot => {
                 matches!(self.peek_at(2), Tok::Ident(_)) && matches!(self.peek_at(3), Tok::Ident(_) | Tok::Pipe)
             }
-            Tok::Ident(_) => matches!(self.peek_at(1), Tok::Ident(_) | Tok::Pipe),
+            Tok::Ident(_) if matches!(self.peek_at(1), Tok::Ident(_) | Tok::Pipe) => true,
             Tok::LBracket => self.peek_at(1) == &Tok::RBracket,
             Tok::Kw(Kw::Rn) => true,
-            Tok::Kw(Kw::Inbox) => {
+            Tok::Ident(n) if n != "map" && self.peek_at(1) == &Tok::LBracket => false,
+            Tok::Ident(_) if self.peek_at(1) != &Tok::LBracket => false,
+            Tok::Kw(Kw::Inbox) | Tok::Ident(_) => {
                 // `inbox[T] name = ...` declares; `inbox[T](...)` is a value.
                 let mut depth = 0;
                 let mut i = 1;
@@ -381,7 +399,7 @@ impl Parser {
                         Tok::RBracket => {
                             depth -= 1;
                             if depth == 0 {
-                                return matches!(self.peek_at(i + 1), Tok::Ident(_));
+                                return matches!(self.peek_at(i + 1), Tok::Ident(_) | Tok::Pipe);
                             }
                         }
                         Tok::Eof | Tok::Newline => return false,
@@ -520,6 +538,11 @@ impl Parser {
             Tok::Kw(Kw::For) => {
                 self.bump();
                 let var = self.ident("a loop variable")?;
+                let val = if self.eat(&Tok::Comma) {
+                    Some((self.ident("a second loop variable")?, Type::Unknown))
+                } else {
+                    None
+                };
                 self.expect(Tok::Kw(Kw::In), "`in`")?;
                 let first = self.expr()?;
                 let iter = if self.eat(&Tok::DotDot) {
@@ -528,7 +551,7 @@ impl Parser {
                     Iter::Expr(first)
                 };
                 let body = self.block()?;
-                StmtKind::For { var, iter, body, var_ty: Type::Unknown }
+                StmtKind::For { var, val, iter, body, var_ty: Type::Unknown }
             }
             Tok::Kw(Kw::Mut) => {
                 self.bump();
@@ -1070,6 +1093,25 @@ impl Parser {
             Tok::Int(v) => {
                 self.bump();
                 Ok(Expr::new(ExprKind::Int(v), line))
+            }
+            Tok::Float(v) => {
+                self.bump();
+                Ok(Expr::new(ExprKind::Float(v), line))
+            }
+            Tok::Ident(n) if n == "map" && self.peek_at(1) == &Tok::LBracket => {
+                let (key, val) = self.map_types()?;
+                self.expect(Tok::LParen, "`(`, as in `map[K, V]()`")?;
+                let mut items = Vec::new();
+                while !self.eat(&Tok::RParen) {
+                    let k = self.expr()?;
+                    self.expect(Tok::Colon, "`:` between key and value")?;
+                    items.push((k, self.expr()?));
+                    if !self.eat(&Tok::Comma) {
+                        self.expect(Tok::RParen, "`)`")?;
+                        break;
+                    }
+                }
+                Ok(Expr::new(ExprKind::MapLit { key, val, items }, line))
             }
             Tok::Duration(ns) => {
                 self.bump();

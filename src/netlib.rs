@@ -142,6 +142,12 @@ pub fn method(recv: &Type, name: &str) -> Option<Op> {
         (Type::List(el), "get") if **el == named("Header") => {
             op("rt_headers_get", vec![Str], Type::maybe(Str, false, true), none)
         }
+        (Type::F64, "round") => op("rt_f64_round", vec![], Type::F64, none),
+        (Type::F64, "floor") => op("rt_f64_floor", vec![], Type::F64, none),
+        (Type::F64, "ceil") => op("rt_f64_ceil", vec![], Type::F64, none),
+        (Type::F64, "abs") => op("rt_f64_abs", vec![], Type::F64, none),
+        (Type::F64, "sqrt") => op("rt_f64_sqrt", vec![], Type::F64, none),
+        (Type::F64, "fixed") => op("rt_f64_fixed", vec![I64], Str, none),
         (Duration, "ms") => op("rt_duration_ms", vec![], I64, none),
         (Duration, "us") => op("rt_duration_us", vec![], I64, none),
         _ => None,

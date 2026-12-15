@@ -4,6 +4,7 @@
 
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -539,5 +540,71 @@ RT_INT_OPS(uint8_t, u8, 0, 0)
 RT_INT_OPS(uint16_t, u16, 0, 0)
 RT_INT_OPS(uint32_t, u32, 0, 0)
 RT_INT_OPS(uint64_t, u64, 0, 0)
+
+/* f64 is always a finite number: anything else crashes, or fails inside
+ * checked(...). Codes as in rt_arith_error. */
+static inline int rt_f64_bad(double r) {
+    return isfinite(r) ? 0 : isnan(r) ? 4 : 1;
+}
+_Noreturn void rt_f64_crash(int code, int line);
+#define RT_F64_OP(N, EXPR, ZERO)                                        \
+    static inline double rt_##N##_f64(double a, double b, int line) {   \
+        double r = EXPR;                                                \
+        int bad = (ZERO) && b == 0 ? 2 : rt_f64_bad(r);                 \
+        if (bad) rt_f64_crash(bad, line);                               \
+        return r;                                                       \
+    }                                                                   \
+    static inline double rt_c##N##_f64(double a, double b, int *f) {    \
+        double r = EXPR;                                                \
+        int bad = (ZERO) && b == 0 ? 2 : rt_f64_bad(r);                 \
+        if (!bad) return r;                                             \
+        RT_FAIL(f, bad);                                                \
+        return 0;                                                       \
+    }
+RT_F64_OP(add, a + b, 0)
+RT_F64_OP(sub, a - b, 0)
+RT_F64_OP(mul, a * b, 0)
+RT_F64_OP(div, a / b, 1)
+RT_F64_OP(mod, fmod(a, b), 1)
+RT_F64_OP(pow, pow(a, b), 0)
+static inline double rt_neg_f64(double a, int line) {
+    (void)line;
+    return -a;
+}
+static inline double rt_cneg_f64(double a, int *f) {
+    (void)f;
+    return -a;
+}
+/* Drops the decimals; overflow if it doesn't fit lo..hi. */
+__int128 rt_f64_to_int(double a, __int128 lo, __int128 hi, int line);
+__int128 rt_cf64_to_int(double a, __int128 lo, __int128 hi, int *f);
+int rt_parse_f64(rt_str s, double *out, rt_error *err);
+/* The shortest text that reads back as the same number. */
+rt_str rt_str_from_f64(double v);
+int rt_json_f64(rt_json *p, double *out);
+int rt_f64_round(double a, double *out, rt_error *err, int line);
+int rt_f64_floor(double a, double *out, rt_error *err, int line);
+int rt_f64_ceil(double a, double *out, rt_error *err, int line);
+int rt_f64_abs(double a, double *out, rt_error *err, int line);
+int rt_f64_sqrt(double a, double *out, rt_error *err, int line);
+int rt_f64_fixed(double a, int64_t digits, rt_str *out, rt_error *err, int line);
+
+/* Maps (map.inc). Integer keys are {rt_int_mark, value}. */
+typedef struct rt_mapbuf rt_mapbuf;
+typedef struct {
+    rt_mapbuf *buf;
+    int64_t len;   /* how much of the buffer's log this map sees */
+    int64_t count; /* keys in the map */
+} rt_map;
+extern const char rt_int_mark[1];
+static inline rt_str rt_int_key(int64_t v) {
+    return (rt_str){rt_int_mark, v};
+}
+rt_map rt_map_sized(int64_t count, int64_t vsize);
+void *rt_map_find(rt_map m, rt_str key); /* the value, or NULL */
+rt_map rt_map_put(rt_map m, rt_str key, const void *val, int64_t vsize); /* val NULL removes */
+int64_t rt_map_next(rt_map m, int64_t i); /* first entry at or after i, or -1 */
+rt_str rt_map_key(rt_map m, int64_t i);
+void *rt_map_val(rt_map m, int64_t i);
 
 #endif

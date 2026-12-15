@@ -70,7 +70,7 @@ const STD: &[(&str, &str, &str, &str)] = &[
 
 /// Free-standing built-ins.
 const BUILTINS: &[(&str, &str, &str)] = &[
-    ("len", "len(list or str) <- i64", "How many items, or bytes in a str."),
+    ("len", "len(list, map or str) <- i64", "How many items, or bytes in a str."),
     ("error", "error(str) <- error", "Makes an error value."),
     ("checked", "checked(math) <- T | error", "Overflow becomes an error instead of a crash."),
     ("wrap", "wrap(math) <- T", "Overflow wraps around."),
@@ -98,6 +98,7 @@ const INBOX_METHODS: &[(&str, &str)] =
 const NET_METHODS: &[&str] = &[
     "read", "read_exact", "read_until", "write", "finish", "peer", "local", "nodelay", "keepalive", "ttl", "close",
     "accept", "send", "recv", "broadcast", "bytes", "text", "hex", "get", "ms", "us",
+    "round", "floor", "ceil", "abs", "sqrt", "fixed",
 ];
 
 /// (name, signature) of the built-in methods on a type.
@@ -107,6 +108,17 @@ fn methods_of(t: &Type) -> Vec<(String, String)> {
         Type::Str => own(STR_METHODS),
         Type::List(_) => own(LIST_METHODS),
         Type::Inbox(_) => own(INBOX_METHODS),
+        Type::Map(k, v) => [
+            ("get", format!("get({k}) <- {v} | none")),
+            ("get_or", format!("get_or({k}, {v}) <- {v}")),
+            ("set", format!("set({k}, {v}) <- {t}")),
+            ("remove", format!("remove({k}) <- {t}")),
+            ("has", format!("has({k}) <- bool")),
+            ("keys", format!("keys() <- []{k}")),
+            ("values", format!("values() <- []{v}")),
+        ]
+        .map(|(n, s)| (n.to_string(), s))
+        .to_vec(),
         _ => Vec::new(),
     };
     for name in NET_METHODS {
@@ -174,6 +186,9 @@ fn scan_code(c: &[char], mut i: usize, end: usize, line: usize, out: &mut Vec<To
             ch if ch.is_ascii_digit() => {
                 while i < end && (c[i].is_ascii_alphanumeric() || c[i] == '_') {
                     i += 1;
+                    if i + 1 < end && c[i] == '.' && c[i + 1].is_ascii_digit() && c[start..i].iter().all(|d| d.is_ascii_digit() || *d == '_') {
+                        i += 1;
+                    }
                 }
                 put(start, i, Kind::Number, out);
             }
@@ -294,11 +309,14 @@ fn vars_block(b: &Block, v: &mut Vec<Var>) {
                 vars_block(then, v);
                 els.iter().for_each(|b| vars_block(b, v));
             }
-            StmtKind::For { var: name, iter, body, var_ty } => {
+            StmtKind::For { var: name, val, iter, body, var_ty } => {
                 if let Iter::Expr(e) = iter {
                     vars_expr(e, v);
                 }
                 v.push(var(name, var_ty, s.line, false, false));
+                if let Some((n, t)) = val {
+                    v.push(var(n, t, s.line, false, false));
+                }
                 vars_block(body, v);
             }
             StmtKind::Forever(b, _) => vars_block(b, v),
@@ -377,6 +395,10 @@ fn vars_expr(e: &Expr, v: &mut Vec<Var>) {
             vars_expr(b, v);
         }
         ExprKind::List(items) => items.iter().for_each(|x| vars_expr(x, v)),
+        ExprKind::MapLit { items, .. } => items.iter().for_each(|(k, x)| {
+            vars_expr(k, v);
+            vars_expr(x, v);
+        }),
         ExprKind::Str(ps) => ps.iter().for_each(|p| {
             if let StrPiece::Expr(x) = p {
                 vars_expr(x, v);
@@ -515,6 +537,9 @@ impl Doc {
             return Kind::Function;
         }
         if (Type::from_name(name).is_some() && name != "error") || name == "error" && (prev == "|" || prev == "-" || next != ".") {
+            return Kind::Type;
+        }
+        if name == "map" && next == "[" {
             return Kind::Type;
         }
         if next == ":" {
@@ -755,7 +780,7 @@ impl Doc {
         }
         BUILTINS.iter().for_each(|b| add(b.0, 3, b.1));
         KEYWORDS.iter().for_each(|k| add(k, 14, "keyword"));
-        for t in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "bool", "str", "void", "duration"] {
+        for t in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f64", "bool", "str", "void", "duration"] {
             add(t, 22, "type");
         }
         json!(out)

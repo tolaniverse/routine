@@ -1,0 +1,7 @@
+# expect-crash: the result is not a number
+import std.io
+
+rn main {
+    z = 0.0
+    io.out("${(z - 1) ** 0.5}")
+}

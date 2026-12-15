@@ -1,0 +1,38 @@
+# expect-output:
+# 2000 1999 1000 -1
+# left 5 right 6 base 0
+import std.io
+
+## Two maps grown from one must not see each other's keys, also when grown
+## at the same time by different subroutines.
+rn grow(map[i64, i64] base, i64 from) <- map[i64, i64] {
+    mut m = base
+    for i in 0..1000 {
+        m = m.set(from + i, i)
+    }
+    return m
+}
+
+rn main {
+    base = map[i64, i64](-1: 0)
+    mut all = base
+    for i in 0..2000 {
+        all = all.set(i, i)
+    }
+    all = all.remove(-1)
+    spawn {
+        a = grow(base, 0)
+        b = grow(base, 5000)
+        c = grow(base, 0)
+    }
+    mut both = 0
+    for k, _ in a {
+        if b.has(k) {
+            both = both + k
+        }
+    }
+    io.out("${len(all)} ${all.get_or(1999, 0)} ${len(c) - 1} $both")
+    x = base.set(1, 5)
+    y = base.set(1, 6)
+    io.out("left ${x.get_or(1, 0)} right ${y.get_or(1, 0)} base ${base.get_or(1, 0)}")
+}
