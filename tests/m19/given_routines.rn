@@ -1,0 +1,35 @@
+# expect-output:
+# data data
+# data
+# 3
+import std.io
+import std.fs
+
+rn reads <- str uses fs.read("./build") {
+    return fs.read("./build/tests/m19_given.txt") catch -> "?"
+}
+
+rn helper[uses C](rn(rn() <- str uses C) <- str uses C a, rn() <- str uses C g) <- str uses C {
+    return a(g)
+}
+
+rn other_way[uses C](rn() <- str uses C g, rn(rn() <- str uses C) <- str uses C a) <- str uses C {
+    return a(g)
+}
+
+rn all[uses C]([]rn() <- i64 uses C fs) <- i64 uses C {
+    mut n = 0
+    for f in fs {
+        n = n + f()
+    }
+    return n
+}
+
+## A closure learns what it may be given, in either order.
+rn main <- void | error {
+    fs.write("./build/tests/m19_given.txt", "data")?
+    io.out("${helper(rn(f) -> f(), reads)} ${other_way(reads, rn(f) -> f())}")
+    rn((rn(rn() <- str uses fs.read("./build")) <- str uses fs.read("./build")), rn() <- str uses fs.read("./build")) <- str uses fs.read("./build") h = helper
+    io.out(h(rn(f) -> f(), reads))
+    io.out("${all([rn() -> 1, rn() -> 2])}")
+}

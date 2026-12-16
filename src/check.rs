@@ -91,8 +91,7 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
     let mut diags = std::mem::take(&mut prog.problems);
     if !prog.broken {
         diags.extend(check_names(prog));
-        let has_generics = prog.routines.iter().any(|r| !r.generics.is_empty()) || prog.types.iter().any(|d| !d.params.is_empty());
-        if diags.is_empty() && has_generics {
+        if diags.is_empty() {
             diags.extend(generic::expand(prog).err());
         }
     }
@@ -2135,8 +2134,13 @@ impl Checker {
     /// from what the result is used for. Gives them and the result's type.
     fn solve(&mut self, mut h: Holes, pairs: Vec<(&mut Expr, Type)>, result: &Type, want: Option<&Type>, line: usize) -> Option<(Vec<Type>, Type)> {
         let (later, first): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(e, _)| self.undecided(e));
+        // `C` can grow with every argument, so the ones with a `C` in their
+        // type are only accepted at the end, when it's final.
+        let mut waiting: Vec<(&mut Expr, Type, Type)> = Vec::new();
         for (e, t) in first {
-            self.solve_one(&mut h, e, &t);
+            if let Some((t, got)) = self.solve_one(&mut h, e, &t) {
+                waiting.push((e, t, got));
+            }
         }
         let result = h.open(result);
         h.learn_caps = false;
@@ -2154,6 +2158,7 @@ impl Checker {
             let rank = |(e, t): &(&mut Expr, Type)| {
                 let t = h.fill_types(&h.open(t));
                 match &t {
+                    Type::Func(ps, ..) if matches!(e.kind, ExprKind::Closure(_)) && ps.iter().any(generic::has_cap_holes) => 3,
                     t if !generic::has_holes(t) => 0,
                     Type::Func(ps, ..) if !ps.iter().any(generic::has_holes) && !matches!(&e.kind, ExprKind::Closure(c) if gives_nothing(c)) => 1,
                     _ if self.speaks(e) => 2,
@@ -2162,40 +2167,59 @@ impl Checker {
             };
             let next = (0..later.len()).min_by_key(|&i| rank(&later[i])).unwrap_or(0);
             let (e, t) = later.remove(next);
-            self.solve_one(&mut h, e, &t);
+            if let Some((t, got)) = self.solve_one(&mut h, e, &t) {
+                waiting.push((e, t, got));
+            }
         }
         let args = self.arguments_found(&h, line)?;
+        let before = self.diags.len();
+        for (e, t, got) in waiting {
+            self.accept(e, got, &h.fill(&t));
+        }
+        if self.diags.len() > before {
+            return None;
+        }
         Some((args, h.fill(&result)))
     }
 
-    fn solve_one(&mut self, h: &mut Holes, e: &mut Expr, t: &Type) {
+    /// Learn from one argument and accept it, or give back its wanted and its
+    /// own type, to accept later.
+    fn solve_one(&mut self, h: &mut Holes, e: &mut Expr, t: &Type) -> Option<(Type, Type)> {
         let t = h.open(t);
         let known = h.fill_types(&t);
         if !generic::has_holes(&known) && !generic::has_cap_holes(&known) {
-            return self.expect_ty(e, &known);
+            self.expect_ty(e, &known);
+            return None;
         }
-        let known = generic::infer_caps(&known);
-        let closed = |t: &Type| if generic::has_holes(t) { Type::Unknown } else { t.clone() };
+        let open = |t: &Type| generic::has_holes(t) || generic::has_cap_holes(t);
+        let closed = |t: &Type| if open(t) { Type::Unknown } else { t.clone() };
         let result = |t: &Type| match t {
             // The closure works out `T`; it may also fail or give `none`.
             Type::Maybe { inner, err, none } => Type::Maybe { inner: Box::new(closed(inner)), err: *err, none: *none },
             t => closed(t),
         };
         let hint = match &known {
-            Type::Func(ps, r, caps) => Some(Type::Func(ps.iter().map(closed).collect(), Box::new(result(r)), caps.clone())),
-            t if !generic::has_holes(t) => Some(t.clone()),
+            // A closure's own capabilities come from its body. What it's given
+            // has the `C` known by now; if that grows, it's refused at the end.
+            Type::Func(ps, r, caps) => {
+                let ps = ps.iter().map(|p| if generic::has_holes(p) { Type::Unknown } else { h.fill(p) }).collect();
+                let infer = caps.iter().any(|c| c.kind == CapKind::Hole);
+                let caps = if infer { vec![Cap { kind: CapKind::Infer, pattern: None }] } else { caps.clone() };
+                Some(Type::Func(ps, Box::new(result(r)), caps))
+            }
+            t if !generic::has_holes(t) && matches!(&e.kind, ExprKind::List(items) if items.is_empty()) => Some(h.fill(t)),
             _ => None,
         };
         let before = self.diags.len();
         let got = self.expr(e, hint.as_ref());
         if got == Type::Error || self.diags.len() > before && generic::has_errors(&got) {
             h.bad = true; // reported
-            return;
+            return None;
         }
         if got.can_fail() && !matches!(t, Type::Maybe { err: true, .. }) {
             self.error(e.line, CAN_FAIL);
             h.bad = true;
-            return;
+            return None;
         }
         h.learn(&t, if got == Type::UntypedInt { &Type::I64 } else { &got });
         let known = h.fill(&t);
@@ -2205,9 +2229,13 @@ impl Checker {
                 self.error(e.line, format!("expected {}, found {got}", h.show(&known)));
                 h.bad = true;
             }
-            return;
+            return None;
+        }
+        if generic::has_cap_holes(&t) {
+            return Some((t, got));
         }
         self.accept(e, got, &known);
+        None
     }
 
     fn arguments_found(&mut self, h: &Holes, line: usize) -> Option<Vec<Type>> {
@@ -2253,6 +2281,14 @@ impl Checker {
         let pairs = args.iter_mut().zip(params).map(|(a, p)| (&mut a.value, p.clone())).collect();
         h.bad = wrong_count;
         let Some((found, ret)) = self.solve(h, pairs, &sig.ret, want, line) else { return Type::Error };
+        if let Some(t) = recv {
+            // The other arguments may have added to `C` since it was looked up.
+            let first = generic::subst(&sig.params[0], &sig.generics, &found);
+            if !fits_into(t, &first) {
+                self.mismatch(line, &first, t);
+                return Type::Error;
+            }
+        }
         let caps = generic::subst_caps(sig.caps.clone(), &sig.generics, &found);
         self.need_all(&caps, line, &format!("calling {what}"));
         *res = CallRes::Generic(full.to_string(), found);

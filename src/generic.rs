@@ -81,16 +81,6 @@ pub fn has_cap_holes(t: &Type) -> bool {
     mentions(t, |t| matches!(t, Type::Func(_, _, caps) if caps.iter().any(|c| c.kind == CapKind::Hole)))
 }
 
-/// The type to check a closure against: its capabilities come from its body.
-pub fn infer_caps(t: &Type) -> Type {
-    map_type(t, &mut |t| match t {
-        Type::Func(ps, r, caps) if caps.iter().any(|c| c.kind == CapKind::Hole) => {
-            Type::Func(ps, r, vec![Cap { kind: CapKind::Infer, pattern: None }])
-        }
-        t => t,
-    })
-}
-
 pub fn has_errors(t: &Type) -> bool {
     mentions(t, |t| matches!(t, Type::Error | Type::Unknown))
 }
@@ -210,12 +200,15 @@ const MAX_VERSIONS: usize = 10_000;
 struct Expander {
     types: HashMap<String, TypeDecl>,
     routines: HashMap<String, Routine>,
+    /// Type parameters and parameters of every routine.
+    sigs: HashMap<String, (Vec<String>, Vec<Type>)>,
     made: HashSet<String>,
     queue: VecDeque<(bool, String, String, Vec<Type>)>, // routine?, version, name, arguments
     names: Vec<String>,
     args: Vec<Type>,
     line: usize,
-    endless: Option<Diagnostic>,
+    /// Endless versions, or a mistake in the compiler.
+    failed: Option<Diagnostic>,
 }
 
 /// The program with every generic routine and type replaced by the versions it uses.
@@ -223,12 +216,13 @@ pub fn expand(prog: &Program) -> Result<Program, Diagnostic> {
     let mut x = Expander {
         types: prog.types.iter().filter(|d| !d.params.is_empty()).map(|d| (d.name.clone(), d.clone())).collect(),
         routines: prog.routines.iter().filter(|r| !r.generics.is_empty()).map(|r| (r.name.clone(), r.clone())).collect(),
+        sigs: prog.routines.iter().map(|r| (r.name.clone(), (r.generics.clone(), r.params.iter().map(|p| p.ty.clone()).collect()))).collect(),
         made: HashSet::new(),
         queue: VecDeque::new(),
         names: Vec::new(),
         args: Vec::new(),
         line: 1,
-        endless: None,
+        failed: None,
     };
     let mut out = Program { files: prog.files.clone(), ..Program::default() };
     for d in prog.types.iter().filter(|d| d.params.is_empty()) {
@@ -242,7 +236,7 @@ pub fn expand(prog: &Program) -> Result<Program, Diagnostic> {
         out.routines.push(r);
     }
     while let Some((routine, version, name, args)) = x.queue.pop_front() {
-        if let Some(d) = x.endless {
+        if let Some(d) = x.failed {
             return Err(d);
         }
         x.args = args;
@@ -260,7 +254,7 @@ pub fn expand(prog: &Program) -> Result<Program, Diagnostic> {
             out.types.push(d);
         }
     }
-    x.endless.map_or(Ok(out), Err)
+    x.failed.map_or(Ok(out), Err)
 }
 
 impl Expander {
@@ -269,7 +263,7 @@ impl Expander {
         if version.len() > MAX_NAME || self.made.len() > MAX_VERSIONS {
             let short: String = version.chars().take(60).collect();
             let why = format!("this needs endless versions of `{name}`: `{short}...`");
-            self.endless.get_or_insert(Diagnostic::new(self.line, why));
+            self.failed.get_or_insert(Diagnostic::new(self.line, why));
         } else if self.made.insert(format!("{routine}{version}")) {
             self.queue.push_back((routine, version.clone(), name.to_string(), args));
         }
@@ -308,7 +302,9 @@ impl Expander {
         self.line = r.line;
         r.params.iter_mut().for_each(|p| self.ty(&mut p.ty));
         self.ty(&mut r.ret);
-        r.uses = r.uses.take().map(|u| subst_caps(u, &self.names, &self.args));
+        // The checks at run time are for what a routine does itself. `C` only
+        // allows calling what came with it, which has its own checks.
+        r.uses.iter_mut().for_each(|u| u.retain(|c| c.kind != CapKind::Param));
         self.block(&mut r.body);
     }
 
@@ -388,6 +384,32 @@ impl Expander {
         args.iter_mut().for_each(|a| self.expr(&mut a.value));
     }
 
+    /// A second look at what the checker accepted, now that all types are
+    /// known: every argument must have exactly the type its parameter says.
+    /// Capabilities are part of routine types, so this also guards them.
+    fn audit(&mut self, params: Vec<Type>, args: Vec<&Expr>) {
+        for (mut want, e) in params.into_iter().zip(args) {
+            self.ty(&mut want);
+            let got = e.coerce.as_ref().unwrap_or(&e.ty);
+            if *got != want {
+                let why = format!("a mistake in the Routine compiler: it let {got} through as {want}; please report this");
+                self.failed.get_or_insert(Diagnostic::new(e.line, why));
+            }
+        }
+    }
+
+    /// What a call's parameters are, before `resolution` changes it.
+    fn params_of(&mut self, res: &CallRes) -> Vec<Type> {
+        let (name, mut args) = match res {
+            CallRes::Routine(n) => (n, Vec::new()),
+            CallRes::Generic(n, args) => (n, args.clone()),
+            _ => return Vec::new(),
+        };
+        args.iter_mut().for_each(|t| self.ty(t));
+        let (names, params) = &self.sigs[name];
+        params.iter().map(|p| subst(p, names, &args)).collect()
+    }
+
     /// `ty` is the type of the call itself.
     fn resolution(&mut self, res: &mut CallRes, ty: &Type) {
         match (&mut *res, ty) {
@@ -410,14 +432,22 @@ impl Expander {
                 e.kind = ExprKind::RoutineRef(self.version(true, name, args.clone()));
             }
             ExprKind::Call { callee, args, res } => {
+                let mut params = self.params_of(res);
                 self.resolution(res, &e.ty);
                 self.expr(callee);
                 self.arguments(args);
+                if let (CallRes::Closure, Type::Func(ps, ..)) = (&*res, &callee.ty) {
+                    params = ps.clone();
+                }
+                self.audit(params, args.iter().map(|a| &a.value).collect());
             }
             ExprKind::Method { recv, args, res, .. } => {
+                let params = self.params_of(res);
                 self.resolution(res, &e.ty);
                 self.expr(recv);
                 self.arguments(args);
+                let all = std::iter::once(&**recv).chain(args.iter().map(|a| &a.value));
+                self.audit(params, all.collect());
             }
             ExprKind::With(x, args) => {
                 self.expr(x);
@@ -467,7 +497,7 @@ impl Expander {
                 c.params.iter_mut().filter_map(|p| p.1.as_mut()).for_each(|t| self.ty(t));
                 c.ret.iter_mut().for_each(|t| self.ty(t));
                 c.captures.iter_mut().for_each(|(_, t)| self.ty(t));
-                c.caps = subst_caps(std::mem::take(&mut c.caps), &self.names, &self.args);
+                c.caps.retain(|c| c.kind != CapKind::Param); // as in `routine`
                 match &mut c.body {
                     ClosureBody::Expr(x) => self.expr(x),
                     ClosureBody::Block(b) => self.block(b),

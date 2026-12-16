@@ -1,0 +1,8 @@
+import std.io
+
+rn f(rn(rn() uses net, rn()) g) {     # error: if it's the next parameter, put the routine type before the `,` in parentheses
+}
+
+rn main {
+    io.out("x")
+}

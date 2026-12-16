@@ -1,0 +1,61 @@
+import std.io
+import std.fs
+
+type Box[T] {
+    T item
+}
+
+rn reads <- str uses fs.read("/etc/hosts") {
+    return fs.read("/etc/hosts") catch -> ""
+}
+
+rn pure_apply(rn() <- str f) <- str {
+    return f()
+}
+
+rn pure_drain(inbox[rn() <- str] q) <- i64 {
+    mut n = 0
+    for f in q {
+        n = n + len(f())
+    }
+    return n
+}
+
+rn pure_all([]rn() <- str fs) <- i64 {
+    return len(fs[0]())
+}
+
+rn helper[uses C](rn(rn() <- str uses C) <- str a, rn() <- str uses C g) <- str uses C {
+    return a(g)
+}
+
+rn other_way[uses C](rn() <- str uses C g, rn(rn() <- str uses C) <- str a) <- str uses C {
+    return a(g)
+}
+
+rn feed[uses C](inbox[rn() <- str uses C] q, rn() <- str uses C g) uses C {
+    q.send(g)
+}
+
+rn boxed[uses C](Box[rn(rn() <- str uses C) <- str] a, rn() <- str uses C g) <- str uses C {
+    f = a.item
+    return f(g)
+}
+
+rn listed[uses C](rn([]rn() <- str uses C) <- i64 a, rn() <- str uses C g) <- i64 uses C {
+    return a([g])
+}
+
+## `C` isn't final until every argument has been seen. A routine that calls
+## what it's given without `uses` must never be given more.
+rn main {
+    io.out(helper(pure_apply, reads))         # error: expected rn(rn() <- str uses fs.read("/etc/hosts")) <- str, found rn(rn() <- str) <- str
+    io.out(other_way(reads, pure_apply))      # error: expected rn(rn() <- str uses fs.read("/etc/hosts")) <- str, found rn(rn() <- str) <- str
+    io.out(pure_apply.helper(reads))          # error: expected rn(rn() <- str uses fs.read("/etc/hosts")) <- str, found rn(rn() <- str) <- str
+    io.out(boxed(Box(item: pure_apply), reads))    # error: found Box[rn(rn() <- str) <- str]
+    io.out("${listed(pure_all, reads)}")      # error: found rn([]rn() <- str) <- i64
+    q = inbox[rn() <- str](size: 2)
+    feed(q, reads)                            # error: expected inbox[rn() <- str uses fs.read("/etc/hosts")], found inbox[rn() <- str]
+    io.out("${pure_drain(q)}")
+    io.out(helper(rn(rn() <- str f) -> f(), reads))    # error: found rn(rn() <- str) <- str
+}

@@ -551,6 +551,10 @@ impl Parser {
         let mut caps = Vec::new();
         loop {
             let line = self.line();
+            if !caps.is_empty() && !matches!(self.peek(), Tok::Ident(_)) {
+                let why = format!("expected a capability after `,`, found {}; if it's the next parameter, put the routine type before the `,` in parentheses", describe(self.peek()));
+                return err(line, why);
+            }
             let word = self.ident("a capability: fs, fs.read, fs.write, net, proc, env or all")?;
             let sub = if self.peek() == &Tok::Dot {
                 self.bump();
@@ -597,6 +601,10 @@ impl Parser {
                         Some(s) => format!("{word}.{s}"),
                         None => word.clone(),
                     };
+                    if !caps.is_empty() {
+                        let why = format!("unknown capability `{full}`; if it isn't meant as one, put the routine type before the `,` in parentheses");
+                        return err(line, why);
+                    }
                     return err(line, format!("unknown capability `{full}`; use fs, fs.read, fs.write, net, net.listen, proc, env or all"));
                 }
             };
