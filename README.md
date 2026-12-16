@@ -57,6 +57,134 @@ END
 routine run hello.rn
 ```
 
+## Commands
+
+| Command | What it does |
+|---|---|
+| `routine run file.rn` | Compiles the program and runs it |
+| `routine build file.rn` | Compiles it to a program in `./build` |
+| `routine check file.rn` | Reports errors without building anything |
+| `routine fmt` | Formats your code |
+| `routine test` | Runs your tests |
+| `routine doc file.rn` | Prints documentation made from the code |
+| `routine lsp` | The language server. Your editor starts it |
+| `routine --version`, `routine --help` | The version, and a list of commands |
+
+### `routine run`
+
+```
+routine run greet.rn ada bob
+```
+
+Everything after the file name goes to your program, which reads it with
+`env.args()`. `routine run` ends with your program's exit code: 0 if it went
+well, 1 if `main` returned an error, 101 if it crashed. If the program doesn't
+compile, you get the errors and exit code 1.
+
+For a program of several files, give the file that has `rn main`.
+
+### `routine build`
+
+```
+routine build greet.rn
+./build/greet ada
+```
+
+This makes a native program. You can copy it to another computer with the same
+system and processor; that one doesn't need Routine. To use a different C
+compiler, set `ROUTINE_CC`.
+
+### `routine check`
+
+```
+$ routine check greet.rn
+error: line 2: `x` is never used
+```
+
+It prints nothing and exits with 0 if there are no errors. It also works on a
+file that belongs to a module and has no `rn main`.
+
+### `routine fmt`
+
+```
+routine fmt                 # every .rn file in this folder and below
+routine fmt greet.rn src    # only these files and folders
+routine fmt --check         # change nothing, list files that need formatting
+```
+
+It prints the names of the files it changed. With `--check`, the exit code is 1
+if a file needs formatting, so you can use it in CI. `routine fmt -` reads from
+stdin and writes to stdout.
+
+### `routine test`
+
+```
+routine test                # every test in ./tests
+routine test tests/api      # one folder
+routine test tests/a.rn     # one file
+```
+
+A test is a program that says in comments what should happen. This one passes if
+it prints `hello`:
+
+```
+# expect-output:
+# hello
+import std.io
+
+rn main {
+    io.out("hello")
+}
+```
+
+Other tests start with `# expect-crash: index out of bounds` or have
+`# error: is never used` at the end of a line that shouldn't compile. See
+[tests/README.md](tests/README.md) for all of them.
+
+### `routine doc`
+
+```
+routine doc greet.rn > greet.md
+routine doc greet.rn --run
+```
+
+It prints Markdown with every routine, its `##` comments, what it can access, and
+what it starts with `spawn`. With `--run`, it also runs the program and adds how
+long each routine took and how much memory it used.
+
+## Editors
+
+Colors, errors as you type, hover and completion for Neovim, VS Code and any
+other LSP editor, and compiler feedback for OpenCode's agent: see [editors/README.md](editors/README.md).
+
+## Settings
+
+| Variable | Effect |
+|---|---|
+| `ROUTINE_CC=clang` | The C compiler to use (default `cc`) |
+| `ROUTINE_THREADS=N` | Threads to use (default: one per core) |
+| `ROUTINE_DEBUG=1` | Report every subroutine as it ends |
+| `ROUTINE_PROFILE=file` | Write per-routine time and memory to `file` at exit |
+| `ROUTINE_LOOP_MEMORY=N` | Bytes a loop may use before tidying up (default 262144) |
+| `kill -USR1 <pid>` | Print the live supervision tree to stderr |
+
+## Examples
+
+The programs are in [examples](examples). Get a copy of this repository to run
+them:
+
+```
+git clone https://github.com/tolaniverse/routine
+cd routine
+routine run examples/jobs.rn                    # jobs in parallel, with retry and a time limit
+routine run examples/github.rn                  # calls a JSON API
+routine run examples/http_server.rn             # an HTTP server with four workers
+routine run examples/netcheck.rn                # checks a host step by step
+routine run examples/traceroute.rn github.com   # shows the route to a host
+routine run examples/interfaces.rn              # lists your network interfaces
+routine run examples/uptime/main.rn             # checks several sites, in three files
+```
+
 ## Status
 
 Early. The language can still change in ways that break programs. The table shows
@@ -86,37 +214,15 @@ what works; [tests/README.md](tests/README.md) explains the tests.
 | 20 | `std.list` and `std.jobs`, written in Routine | Done (5 tests) |
 | 21 | `routine fmt`, and tidying files on save in editors | Done (unit tests) |
 
-## Editors
+## Working on the compiler
 
-Colors, errors as you type, hover and completion for Neovim, VS Code and any
-other LSP editor, and compiler feedback for OpenCode's agent: see [editors/README.md](editors/README.md).
-
-## Runtime settings
-
-| Variable | Effect |
-|---|---|
-| `ROUTINE_THREADS=N` | Threads to use (default: one per core) |
-| `ROUTINE_DEBUG=1` | Report every subroutine as it ends |
-| `ROUTINE_PROFILE=file` | Write per-routine time and memory to `file` at exit |
-| `ROUTINE_LOOP_MEMORY=N` | Bytes a loop may use before tidying up (default 262144) |
-| `kill -USR1 <pid>` | Print the live supervision tree to stderr |
-
-## Building from source
-
-Needs Rust (1.88+) and a C compiler (`cc`; override with `ROUTINE_CC`).
+Needs Rust (1.88+) and a C compiler. In your copy of this repository,
+`cargo run --` takes the place of the installed `routine` command:
 
 ```
 cargo build
 cargo run -- test           # run the language tests
-cargo run -- check hello.rn # report errors without building
-cargo run -- run hello.rn   # compile and run a program
-cargo run -- run examples/github.rn            # call a JSON API
-cargo run -- run examples/netcheck.rn          # check a host layer by layer
-cargo run -- run examples/traceroute.rn github.com
-cargo run -- run examples/interfaces.rn
-cargo run -- run examples/jobs.rn              # retry, parallel map and sort from the library
-cargo run -- run examples/uptime/main.rn       # a program of several files
-cargo run -- doc examples/filesize.rn --run   # docs, capabilities, measurements
+cargo run -- run hello.rn
 ```
 
 Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtime/`).

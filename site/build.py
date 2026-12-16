@@ -103,7 +103,7 @@ def inline(text):
 
     def link(m):
         to = m[2]
-        if not re.match(r"https?://", to):
+        if not re.match(r"https?://|\w+\.html$", to):
             to = LINKS.get(to, f"{REPO}/blob/main/{to}")
         return f'<a href="{html.escape(to)}">{m[1]}</a>'
 
@@ -251,21 +251,16 @@ answer: 12
 - `checked(...)` turns a number overflow into an error, and `?` returns that
   error to the caller. Without `checked`, an overflow crashes the routine.
 
-### Useful commands
-
-```
-routine run hello.rn          # compile and run
-routine build hello.rn        # make a program in ./build
-routine check hello.rn        # only report errors
-routine fmt                   # tidy every .rn file in this folder
-routine doc hello.rn          # documentation from the code
-```
+Next: the [other commands](commands.html), such as `routine build` and
+`routine test`.
 """
 
 GROUPS = [
     ("Start", [
-        ("install", "Install", "", lambda: from_readme("Install", "Runtime settings", "Building from source")),
+        ("install", "Install", "", lambda: from_readme("Install")),
+        ("commands", "Commands", "", lambda: from_readme("Commands", "Settings")),
         ("hello", "Hello, routine", "", lambda: (HELLO_PAGE, f"{REPO}/blob/main/site/build.py")),
+        ("examples", "Examples", "", lambda: from_readme("Examples")),
         ("editors", "Editors", "", lambda: (EDITORS.replace("\n## ", "\n### "), f"{REPO}/blob/main/editors/README.md")),
     ]),
     ("Language", [
@@ -338,7 +333,16 @@ def index_routines(content, name, title, taken):
     return re.sub(r"<tr>((?:<td>.*?</td>)+)</tr>", row, content), found
 
 
+def check_commands():
+    """Everything `routine --help` lists must be on the Commands page."""
+    usage = find(r'const USAGE.*?";', read("src/main.rs"), "the list of commands")[0]
+    missing = [c for c in re.findall(r"^  routine (\S+)", usage, re.M) if f"`routine {c.strip(chr(34) + ';')}" not in README["Commands"]]
+    if missing:
+        sys.exit(f"site: README.md doesn't describe: {', '.join(missing)}")
+
+
 def build_docs():
+    check_commands()
     search = []
     for group, name, title, number, _ in PAGES:
         LINKS.setdefault(title, f"{name}.html")
