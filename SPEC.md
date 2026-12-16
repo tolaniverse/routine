@@ -570,7 +570,8 @@ rn hash([]u8 data) <- u32 {
 a new list one item longer. `push` appends in place when the list ends where
 its buffer's last append ended, and copies into a buffer twice the size
 otherwise, so building a list with `push` costs O(n). Lists sharing a buffer
-never see each other's items.
+never see each other's items. `concat` does the same, and so does extending a
+text, as in `s = "$s$more"`, so building a long text in a loop is O(n) too.
 
 Slices share memory with what they came from; that is safe because values
 can't change, and they are copied like any other value when they leave a

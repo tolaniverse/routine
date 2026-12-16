@@ -562,7 +562,11 @@ impl Checker {
     /// May this be a type argument? `T | none` inside the generic code would
     /// mean two things at once if `T` had a `none` of its own.
     fn valid_argument(&mut self, name: &str, t: &Type, line: usize) -> bool {
-        if matches!(t, Type::Maybe { .. } | Type::Void | Type::ErrorVal | Type::NoneVal) {
+        if *t == Type::Void {
+            self.error(line, "this needs a routine that gives a value, but the one here returns nothing");
+            return false;
+        }
+        if matches!(t, Type::Maybe { .. } | Type::ErrorVal | Type::NoneVal) {
             self.error(line, format!("`{name}` can't be `{t}`; put it in a type of your own"));
             return false;
         }
@@ -2585,14 +2589,20 @@ impl Checker {
                 return sig.ret;
             }
         }
+        let before = self.diags.len();
         for a in args.iter_mut() {
             self.expr(&mut a.value, None);
+        }
+        // Without the method, what closures are for isn't known either.
+        if args.iter().any(|a| matches!(a.value.kind, ExprKind::Closure(_))) {
+            self.diags.truncate(before);
         }
         if rt.can_fail() {
             self.error(line, CAN_FAIL);
         } else {
             self.error(line, format!("{rt} has no method `{name}`{}", match &rt {
                 Type::List(_) if !has_list && crate::load::library_with(name) == Some("list") => "; it's in `import std.list`".to_string(),
+                Type::List(_) if crate::load::library_with(name) == Some("jobs") => format!("; with `import std.jobs`, write `jobs.{name}(...)`"),
                 rt => any_type(rt),
             }));
         }

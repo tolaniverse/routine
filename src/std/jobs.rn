@@ -32,23 +32,48 @@ pub rn par_map[A, B, uses C]([]A xs, rn(A) <- B uses C f) <- []B uses C {
     return a.concat(b)
 }
 
-## Like `par_map`, for work that can fail. The first failure stops the rest and
-## is the result.
+## Like `par_map`, for work that can fail. The first failure is the result, and
+## stops the rest.
 pub rn try_par_map[A, B, uses C]([]A xs, rn(A) <- B | error uses C f) <- []B | error uses C {
-    if len(xs) == 0 {
-        return []
-    }
-    if len(xs) == 1 {
-        return [f(xs[0])?]
-    }
-    half = len(xs) / 2
-    spawn {
-        a = try_par_map(xs[..half], f)
-        b = try_par_map(xs[half..], f)
+    failures = inbox[Failure](size: 1)
+    spawn first {
+        r = all_or_wait(xs, failures, f)
+        r = first_failure(failures)
     } catch (e) {
         return e
     }
-    return a.concat(b)
+    match r {
+        Finished(done) -> return done
+        Failed(why)    -> return why
+        TooLate        -> return error("took too long")
+    }
+}
+
+type Failure {
+    error why
+}
+
+rn all_or_wait[A, B, uses C]([]A xs, inbox[Failure] failures, rn(A) <- B | error uses C f) <- Outcome[[]B] uses C {
+    return Finished(par_map(xs, rn(x) -> result_or_wait(x, failures, f)))
+}
+
+## Reports a failure, and then waits to be stopped.
+rn result_or_wait[A, B, uses C](A x, inbox[Failure] failures, rn(A) <- B | error uses C f) <- B uses C {
+    match outcome(rn() -> f(x)) {
+        Finished(v) -> return v
+        Failed(why) -> failures.send(Failure(why: why))
+        TooLate     -> {}
+    }
+    for {
+        sleep(1h)
+    }
+}
+
+rn first_failure[T](inbox[Failure] failures) <- Outcome[T] {
+    match failures.recv() {
+        Failure f -> return Failed(f.why)
+        none      -> return TooLate
+    }
 }
 
 type Slot[B] {
@@ -93,6 +118,7 @@ rn lane[A, B, uses C]([]A xs, inbox[i64] todo, i64 n, rn(A) <- B uses C f) <- []
 type Outcome[T] = Finished(T value) | Failed(error why) | TooLate
 
 ## Runs `f`, but stops it and gives an error if it takes longer than `limit`.
+## Work stops at its next wait or loop pass.
 pub rn within[T, uses C](duration limit, rn() <- T | error uses C f) <- T | error uses C {
     spawn first {
         r = outcome(f)

@@ -1,0 +1,91 @@
+# expect-output:
+# 3200000 ok
+# base: 100, a: 101 a, b: 102 bb, c: 101 c
+# then a: 103 a12, again: 102 a3
+# branches: xx yy xxz a12
+# parts: true true true
+# loop: 200000 x9
+# concat: 20000 1 2 3
+# lists: 3 4 5 / 3 4 6 / 2
+import std.io
+
+rn times(str s, i64 n) <- str {
+    mut out = ""
+    for _ in 0..n {
+        out = "$out$s"
+    }
+    return out
+}
+
+rn end(str s, i64 from) <- str {
+    return s[from..]
+}
+
+rn add(str base, str more) <- str {
+    mut s = base
+    for i in 0..1000 {
+        s = "$s$more"
+        if i % 100 == 0 {
+            sleep(0ms)
+        }
+    }
+    return s
+}
+
+rn only(str s, i64 from, u8 c) <- bool {
+    for i in from..len(s) {
+        if s[i] != c {
+            return false
+        }
+    }
+    return true
+}
+
+## Copying it all on every pass would take 640 GB here.
+rn main {
+    big = times("abcdefgh", 400000)
+    if big[3199992..] == "abcdefgh" {
+        io.out("${len(big)} ok")
+    }
+    base = times("x", 100)
+    a = "${base}a"
+    b = "${base}bb"
+    c = "${base}c"
+    io.out("base: ${len(base)}, a: ${len(a)} ${end(a, 100)}, b: ${len(b)} ${end(b, 100)}, c: ${len(c)} ${end(c, 100)}")
+    a1 = "${a}1"
+    a2 = "${a1}2"
+    again = "${a}3"
+    io.out("then a: ${len(a2)} ${end(a2, 100)}, again: ${len(again)} ${end(again, 100)}")
+    # `a2` has room behind it by now. Only one of these may use it.
+    x1 = "${a2}xx"
+    x2 = "${a2}yy"
+    x3 = "${x1}z"
+    io.out("branches: ${end(x1, 103)} ${end(x2, 103)} ${end(x3, 103)} ${end(a2, 100)}")
+    spawn {
+        p = add(a2, "p")
+        q = add(a2, "q")
+        r = add(a2, "r")
+    }
+    io.out("parts: ${only(p, 103, 'p')} ${only(q, 103, 'q')} ${only(r, 103, 'r')}")
+    mut s = ""
+    mut i = 0
+    for {
+        if len(s) >= 200000 {
+            break
+        }
+        s = "${s}x${i % 10}"
+        i = i + 1
+    }
+    io.out("loop: ${len(s)} ${s[199998..]}")
+    mut []i64 xs = []
+    for k in 0..20000 {
+        xs = xs.concat([k])
+    }
+    io.out("concat: ${len(xs)} ${xs[1]} ${xs[2]} ${xs[3]}")
+    mut []i64 l = []
+    l = l.push(3)
+    l = l.concat([4])
+    l5 = l.concat([5])
+    l6 = l.concat([6])
+    io.out("lists: ${l5[0]} ${l5[1]} ${l5[2]} / ${l6[0]} ${l6[1]} ${l6[2]} / ${len(l)}")
+}

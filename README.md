@@ -81,7 +81,7 @@ See [tests/README.md](tests/README.md).
 | 17 | Programs of several files: modules, `pub`, imports | Done (15 tests) |
 | 18 | Generic routines and types | Done (40 tests) |
 | 19 | Capability parameters: `uses C` | Done (12 tests) |
-| 20 | `std.list` and `std.jobs`, written in Routine | Done (4 tests) |
+| 20 | `std.list` and `std.jobs`, written in Routine | Done (5 tests) |
 
 ## Editors
 

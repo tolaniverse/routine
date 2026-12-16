@@ -656,6 +656,7 @@ rt_msg *rt_msg_new(void) {
     rt_msg *m = calloc(1, sizeof *m);
     if (!m) rt_crash("out of memory", 0);
     m->arena.owner = RT_NO_OWNER;
+    m->arena.next_size = 64; /* most messages are small, and there can be many */
     return m;
 }
 
@@ -870,15 +871,55 @@ rt_str rt_str_from_bool(bool v) {
     return v ? RT_STR("true", 4) : RT_STR("false", 5);
 }
 
+/* Building up a text in a loop, `s = "$s..."`, would copy all of it on every
+ * pass. So an arena remembers the long texts it made last. When one of them is
+ * extended again it gets room to grow, and later additions go right behind it.
+ * Nobody can see those bytes: every other holder of the text has its own
+ * length. Only the latest version can grow in place, so two additions to the
+ * same text never share space. */
+enum { GROWERS = 8, GROW_MIN = 64 };
+struct rt_grower {
+    const char *ptr;
+    int64_t len, cap, used; /* `used`: when, to replace the oldest */
+};
+
 rt_str rt_str_concat(int64_t n, const rt_str *parts) {
     int64_t len = 0;
     for (int64_t i = 0; i < n; i++) len += parts[i].len;
-    char *p = rt_alloc(len);
-    int64_t at = 0;
-    for (int64_t i = 0; i < n; i++) {
-        memcpy(p + at, parts[i].ptr, (size_t)parts[i].len);
-        at += parts[i].len;
+    if (len < GROW_MIN) {
+        char *p = rt_alloc(len);
+        for (int64_t i = 0, at = 0; i < n; at += parts[i].len, i++) memcpy(p + at, parts[i].ptr, (size_t)parts[i].len);
+        return (rt_str){p, len};
     }
+    rt_arena *a = cur_arena;
+    if (a && !a->growers) {
+        rt_grower *g = rt_alloc(GROWERS * (int64_t)sizeof *g);
+        memset(g, 0, GROWERS * sizeof *g);
+        a->growers = g;
+    }
+    if (!a) rt_crash("allocation outside a routine (runtime bug)", 0);
+    rt_grower *g = NULL, *oldest = a->growers;
+    for (int i = 0; i < GROWERS; i++) {
+        rt_grower *x = &a->growers[i];
+        if (x->ptr && x->ptr == parts[0].ptr && x->len == parts[0].len) g = x;
+        if (x->used < oldest->used) oldest = x;
+    }
+    int64_t first = 0;
+    char *p;
+    if (g && len <= g->cap) {
+        p = (char *)(uintptr_t)g->ptr; /* this arena made it, with room behind */
+        first = 1;
+    } else {
+        int64_t cap = g ? len * 2 : len;
+        p = rt_alloc(cap);
+        if (!g) g = oldest;
+        g->cap = cap;
+    }
+    int64_t at = first ? parts[0].len : 0;
+    for (int64_t i = first; i < n; at += parts[i].len, i++) memcpy(p + at, parts[i].ptr, (size_t)parts[i].len);
+    g->ptr = p;
+    g->len = len;
+    g->used = ++a->grown;
     return (rt_str){p, len};
 }
 
@@ -1729,18 +1770,22 @@ typedef struct {
     int64_t pad;
 } list_hdr;
 
-void *rt_list_push(void *ptr, int64_t len, int64_t cap, int64_t elem, int64_t *new_cap) {
-    if (cap > len) {
+void *rt_list_grow(void *ptr, int64_t len, int64_t cap, int64_t more, int64_t elem, int64_t *new_cap) {
+    if (more == 0 && len > 0) {
+        *new_cap = cap;
+        return ptr;
+    }
+    if (cap - len >= more && cap > 0) {
         list_hdr *h = (list_hdr *)ptr - 1;
         int64_t expect = len;
-        if (atomic_compare_exchange_strong(&h->used, &expect, len + 1)) {
+        if (atomic_compare_exchange_strong(&h->used, &expect, len + more)) {
             *new_cap = cap;
             return ptr;
         }
     }
-    int64_t n = len < 4 ? 8 : len * 2;
+    int64_t n = len + more < 5 ? 8 : (len + more - 1) * 2;
     list_hdr *h = rt_alloc((int64_t)sizeof(list_hdr) + n * elem);
-    atomic_store(&h->used, len + 1);
+    atomic_store(&h->used, len + more);
     void *data = h + 1;
     if (len) memcpy(data, ptr, (size_t)(len * elem));
     *new_cap = n;

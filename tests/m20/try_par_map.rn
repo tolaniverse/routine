@@ -1,0 +1,55 @@
+# expect-output:
+# fail now
+# fail fast
+# 1 2 3
+# crash: division by zero (line 20)
+# crash: division by zero (line 20)
+# 0
+import std.io
+import std.jobs
+
+rn item(i64 x) <- i64 | error {
+    if x == 1 {
+        return error("fail now")
+    }
+    if x == 2 {
+        sleep(5ms)
+        return error("fail fast")
+    }
+    if x == 3 {
+        return 1 / (x - 3)
+    }
+    sleep(1h)
+    return x
+}
+
+rn same(i64 x) <- i64 | error {
+    return x
+}
+
+rn show([]i64 xs) {
+    io.out(if_all(xs))
+}
+
+rn if_all([]i64 xs) <- str {
+    mut s = ""
+    for x in xs {
+        s = "$s $x"
+    }
+    return s.trim()
+}
+
+## The first failure in time wins, and nobody waits for the slow ones.
+rn main {
+    for xs in [[0, 1], [0, 2, 0], [0, 3], [3]] {
+        if xs[0] == 0 and xs[1] == 3 {
+            show(jobs.try_par_map([1, 2, 3], same) catch -> [])
+        }
+        jobs.try_par_map(xs, item) catch (e) {
+            io.out(e)
+            continue
+        }
+    }
+    []i64 none_here = []
+    io.out("${len(jobs.try_par_map(none_here, item) catch -> [1])}")
+}

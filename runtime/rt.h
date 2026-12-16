@@ -31,6 +31,7 @@ typedef struct {
 
 /* Per-routine memory (decision 5): a chain of chunks, freed all at once. */
 typedef struct rt_chunk rt_chunk;
+typedef struct rt_grower rt_grower;
 typedef struct rt_arena {
     rt_chunk *chunks;
     char *ptr;
@@ -43,6 +44,9 @@ typedef struct rt_arena {
     /* Arenas of running loops hang off the arena around them, so they are
      * freed with it when a crash skips the loop's own clean-up. */
     struct rt_arena *parent, *kids, *prev, *next;
+    /* Long texts that may be extended in place (see rt_str_concat). */
+    rt_grower *growers;
+    int64_t grown;
 } rt_arena;
 #define RT_NO_OWNER ((void *)-1)
 
@@ -212,7 +216,7 @@ rt_strs rt_env_args(void);
 /* `xs.push(x)`: returns a buffer with room for item `len` (the caller writes
  * it). Appends in place when the buffer has room and nobody appended after
  * `len` yet; otherwise copies into a buffer twice the size. */
-void *rt_list_push(void *ptr, int64_t len, int64_t cap, int64_t elem, int64_t *new_cap);
+void *rt_list_grow(void *ptr, int64_t len, int64_t cap, int64_t more, int64_t elem, int64_t *new_cap);
 
 /* std.net (net.inc). Every function returns the result's tag: 0 value,
  * 1 error (*err filled), 2 none. Struct fields match netlib.rs's PRELUDE.

@@ -14,5 +14,10 @@ rn main {
     xs = [3, 1, 2].sort_by(rn(x) -> x)   # error: []i64 has no method `sort_by`; it's in `import std.list`
     jobs.lane([1], inbox[i64](size: 1), 1, rn(i64 x) -> x)    # error: `std.jobs.lane` is private to `std.jobs`
     jobs.nothing()                       # error: `std.jobs` has no `nothing`
+    ys = [1].par_map(rn(x) -> x)         # error: []i64 has no method `par_map`; with `import std.jobs`, write `jobs.par_map(...)`
+    jobs.par_map([1], quiet)             # error: this needs a routine that gives a value, but the one here returns nothing
     io.out("x")
+}
+
+rn quiet(i64 _x) {
 }

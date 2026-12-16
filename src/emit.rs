@@ -312,7 +312,7 @@ impl<'a> Emitter<'a> {
             Type::List(el) => {
                 self.forward(el);
                 let ec = Self::c_name(el).unwrap_or_else(|| ctype_simple(el).to_string());
-                // `cap` > 0 only for buffers made by `push` (see rt_list_push).
+                // `cap` > 0 only for buffers made by `push` and `concat` (see rt_list_grow).
                 write!(self.defs, "struct {name} {{\n    {ec} *ptr;\n    int64_t len;\n    int64_t cap;\n}};\n\n").unwrap();
                 self.ensure(el);
             }
@@ -1703,10 +1703,13 @@ impl<'a> Emitter<'a> {
                         let Type::List(el) = &ty else { unreachable!() };
                         let (lc, ec, p) = (self.ct(&ty), self.ct(el), self.fresh("p"));
                         let (x, y) = (self.temp(&ty, x), self.temp(&ty, y));
-                        self.line(&format!("{ec} *{p} = rt_alloc(({x}.len + {y}.len) * (int64_t)sizeof({ec}));"));
-                        self.line(&format!("if ({x}.len) memcpy({p}, {x}.ptr, (size_t){x}.len * sizeof({ec}));"));
+                        let cap = self.fresh("cap");
+                        self.line(&format!("int64_t {cap};"));
+                        self.line(&format!(
+                            "{ec} *{p} = rt_list_grow({x}.ptr, {x}.len, {x}.cap, {y}.len, (int64_t)sizeof({ec}), &{cap});"
+                        ));
                         self.line(&format!("if ({y}.len) memcpy({p} + {x}.len, {y}.ptr, (size_t){y}.len * sizeof({ec}));"));
-                        self.temp(&ty, format!("({lc}){{{p}, {x}.len + {y}.len}}"))
+                        self.temp(&ty, format!("({lc}){{{p}, {x}.len + {y}.len, {cap}}}"))
                     }
                     CallRes::Builtin(Builtin::Std(f)) => {
                         let atoms: Vec<String> = args.iter().map(|a| self.expr(&a.value)).collect();
@@ -1742,7 +1745,7 @@ impl<'a> Emitter<'a> {
                         let (src, p, cap) = (self.temp(&ty, l), self.fresh("p"), self.fresh("cap"));
                         self.line(&format!("int64_t {cap};"));
                         self.line(&format!(
-                            "{ec} *{p} = rt_list_push({src}.ptr, {src}.len, {src}.cap, (int64_t)sizeof({ec}), &{cap});"
+                            "{ec} *{p} = rt_list_grow({src}.ptr, {src}.len, {src}.cap, 1, (int64_t)sizeof({ec}), &{cap});"
                         ));
                         self.line(&format!("{p}[{src}.len] = {x};"));
                         self.temp(&ty, format!("({lc}){{{p}, {src}.len + 1, {cap}}}"))
