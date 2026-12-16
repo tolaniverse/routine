@@ -1,11 +1,12 @@
 [package]
 name = "routine-lang"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Compiler and language server for Routine, a small language for background work: supervised routines, per-routine memory, compiler-checked capabilities"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tolaniverse/routine"
+homepage = "https://tolaniverse.github.io/routine/"
 readme = "README.md"
 keywords = ["language", "compiler", "concurrency", "capabilities", "lsp"]
 categories = ["compilers", "command-line-utilities", "concurrency"]

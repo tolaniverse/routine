@@ -34,7 +34,8 @@ rn double(i8 x, i8 y) <- i8 | error {
 - There is no garbage collector. Each routine has its own memory, which is freed
   when it ends.
 
-[SPEC.md](SPEC.md) describes the whole language.
+Documentation: https://tolaniverse.github.io/routine/. [SPEC.md](SPEC.md) describes
+the whole language.
 
 ## Install
 
