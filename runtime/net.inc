@@ -360,7 +360,8 @@ static int wait_fd(int fd, atomic_int *closed, short events, int64_t deadline) {
         }
         struct pollfd p = {fd, events, 0};
         int n = poll(&p, 1, slice);
-        if (n > 0) result = closed && atomic_load(closed) ? WAIT_CLOSED : WAIT_READY;
+        if (n > 0 && rt_is_cancelled()) result = WAIT_CANCELLED; /* don't take what nobody wants */
+        else if (n > 0) result = closed && atomic_load(closed) ? WAIT_CLOSED : WAIT_READY;
         else if (slice == 0) result = WAIT_TIMEOUT;
     }
     block_end();

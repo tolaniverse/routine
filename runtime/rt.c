@@ -53,7 +53,8 @@ static _Thread_local int crash_line;
 /* "line 3", or "shop/cart.rn line 3" for a file that isn't the main one. */
 static const char *place(int line, char *buf, size_t n) {
     int file = line / RT_FILE_LINES, at = line % RT_FILE_LINES;
-    if (file > 0 && file < rt_files.count) snprintf(buf, n, "%s line %d", rt_files.names[file], at);
+    if (line == 0) snprintf(buf, n, "unknown line");
+    else if (file > 0 && file < rt_files.count) snprintf(buf, n, "%s line %d", rt_files.names[file], at);
     else snprintf(buf, n, "line %d", at);
     return buf;
 }
@@ -65,19 +66,35 @@ static _Thread_local rt_step crash_steps[TRACE_MAX];
 static _Thread_local int crash_step_count;
 static char *main_hi; /* above every frame of the main thread */
 
+/* Can memory be read? Asks the system, which doesn't crash. */
+static int readable(const void *p, size_t n) {
+    int fd[2];
+    if (pipe(fd) != 0) return 0;
+    int ok = write(fd[1], p, n) == (ssize_t)n;
+    close(fd[0]);
+    close(fd[1]);
+    return ok;
+}
+
+/* Frames of calls that the C compiler merged can be in any order. */
+enum { FRAME_SLACK = 4096 };
+
 /* Write down the calls that led to `at`. The same line several times in a row
  * (recursion) is one step. Keeps the first and the last steps, and looks at
- * `limit` frames at most. Frames outside lo..hi are not touched if `hi`. */
+ * `limit` frames at most. With `hi`, this comes from a guess (see `recursion`):
+ * frames outside lo..hi are only touched if that can't crash. */
 static int walk(rt_step *out, rt_at at, int64_t limit, const char *lo, const char *hi) {
     if (at.line == 0) return 0;
     rt_step last[TRACE_LAST];
     rt_step now = {at.line, 1, 0};
     int n = 0;
     int64_t more = 0; /* steps after the first ones */
+    int outside = 200;
     const rt_frame *f = at.up;
     for (;;) {
         const char *p = (const char *)f;
-        int gone = limit-- <= 0 || (hi && (p < lo || p >= hi));
+        int gone = limit-- <= 0;
+        if (f && hi && (p < lo || p >= hi)) gone |= ((uintptr_t)p & 7) || outside-- <= 0 || !readable(p, sizeof *f);
         if (f && !gone && f->line == now.line && f->spawned == now.spawned) {
             now.times++;
         } else {
@@ -91,7 +108,7 @@ static int walk(rt_step *out, rt_at at, int64_t limit, const char *lo, const cha
             }
             now = (rt_step){f->line, 1, f->spawned};
         }
-        lo = hi ? p + 1 : lo; /* callers are further up the stack */
+        if (hi && p >= lo && p < hi) lo = p - FRAME_SLACK; /* callers are further up the stack */
         f = f->up;
     }
     if (more > TRACE_LAST) out[n++] = (rt_step){0, (int)(more - TRACE_LAST), 0};
@@ -127,7 +144,7 @@ static void step_text(const rt_step *steps, int n, int i, char *buf, size_t size
     if (s->times < 0) snprintf(times, sizeof times, " (many times)");
     if (s->times > 1) snprintf(times, sizeof times, " (%d times)", s->times);
     snprintf(buf, size, "%-*s  %s line %d%s%s", width, routine_at(s->line), file < rt_files.count ? rt_files.names[file] : "?",
-             s->line % RT_FILE_LINES, s->spawned ? " (spawn)" : "", times);
+             s->line % RT_FILE_LINES, s->spawned == RT_IN_SPAWN ? " (spawn)" : s->spawned == RT_IN_CLOSURE ? " (closure)" : "", times);
 }
 
 static void trace_print(const rt_step *steps, int n) {
@@ -1791,12 +1808,14 @@ static int recursion(rt_step *out) {
     for (const char *p = from; p < from + (1 << 18); p += 8) {
         const rt_frame *f = (const rt_frame *)(const void *)p;
         int ok = 0;
-        while (ok < LINKS && f->spawned == 0 && f->line > 0 && (const char *)f->up > (const char *)f &&
+        while (ok < LINKS && (f->spawned == 0 || f->spawned == RT_IN_CLOSURE) && f->line > 0 && f->up != f &&
+               (const char *)f->up > (const char *)f - FRAME_SLACK && (const char *)f->up > from - FRAME_SLACK &&
                (const char *)f->up < hi - sizeof *f && ((uintptr_t)f->up & 7) == 0)
             f = f->up, ok++;
+        const char *end = (const char *)f;
         f = (const rt_frame *)(const void *)p;
-        if (ok < LINKS) continue;
-        int n = walk(out, (rt_at){f->up, f->line}, INT64_MAX, from, hi - sizeof *f);
+        if (ok < LINKS || end < p + LINKS) continue; /* it must get somewhere */
+        int n = walk(out, (rt_at){f->up, f->line}, (int64_t)(stack_len / sizeof *f), from - FRAME_SLACK, hi - sizeof *f);
         /* It started above the end of the stack, so the numbers are too low. */
         for (int i = 0; i < n; i++)
             if (out[i].line && out[i].times > LINKS) out[i].times = -1;
@@ -2001,6 +2020,7 @@ int rt_io_in(rt_str *out, rt_error *err, rt_at line) {
     (void)err;
     fflush(stdout); /* show a question before waiting for the answer */
     for (;;) {
+        if (rt_is_cancelled()) rt_cancelled(); /* leave the line for the next one */
         pthread_mutex_lock(&in_lock);
         char *nl = in_len > in_seen ? memchr(in_buf + in_seen, '\n', in_len - in_seen) : NULL;
         struct pollfd p = {0, POLLIN, 0};
@@ -2024,7 +2044,7 @@ int rt_io_in(rt_str *out, rt_error *err, rt_at line) {
             }
             ssize_t n = read(0, in_buf + in_len, in_cap - in_len);
             if (n > 0) in_len += (size_t)n;
-            else if (n == 0) in_end = 1;
+            else if (n == 0 || errno == EBADF) in_end = 1; /* EBADF: started without stdin */
             else if (errno != EINTR && errno != EAGAIN) {
                 char why[200];
                 snprintf(why, sizeof why, "cannot read stdin: %s", strerror(errno));
@@ -2047,6 +2067,6 @@ int rt_io_in(rt_str *out, rt_error *err, rt_at line) {
         int end = in_end;
         pthread_mutex_unlock(&in_lock);
         if (end) return 2;
-        if (wait_fd(0, NULL, POLLIN, -1) == WAIT_CANCELLED) rt_cancelled();
+        wait_fd(0, NULL, POLLIN, deadline_after(20 * 1000000)); /* and look again: stops soon when told to */
     }
 }

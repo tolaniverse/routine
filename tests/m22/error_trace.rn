@@ -12,7 +12,7 @@
 # main   error_trace.rn line 57
 # -- a library
 # parse           error_trace.rn line 30
-# main            error_trace.rn line 61
+# main            error_trace.rn line 61 (closure)
 # std.jobs.retry  std/jobs.rn line 18
 # main            error_trace.rn line 61
 # -- kept

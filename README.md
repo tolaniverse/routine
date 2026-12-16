@@ -214,7 +214,7 @@ what works; [tests/README.md](tests/README.md) explains the tests.
 | 19 | Capability parameters: `uses C` | Done (12 tests) |
 | 20 | `std.list` and `std.jobs`, written in Routine | Done (5 tests) |
 | 21 | `routine fmt`, and tidying files on save in editors | Done (unit tests) |
-| 22 | Traces: the calls that led to an error or a crash | Done (10 tests) |
+| 22 | Traces: the calls that led to an error or a crash | Done (12 tests) |
 | 23 | `io.in`: reading stdin | Done (3 tests) |
 
 ## Working on the compiler

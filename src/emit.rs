@@ -233,6 +233,8 @@ struct Saved<'a> {
 
 #[derive(Default)]
 struct Emitter<'a> {
+    /// The next block ends where the routine ends: nothing comes after it.
+    last: bool,
     /// The routine being written, outside of closures.
     current: Option<&'a Routine>,
     decls: HashMap<String, &'a TypeDecl>,
@@ -443,6 +445,7 @@ impl<'a> Emitter<'a> {
         self.line("rt_frame _fr = {_up, 0, 0};");
         self.line("_again:;");
         self.current = Some(r);
+        self.last = r.ret == Type::Void;
         self.block(&r.body);
         self.current = None;
         self.function_end(&r.ret, r.line);
@@ -451,6 +454,22 @@ impl<'a> Emitter<'a> {
         self.out.push('\n');
         self.rets.pop();
         self.cap_stack.pop();
+    }
+
+    /// `return f(...)` inside `f` goes back to the start instead of calling, so it
+    /// can go on for ever without using more stack.
+    fn start_over(&mut self, e: &Expr) {
+        let (params, args) = self.calls_itself(e).expect("checked by the caller");
+        let mut news = Vec::new();
+        for (p, a) in params.iter().zip(args) {
+            let v = self.expr(a);
+            news.push((p.name.clone(), self.temp(&p.ty, v)));
+        }
+        for (name, v) in news {
+            self.line(&format!("v_{name} = {v};"));
+        }
+        self.line("rt_check_cancel();");
+        self.line("goto _again;");
     }
 
     /// The parameters and new arguments, if `e` is a call of the routine it's in.
@@ -481,9 +500,12 @@ impl<'a> Emitter<'a> {
     }
 
     fn block(&mut self, b: &Block) {
-        for s in b {
+        let last = std::mem::take(&mut self.last);
+        for (i, s) in b.iter().enumerate() {
+            self.last = last && i + 1 == b.len();
             self.stmt(s);
         }
+        self.last = false;
     }
 
     fn nested(&mut self, b: &Block) {
@@ -493,6 +515,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) {
+        let last = std::mem::take(&mut self.last);
         match &s.kind {
             StmtKind::Let { name, ty, value, .. } => {
                 let a = self.expr(value);
@@ -520,6 +543,8 @@ impl<'a> Emitter<'a> {
                 }
                 self.line(&format!("v_{name} = {a};"));
             }
+            // `f(...)` as the last thing in an `f` that returns nothing.
+            StmtKind::Expr(e) if last && e.ty == Type::Void && self.calls_itself(e).is_some() => self.start_over(e),
             StmtKind::Expr(e) => {
                 self.expr(e);
             }
@@ -534,21 +559,7 @@ impl<'a> Emitter<'a> {
                     self.line(&format!("return ({c}){{.tag = 0}};"));
                 }
             }
-            StmtKind::Return(Some(e)) if self.calls_itself(e).is_some() => {
-                // `return f(...)` inside `f` goes back to the start instead, so it
-                // can go on for ever without using more stack.
-                let (params, args) = self.calls_itself(e).expect("just checked");
-                let mut news = Vec::new();
-                for (p, a) in params.iter().zip(args) {
-                    let v = self.expr(a);
-                    news.push((p.name.clone(), self.temp(&p.ty, v)));
-                }
-                for (name, v) in news {
-                    self.line(&format!("v_{name} = {v};"));
-                }
-                self.line("rt_check_cancel();");
-                self.line("goto _again;");
-            }
+            StmtKind::Return(Some(e)) if self.calls_itself(e).is_some() => self.start_over(e),
             StmtKind::Return(Some(e)) => {
                 let a = self.expr(e);
                 let ret = self.rets.last().cloned().unwrap_or(Type::Void);
@@ -580,9 +591,11 @@ impl<'a> Emitter<'a> {
             StmtKind::If { cond, then, els } => {
                 let c = self.expr(cond);
                 self.line(&format!("if ({c}) {{"));
+                self.last = last;
                 self.nested(then);
                 if let Some(els) = els {
                     self.line("} else {");
+                    self.last = last;
                     self.nested(els);
                 }
                 self.line("}");
@@ -673,7 +686,7 @@ impl<'a> Emitter<'a> {
                 }
                 self.line(&format!("{brk}: ;"));
             }
-            StmtKind::Match { subject, arms, .. } => self.match_stmt(subject, arms),
+            StmtKind::Match { subject, arms, .. } => self.match_stmt(subject, arms, last),
             StmtKind::Spawn { lines, catch, first, restart } => {
                 self.spawn_stmt(lines, catch.as_ref(), *first, restart.as_ref())
             }
@@ -1109,7 +1122,7 @@ impl<'a> Emitter<'a> {
 
             let args_var = format!("_{id}");
             self.line(&format!("struct {id} *{args_var} = rt_alloc(sizeof *{args_var});"));
-            self.line(&format!("{args_var}->at = (rt_frame){{_up, {}, 1}};", sl.line));
+            self.line(&format!("{args_var}->at = (rt_frame){{_up, {}, RT_IN_SPAWN}};", sl.line));
             for (f, _, atom) in &fields {
                 self.line(&format!("{args_var}->{f} = {atom};"));
             }
@@ -1266,7 +1279,7 @@ impl<'a> Emitter<'a> {
         self.line("}");
     }
 
-    fn match_stmt(&mut self, subject: &Expr, arms: &[Arm]) {
+    fn match_stmt(&mut self, subject: &Expr, arms: &[Arm], last: bool) {
         let a = self.expr(subject);
         let s = self.temp(&subject.ty, a);
         for (i, arm) in arms.iter().enumerate() {
@@ -1319,6 +1332,7 @@ impl<'a> Emitter<'a> {
                 }
                 _ => {}
             }
+            self.last = last;
             self.block(&arm.body);
             self.indent -= 1;
         }
@@ -1515,7 +1529,7 @@ impl<'a> Emitter<'a> {
         }
         self.line(&format!("static {rc} {fname}({ps}) {{"));
         self.indent += 1;
-        self.line("rt_frame _fr = {_up, 0, 0};");
+        self.line("rt_frame _fr = {_up, 0, RT_IN_CLOSURE};");
         if c.captures.is_empty() {
             self.line("(void)env_;");
         } else {

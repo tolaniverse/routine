@@ -23,8 +23,10 @@ typedef struct {
 typedef struct rt_frame {
     const struct rt_frame *up;
     int line;
-    int spawned; /* the call is a line of a `spawn` block */
+    int spawned; /* RT_IN_... */
 } rt_frame;
+/* The call is a line of a `spawn` block, or inside an inline routine. */
+enum { RT_IN_SPAWN = 1, RT_IN_CLOSURE = 2 };
 typedef struct {
     const rt_frame *up;
     int line;

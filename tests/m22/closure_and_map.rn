@@ -1,0 +1,27 @@
+# expect-output:
+# check  closure_and_map.rn line 11
+# total  closure_and_map.rn line 26 (closure)
+# total  closure_and_map.rn line 26
+# main   closure_and_map.rn line 17 (spawn)
+mod main
+
+import std.io
+
+rn check(i64 n) <- i64 {
+    return 10 / (n - 2)
+}
+
+## A closure and the call it's given to can be on one line.
+rn main {
+    spawn {
+        n = total([1, 2, 3])
+    } catch (e) {
+        io.out(e.trace)
+        return
+    }
+    io.out("$n")
+}
+
+rn total([]i64 xs) <- i64 {
+    return xs.map(rn(x) -> check(x))[0]
+}

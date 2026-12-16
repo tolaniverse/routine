@@ -500,8 +500,14 @@ error: cannot read missing.txt: No such file or directory
   long trace keeps its first 20 and last 8 lines.
 - Traces are always on. They cost a few percent in code that does almost nothing
   but call small routines, and nothing you'd notice elsewhere.
-- `return f(...)` inside `f` itself starts `f` over instead of calling it. It
-  uses no stack, and doesn't show up in traces.
+- `(closure)` marks a call made inside an inline routine.
+- `return f(...)` inside `f` itself starts `f` over instead of calling it, and so
+  does `f(...)` as the last thing in an `f` that returns nothing. It uses no
+  stack, and doesn't show up in traces. Every other call uses stack until it
+  returns.
+- An error more than 1000 calls deep only has the innermost ones, and then
+  `...`. When the stack runs out, the trace starts somewhere in the recursion,
+  because the exact place isn't known.
 
 ### Details
 

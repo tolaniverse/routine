@@ -1,0 +1,29 @@
+# expect-output:
+# crash: stack overflow
+# calls ping and pong: true, ends at the spawn: true
+mod main
+
+import std.io
+import std.list
+
+rn ping(i64 n) <- i64 {
+    return pong(n + 1) + 1
+}
+
+rn pong(i64 n) <- i64 {
+    return ping(n + 1) + 1
+}
+
+## Which routine the stack ran out in isn't known, but the calls are.
+rn main {
+    spawn {
+        n = ping(0)
+    } catch (e) {
+        lines = e.trace.split("\n")
+        both = lines[..2].any(rn(l) -> l.starts_with("ping")) and lines[..2].any(rn(l) -> l.starts_with("pong"))
+        spawned = lines[len(lines) - 1] == "main  mutual_overflow.rn line 20 (spawn)"
+        io.out("$e\ncalls ping and pong: $both, ends at the spawn: $spawned")
+        return
+    }
+    io.out("$n")
+}

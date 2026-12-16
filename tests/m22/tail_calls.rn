@@ -2,6 +2,9 @@
 # 50000005000000
 # 3 2 1 0
 # swapped 2 1
+# done 10000000
+# matched 3000000
+# 2 1 0 end
 # took too long
 import std.io
 import std.jobs
@@ -33,6 +36,38 @@ rn swap(i64 times, i64 a, i64 b) <- str {
     return swap(times - 1, b, a)
 }
 
+type Step = Go(i64 left, i64 sum) | Stop(i64 sum)
+
+## Also as the last thing in a routine that returns nothing.
+rn down(i64 n, i64 sum) {
+    if n == 0 {
+        io.out("done $sum")
+    } else {
+        down(n - 1, sum + 1)
+    }
+}
+
+rn steps(Step s) {
+    match s {
+        Go(left, sum) -> {
+            if left == 0 {
+                steps(Stop(sum))
+            } else {
+                steps(Go(left - 1, sum + 1))
+            }
+        }
+        Stop(sum) -> io.out("matched $sum")
+    }
+}
+
+## But not when there's more to do after it.
+rn count_up(i64 n, inbox[str] out) {
+    if n > 0 {
+        count_up(n - 1, out)
+    }
+    out.send("${n}")
+}
+
 rn spin(i64 n) <- i64 | error {
     return spin(n ^ 1)
 }
@@ -41,6 +76,16 @@ rn main {
     io.out("${count(10000000, 0)}")
     io.out(show(3, ""))
     io.out(swap(3, 1, 2))
+    down(10000000, 0)
+    steps(Go(3000000, 0))
+    out = inbox[str](size: 10)
+    count_up(2, out)
+    out.close()
+    mut line = "end"
+    for s in out {
+        line = "$s $line"
+    }
+    io.out(line)
     n = jobs.within(30ms, rn() -> spin(0)) catch (e) {
         io.out(e)
         return
