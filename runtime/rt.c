@@ -1815,6 +1815,7 @@ static int recursion(rt_step *out) {
         const char *end = (const char *)f;
         f = (const rt_frame *)(const void *)p;
         if (ok < LINKS || end < p + LINKS) continue; /* it must get somewhere */
+        f = f->up; /* `p` may be a leftover copy; what it points to is a real frame */
         int n = walk(out, (rt_at){f->up, f->line}, (int64_t)(stack_len / sizeof *f), from - FRAME_SLACK, hi - sizeof *f);
         /* It started above the end of the stack, so the numbers are too low. */
         for (int i = 0; i < n; i++)
