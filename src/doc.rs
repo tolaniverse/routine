@@ -73,7 +73,7 @@ fn generics(names: &[String]) -> String {
 
 pub fn signature(r: &Routine) -> String {
     let ps: Vec<String> = r.params.iter().map(|p| format!("{} {}", p.ty, p.name)).collect();
-    let mut s = format!("{}rn {}", if r.public { "pub " } else { "" }, r.name);
+    let mut s = format!("{}rn {}", if r.public { "pub " } else { "" }, shown(&r.name));
     s += &generics(&r.generics);
     if !ps.is_empty() {
         write!(s, "({})", ps.join(", ")).unwrap();
@@ -91,9 +91,26 @@ fn wire_text(wire: &Option<String>) -> String {
     wire.as_ref().map(|w| format!(" as {w:?}")).unwrap_or_default()
 }
 
+/// A routine of an interface.
+pub fn method_text(m: &Method) -> String {
+    let ps: Vec<String> = m.params.iter().map(|p| format!("{} {}", p.ty, p.name)).collect();
+    let mut s = format!("rn {}({})", m.name, ps.join(", "));
+    if m.ret != Type::Void {
+        write!(s, " <- {}", m.ret).unwrap();
+    }
+    if !m.caps.is_empty() {
+        write!(s, " uses {}", caps_to_string(&m.caps)).unwrap();
+    }
+    s
+}
+
 /// A type declaration on one line.
 pub fn type_text(t: &TypeDecl) -> String {
     match &t.kind {
+        TypeDeclKind::Interface(ms) => {
+            let m: Vec<String> = ms.iter().map(method_text).collect();
+            format!("interface {} {{ {} }}", t.name, m.join("; "))
+        }
         TypeDeclKind::Struct(fs) => {
             let f: Vec<String> = fs.iter().map(|f| format!("{} {}{}", f.ty, f.name, wire_text(&f.wire))).collect();
             format!("type {}{} {{ {} }}", t.name, generics(&t.params), f.join("; "))
@@ -192,6 +209,11 @@ fn walk_stmt(s: &Stmt, f: &mut Facts) {
                         v.extend(args.iter().map(|a| &a.value));
                         (n.clone(), v)
                     }
+                    ExprKind::Method { res: CallRes::Interface(n, _), name, recv, args, .. } => {
+                        let mut v = vec![recv.as_ref()];
+                        v.extend(args.iter().map(|a| &a.value));
+                        (format!("{n}.{name}"), v)
+                    }
                     ExprKind::Call { args, .. } => ("<closure>".to_string(), args.iter().map(|a| &a.value).collect()),
                     _ => continue,
                 };
@@ -227,6 +249,11 @@ fn walk_expr(e: &Expr, f: &mut Facts) {
             for a in args {
                 walk_expr(&a.value, f);
             }
+        }
+        // Whoever gets the value may call them.
+        ExprKind::ToInterface { value, impls } => {
+            f.calls.extend(impls.iter().map(|i| i.0.clone()));
+            walk_expr(value, f);
         }
         ExprKind::RoutineRef(n) | ExprKind::GenericRef(n, _) => {
             f.calls.insert(n.clone());
@@ -333,7 +360,7 @@ fn tree(
         let branch = if last { "└── " } else { "├── " };
         let cap = caps.get(&e.callee).map(|c| if c.is_empty() { String::new() } else { format!("  [uses {}]", caps_to_string(c)) }).unwrap_or_default();
         let rec = path.contains(&e.callee);
-        writeln!(out, "{prefix}{branch}{} → {}{cap}{}", e.how, e.callee, if rec { "  (recursive)" } else { "" }).unwrap();
+        writeln!(out, "{prefix}{branch}{} → {}{cap}{}", e.how, shown(&e.callee), if rec { "  (recursive)" } else { "" }).unwrap();
         if !rec && path.len() < 12 {
             path.push(e.callee.clone());
             let next = format!("{prefix}{}", if last { "    " } else { "│   " });
@@ -399,7 +426,8 @@ pub fn render(file: &str, prog: &Program, measured: Option<&HashMap<String, Meas
         writeln!(out, "- **Capabilities:** {}", caps_text(&caps[&r.name])).unwrap();
         let f = &facts[&r.name];
         if !f.calls.is_empty() {
-            let c: Vec<String> = f.calls.iter().map(|c| format!("`{c}`")).collect();
+            let mut c: Vec<String> = f.calls.iter().map(|c| format!("`{}`", shown(c))).collect();
+            c.dedup(); // routines that share a name
             writeln!(out, "- **Calls:** {}", c.join(", ")).unwrap();
         }
         if !f.spawns.is_empty() {
@@ -412,11 +440,11 @@ pub fn render(file: &str, prog: &Program, measured: Option<&HashMap<String, Meas
             }
             let c: Vec<String> = counted
                 .iter()
-                .map(|(c, h, n)| if *n > 1 { format!("`{c}` ×{n} ({h})") } else { format!("`{c}` ({h})") })
+                .map(|(c, h, n)| if *n > 1 { format!("`{}` ×{n} ({h})", shown(c)) } else { format!("`{}` ({h})", shown(c)) })
                 .collect();
             writeln!(out, "- **Spawns:** {}", c.join(", ")).unwrap();
         }
-        if let Some(x) = measured.and_then(|m| m.get(&r.name)) {
+        if let Some(x) = measured.and_then(|m| m.get(shown(&r.name))) {
             let avg = if x.count > 0 { x.total_ns / x.count } else { 0 };
             writeln!(
                 out,

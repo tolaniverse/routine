@@ -1,0 +1,24 @@
+import std.io
+
+interface Empty {               # error: an interface needs at least one routine
+}
+
+interface Twice {
+    rn a
+    rn a(i64 n)                 # error: `a` is already declared
+    rn b(Nope n)                # error: unknown type `Nope`
+}
+
+type Twice {                    # error: `Twice` is already declared
+    i64 n
+}
+
+rn b(Twice t, i64 n) {          # error: `Twice` already has a routine `b`
+    io.out("$n")
+    t.a()
+}
+
+rn main {
+    interfaces = 1
+    io.out("$interfaces")
+}

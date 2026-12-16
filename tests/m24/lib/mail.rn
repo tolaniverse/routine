@@ -1,0 +1,29 @@
+mod mail
+
+import std.io
+
+pub interface Sender {
+    rn send(str text) <- void | error
+}
+
+pub type Post {
+    str to
+}
+
+pub rn send(Post p, str text) <- void | error {
+    io.out("post to ${p.to}: $text")
+}
+
+pub type Secret {
+    i64 n
+}
+
+rn send(Secret _s, str _text) <- void | error {
+    return error("never")
+}
+
+## It knows nothing of the types that others make.
+pub rn twice(Sender s, str text) <- void | error {
+    s.send(text)?
+    s.send(text)?
+}

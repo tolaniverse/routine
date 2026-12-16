@@ -66,7 +66,7 @@ pub fn emit(prog: &Program) -> String {
     places.extend(prog.types.iter().filter(|d| d.line < STD_LINE).map(|d| (d.line, d.name.as_str())));
     places.sort();
     places.dedup_by_key(|p| p.0); // versions of a generic routine
-    let items: Vec<String> = places.iter().map(|(l, n)| format!("{{{l}, {}}}", c_quoted(n.split('[').next().unwrap_or(n)))).collect();
+    let items: Vec<String> = places.iter().map(|(l, n)| format!("{{{l}, {}}}", c_quoted(shown(n)))).collect();
     writeln!(c, "const rt_place rt_places[] = {{{}}};\nconst int rt_place_count = {};\n", items.join(", "), items.len()).unwrap();
     write!(c, "int main(int argc, char **argv) {{\n    rt_init(argc, argv);\n{main_call}    return 0;\n}}\n").unwrap();
     c
@@ -233,6 +233,8 @@ struct Saved<'a> {
 
 #[derive(Default)]
 struct Emitter<'a> {
+    /// What makes a type an interface -> the name of its table.
+    vtables: HashMap<String, String>,
     /// The next block ends where the routine ends: nothing comes after it.
     last: bool,
     /// The routine being written, outside of closures.
@@ -316,6 +318,8 @@ impl<'a> Emitter<'a> {
                 let decl = self.decls[n.as_str()];
                 let mut body = String::new();
                 match &decl.kind {
+                    // `vt`: how to copy the value, and then its routines.
+                    TypeDeclKind::Interface(_) => body.push_str("    void *obj;\n    void (*const *vt)(void);\n"),
                     TypeDeclKind::Struct(fields) => {
                         for f in fields {
                             let ft = self.ct(&f.ty);
@@ -997,6 +1001,7 @@ impl<'a> Emitter<'a> {
                 body.push_str(&format!("    {c} r = v;\n"));
                 let decl = self.decls[n.as_str()];
                 match &decl.kind {
+                    TypeDeclKind::Interface(_) => body.push_str("    r.obj = ((void *(*)(void *))v.vt[0])(v.obj);\n"),
                     TypeDeclKind::Struct(fields) => {
                         for f in fields {
                             let v = self.copy_value(&f.ty, &format!("v.f_{}", f.name));
@@ -1089,7 +1094,7 @@ impl<'a> Emitter<'a> {
                         }
                     };
                 }
-                ExprKind::Method { recv, args, res: CallRes::Routine(name), .. } => {
+                ExprKind::Method { recv, args, res: res @ (CallRes::Routine(_) | CallRes::Interface(..)), .. } => {
                     let r = self.expr(recv);
                     fields.push(("a0".into(), concrete(&recv.ty), r));
                     let mut atoms = vec!["s->a0".to_string()];
@@ -1099,7 +1104,11 @@ impl<'a> Emitter<'a> {
                         fields.push((format!("a{}", i + 1), ty, at));
                         atoms.push(format!("s->a{}", i + 1));
                     }
-                    call_expr = format!("rn_{}({})", c_ident(name), with_frame("&s->at", &atoms));
+                    call_expr = match res {
+                        CallRes::Interface(name, i) => self.interface_call(name, *i, "s->a0", "&s->at", &atoms[1..]),
+                        CallRes::Routine(name) => format!("rn_{}({})", c_ident(name), with_frame("&s->at", &atoms)),
+                        _ => unreachable!("just matched"),
+                    };
                 }
                 _ => unreachable!("checker only allows routine calls in spawn"),
             }
@@ -1160,8 +1169,9 @@ impl<'a> Emitter<'a> {
         for (i, sl) in lines.iter().enumerate() {
             let name = match &sl.call.kind {
                 ExprKind::Call { res: CallRes::Routine(n), .. } | ExprKind::Method { res: CallRes::Routine(n), .. } => {
-                    n.split('[').next().unwrap_or_default().to_string() // all versions count as one
+                    shown(n).to_string() // all versions count as one
                 }
+                ExprKind::Method { res: CallRes::Interface(n, _), name, .. } => format!("{n}.{name}"),
                 _ => "<closure>".to_string(),
             };
             self.line(&format!("rt_set_name(&{group}, {i}, \"{name}\");"));
@@ -1312,7 +1322,7 @@ impl<'a> Emitter<'a> {
                                 .find(|v| &v.name == name)
                                 .map(|v| v.fields.iter().map(|p| p.name.clone()).collect())
                                 .unwrap_or_default(),
-                            TypeDeclKind::Struct(_) => Vec::new(),
+                            TypeDeclKind::Struct(_) | TypeDeclKind::Interface(_) => Vec::new(),
                         },
                         _ => Vec::new(),
                     };
@@ -1433,6 +1443,69 @@ impl<'a> Emitter<'a> {
             }
             Mode::Wrap => self.temp(to, format!("({t}){a}")),
         }
+    }
+
+    /// The table of routines that makes a `from` an interface.
+    fn vtable(&mut self, from: &Type, to: &Type, impls: &[(String, Vec<Type>)]) -> String {
+        let names: Vec<&str> = impls.iter().map(|i| i.0.as_str()).collect();
+        let key = format!("{from} as {to}: {}", names.join(" "));
+        if let Some(vt) = self.vtables.get(&key) {
+            return vt.clone();
+        }
+        let vt = format!("vt_{}", self.vtables.len());
+        self.vtables.insert(key, vt.clone());
+        let Type::Named(iface) = to else { unreachable!("an interface") };
+        let TypeDeclKind::Interface(methods) = &self.decls[iface.as_str()].kind else { unreachable!("an interface") };
+        let c = self.ct(from);
+        let copy = self.copy_value(from, &format!("*({c} *)p"));
+        let mut text = format!("static void *{vt}_copy(void *p) {{\n    {c} *r = rt_alloc(sizeof *r);\n    *r = {copy};\n    return r;\n}}\n");
+        let mut entries = vec![format!("(void (*)(void)){vt}_copy")];
+        for (i, (m, name)) in methods.iter().zip(&names).enumerate() {
+            let ret = self.sigs[*name].1.clone();
+            let saved = self.start_function();
+            let (rc, mut ps, mut atoms) = (self.ct(&m.ret), String::new(), vec![format!("*({c} *)obj")]);
+            for (k, p) in m.params.iter().enumerate() {
+                let pc = self.ct(&p.ty);
+                write!(ps, ", {pc} a{k}").unwrap();
+                atoms.push(format!("a{k}"));
+            }
+            self.line(&format!("static {rc} {vt}_{i}(void *obj, const rt_frame *_up{ps}) {{"));
+            self.indent += 1;
+            let call = format!("rn_{}({})", c_ident(name), with_frame("_up", &atoms));
+            let mut v = String::new();
+            if ret == Type::Void {
+                self.line(&format!("{call};"));
+            } else {
+                v = self.temp(&ret, call);
+            }
+            if ret != m.ret {
+                v = self.widen(v, &ret, &m.ret);
+            }
+            if m.ret != Type::Void {
+                self.line(&format!("return {v};"));
+            }
+            self.indent -= 1;
+            self.line("}");
+            text += &self.end_function(saved);
+            entries.push(format!("(void (*)(void)){vt}_{i}"));
+        }
+        writeln!(text, "static void (*const {vt}[])(void) = {{{}}};\n", entries.join(", ")).unwrap();
+        self.wrappers.push_str(&text);
+        vt
+    }
+
+    /// The C for calling routine `i` of interface `name` on the atom `x`.
+    fn interface_call(&mut self, name: &str, i: usize, x: &str, frame: &str, args: &[String]) -> String {
+        let TypeDeclKind::Interface(methods) = &self.decls[name].kind else { unreachable!("an interface") };
+        let m = &methods[i];
+        let mut sig = format!("{} (*)(void *, const rt_frame *", self.ct(&m.ret));
+        for p in &m.params {
+            let pc = self.ct(&p.ty);
+            write!(sig, ", {pc}").unwrap();
+        }
+        let mut all = vec![format!("{x}.obj"), frame.to_string()];
+        all.extend_from_slice(args);
+        format!("(({sig})){x}.vt[{}])({})", i + 1, all.join(", "))
     }
 
     /// Call a routine value `f` (an atom).
@@ -1589,7 +1662,7 @@ impl<'a> Emitter<'a> {
     fn struct_fields(&self, name: &str) -> &'a [Field] {
         match &self.decls[name].kind {
             TypeDeclKind::Struct(fs) => fs,
-            TypeDeclKind::Union(_) => &[],
+            TypeDeclKind::Union(_) | TypeDeclKind::Interface(_) => &[],
         }
     }
 
@@ -1641,6 +1714,15 @@ impl<'a> Emitter<'a> {
             }
             ExprKind::Name(n) => format!("v_{n}"),
             ExprKind::RoutineRef(n) => self.routine_ref(n),
+            ExprKind::ToInterface { value, impls } => {
+                let from = value.coerce.clone().unwrap_or_else(|| concrete(&value.ty));
+                let a = self.expr(value);
+                let vt = self.vtable(&from, &ty, impls);
+                let (c, p, ic) = (self.ct(&from), self.fresh("p"), self.ct(&ty));
+                self.line(&format!("{c} *{p} = rt_alloc(sizeof *{p});"));
+                self.line(&format!("*{p} = {a};"));
+                self.temp(&ty, format!("({ic}){{{p}, {vt}}}"))
+            }
             ExprKind::GenericRef(..) => unreachable!("expand made it a RoutineRef"),
             ExprKind::Unary(UnOp::Neg, x) => {
                 if let ExprKind::Int(v) = x.kind {
@@ -1862,6 +1944,17 @@ impl<'a> Emitter<'a> {
                             atoms.push(self.expr(&a.value));
                         }
                         self.direct_call(name, &ty, &atoms, line)
+                    }
+                    CallRes::Interface(name, i) => {
+                        let x = self.expr(recv);
+                        let x = self.temp(&concrete(&recv.ty), x);
+                        let atoms: Vec<String> = args.iter().map(|a| self.expr(&a.value)).collect();
+                        let call = self.interface_call(name, *i, &x, &format!("RT_CALL({line})"), &atoms);
+                        if ty == Type::Void {
+                            self.line(&format!("{call};"));
+                            return String::new();
+                        }
+                        self.temp(&ty, call)
                     }
                     CallRes::ListMap | CallRes::ListFilter => {
                         let src = self.expr(recv);
@@ -2139,6 +2232,7 @@ impl<'a> Emitter<'a> {
             }
             Type::Named(n) if n == "json.Raw" => self.line("return rt_json_raw(p, &out->f_text);"),
             Type::Named(n) => match &self.decls[n.as_str()].kind {
+                TypeDeclKind::Interface(_) => unreachable!("checked: an interface can't be JSON"),
                 TypeDeclKind::Union(vs) => {
                     self.line("rt_str s;");
                     self.line("if (rt_json_str(p, &s)) return 1;");
@@ -2237,6 +2331,7 @@ impl<'a> Emitter<'a> {
             }
             Type::Named(n) if n == "json.Raw" => self.line("rt_jbuf_raw(b, v.f_text);"),
             Type::Named(n) => match &self.decls[n.as_str()].kind {
+                TypeDeclKind::Interface(_) => unreachable!("checked: an interface can't be JSON"),
                 TypeDeclKind::Union(vs) => {
                     for (tag, v) in vs.iter().enumerate() {
                         let w = c_str(v.wire.as_ref().unwrap_or(&v.name));
@@ -2429,6 +2524,7 @@ impl<'a> Emitter<'a> {
                     return false;
                 }
                 match &self.decls[n.as_str()].kind {
+                    TypeDeclKind::Interface(_) => true, // who knows
                     TypeDeclKind::Struct(fs) => fs.iter().any(|f| self.holds_socket(&f.ty, seen)),
                     TypeDeclKind::Union(vs) => vs.iter().flat_map(|v| &v.fields).any(|p| self.holds_socket(&p.ty, seen)),
                 }

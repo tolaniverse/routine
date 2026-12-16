@@ -1,0 +1,55 @@
+# expect-output:
+# slow done
+# fast wins
+# crash: index out of bounds (line 29)
+# work  spawned.rn line 29
+# main  spawned.rn line 49 (spawn)
+mod main
+
+import std.io
+
+interface Job {
+    rn work(i64 n) <- str
+}
+
+type Slow {
+    str name
+}
+
+rn work(Slow s, i64 n) <- str {
+    sleep(1ms)
+    return "${s.name} ${done(n)}"
+}
+
+type Broken {
+    []str xs
+}
+
+rn work(Broken b, i64 n) <- str {
+    return b.xs[n]
+}
+
+rn done(i64 _n) <- str {
+    return "done"
+}
+
+rn main {
+    Job a = Slow(name: "slow")
+    Job b = Broken(xs: ["x"])
+    spawn {
+        r = a.work(1)
+    }
+    io.out(r)
+    spawn first {
+        w = b.work(9)
+        w = a.work(1)
+    }
+    io.out("${w[..0]}fast wins")
+    spawn {
+        z = b.work(5)
+    } catch (e) {
+        io.out("$e\n${e.trace}")
+        return
+    }
+    io.out(z)
+}

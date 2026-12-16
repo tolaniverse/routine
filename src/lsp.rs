@@ -35,7 +35,7 @@ enum Kind {
 }
 
 const KEYWORDS: &[&str] = &[
-    "mod", "import", "pub", "rn", "return", "if", "else", "for", "in", "mut", "and", "or", "not", "true", "false", "type",
+    "mod", "import", "pub", "interface", "rn", "return", "if", "else", "for", "in", "mut", "and", "or", "not", "true", "false", "type",
     "match", "with", "none", "catch", "spawn", "first", "inbox", "restart", "uses", "break", "continue",
 ];
 
@@ -395,7 +395,7 @@ fn vars_expr(e: &Expr, v: &mut Vec<Var>) {
             vars_expr(recv, v);
             args.iter().for_each(|a| vars_expr(&a.value, v));
         }
-        ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::JsonParse(_, x) => vars_expr(x, v),
+        ExprKind::ToInterface { value: x, .. } | ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::JsonParse(_, x) => vars_expr(x, v),
         ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
             vars_expr(a, v);
             vars_expr(b, v);
@@ -550,12 +550,12 @@ impl Doc {
     /// `x.f(y)` is `f(x, y)`: from this module, or the one `x`'s type is in.
     fn method_routine(&self, ty: &Type, name: &str) -> Option<&Routine> {
         let takes = |r: &&Routine| r.params.first().is_some_and(|p| generic::takes(&r.generics, &p.ty, ty));
-        self.routine(&self.full(name)).filter(takes).or_else(|| {
+        self.routines_called(self.full(name)).find(takes).or_else(|| {
             if matches!(ty, Type::List(_)) && self.file()?.users.values().any(|u| u.0 == "std.list") {
-                return self.routine(&join_name("std.list", name)).filter(takes);
+                return self.routines_called(join_name("std.list", name)).find(takes);
             }
             let (Type::Named(n) | Type::App(n, _)) = ty else { return None };
-            self.routine(&join_name(split_name(n).0, name)).filter(takes)
+            self.routines_called(join_name(split_name(n).0, name)).find(takes)
         })
     }
 
@@ -564,7 +564,7 @@ impl Doc {
     }
 
     fn routine(&self, name: &str) -> Option<&Routine> {
-        self.prog.as_ref()?.routines.iter().find(|r| r.name == name)
+        self.prog.as_ref()?.routines.iter().find(|r| shown(&r.name) == shown(name) && (r.name == name || !name.contains('@')))
     }
 
     /// Where a line of the last good version (from 1) is now.
@@ -575,6 +575,20 @@ impl Doc {
     /// Where a line (from 0) was in the last good version, about.
     fn then(&self, line: usize) -> usize {
         self.moved.then(line + 1) - 1
+    }
+
+    /// Several can share a name.
+    fn routines_called(&self, full: String) -> impl Iterator<Item = &Routine> {
+        self.prog.iter().flat_map(|p| &p.routines).filter(move |r| shown(&r.name) == full)
+    }
+
+    /// The routines of an interface.
+    fn methods(&self, t: &Type) -> &[Method] {
+        let Type::Named(n) = t else { return &[] };
+        match self.user_types().find(|d| &d.name == n).map(|d| &d.kind) {
+            Some(TypeDeclKind::Interface(ms)) => ms,
+            _ => &[],
+        }
     }
 
     /// The routine around a line (from 0).
@@ -807,6 +821,9 @@ impl Doc {
                 if let Some((_, sig)) = methods_of(&ty).into_iter().find(|m| m.0 == name) {
                     return plain(sig, &format!("On `{ty}`."));
                 }
+                if let Some(m) = self.methods(&ty).iter().find(|m| m.name == name) {
+                    return Some(Meaning { code: doc::method_text(m), note: format!("Of the interface `{ty}`."), line: Some(m.line) });
+                }
                 if let Some(r) = self.method_routine(&ty, name) {
                     return self.named(&r.name);
                 }
@@ -926,7 +943,11 @@ impl Doc {
         let mut out: Vec<(usize, Value)> = p.routines.iter().filter_map(|r| now(r.line).map(|l| (l, item(&r.name, 12, l, doc::signature(r))))).collect();
         for d in &p.types {
             let Some(line) = now(d.line) else { continue };
-            let kind = if matches!(d.kind, TypeDeclKind::Union(_)) { 10 } else { 23 };
+            let kind = match d.kind {
+                TypeDeclKind::Union(_) => 10,
+                TypeDeclKind::Interface(_) => 11,
+                TypeDeclKind::Struct(_) => 23,
+            };
             out.push((line, item(&d.name, kind, line, String::new())));
         }
         out.sort_by_key(|o| o.0);
@@ -959,6 +980,7 @@ impl Doc {
             match self.chain_type(dot - 1) {
                 Some(ty) => {
                     self.fields(&ty).iter().for_each(|f| add(&f.name, 5, &format!("{} {}", f.ty, f.name)));
+                    self.methods(&ty).iter().for_each(|m| add(&m.name, 2, &doc::method_text(m)));
                     methods_of(&ty).iter().for_each(|(n, s)| add(n, 2, s));
                     for r in self.prog.iter().flat_map(|p| &p.routines) {
                         let short = split_name(&r.name).1;
@@ -1478,6 +1500,28 @@ rn main {
         let (l, c) = at(src, "trace", 0);
         assert!(d.hover(l, c).to_string().contains("str trace"));
         assert!(d.completion(l, c).to_string().contains("trace"));
+    }
+
+    #[test]
+    fn interfaces() {
+        let src = "interface Out {\n    rn say(str s)\n}\n\ntype A {\n    i64 n\n}\n\n## One.\nrn say(A _a, str _s) {\n}\n\n## Two.\nrn say(i64 _n, str _s) {\n}\n\nrn main {\n    Out o = A(n: 1)\n    o.say(\"x\")\n    A(n: 2).say(\"y\")\n    b = 3\n    b.say(\"z\")\n}\n";
+        let d = doc(src);
+        assert!(d.diags.is_empty(), "{:?}", d.diags);
+        let look = |what: &str| {
+            let (l, c) = at(src, what, 0);
+            let to = d.definition("u", l, c + 2, &load::Open::new())["range"]["start"]["line"].clone();
+            (d.hover(l, c + 2)["contents"]["value"].as_str().unwrap_or("").to_string(), to)
+        };
+        let (h, to) = look("o.say");
+        assert!(h.contains("rn say(str s)") && h.contains("interface `Out`") && to == 1, "{h} {to}");
+        let (h, to) = look("b.say");
+        assert!(h.contains("Two.") && to == 13, "{h} {to}");
+        let (l, c) = at(src, "o.say", 0);
+        assert!(d.completion(l, c + 2).to_string().contains("rn say(str s)"));
+        let names: Vec<_> = d.symbols().as_array().unwrap().iter().map(|s| (s["name"].as_str().unwrap().to_string(), s["kind"].clone())).collect();
+        assert_eq!(names[0], ("Out".to_string(), json!(11)));
+        assert_eq!(names.iter().filter(|n| n.0 == "say").count(), 2);
+        assert_eq!(kind_of(&d, "interface", 0), Kind::Keyword);
     }
 
     #[test]

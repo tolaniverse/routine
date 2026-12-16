@@ -1,0 +1,75 @@
+# expect-output:
+# to ada: ALERT: disk full
+# fake got: ALERT: disk full
+# to bob: hello
+# > hello
+# fake got: hello
+# 3 sent
+# failed: no address
+mod main
+
+import std.io
+import std.list
+
+interface Notifier {
+    rn send(str text) <- void | error
+}
+
+type Email {
+    str to
+}
+
+## `Email` fits `Notifier` because of this routine. Nothing else is needed.
+rn send(Email e, str text) <- void | error {
+    if len(e.to) == 0 {
+        return error("no address")
+    }
+    io.out("to ${e.to}: $text")
+}
+
+type Fake {
+    inbox[str] sent
+}
+
+rn send(Fake f, str text) <- void | error {
+    f.sent.send(text)
+}
+
+type Console {
+    str prefix
+}
+
+## Returning nothing is fine where an error is allowed.
+rn send(Console c, str text) {
+    io.out("${c.prefix} $text")
+}
+
+rn alert(Notifier n, str text) <- void | error {
+    n.send("ALERT: $text")?
+}
+
+rn tell_all([]Notifier all, str text) <- i64 | error {
+    for n in all {
+        n.send(text)?
+    }
+    return len(all)
+}
+
+rn main <- void | error {
+    box = inbox[str](size: 5)
+    alert(Email(to: "ada"), "disk full")?
+    alert(Fake(sent: box), "disk full")?
+    match box.recv() {
+        str s -> io.out("fake got: $s")
+        none  -> {}
+    }
+    n = tell_all([Email(to: "bob"), Fake(sent: box), Console(prefix: ">")], "hello")?
+    match box.recv() {
+        str s -> io.out("fake got: $s")
+        none  -> {}
+    }
+    io.out("$n sent")
+    alert(Email(to: ""), "x") catch (e) {
+        io.out("failed: $e")
+    }
+}

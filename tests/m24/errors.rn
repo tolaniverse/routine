@@ -1,0 +1,84 @@
+mod main
+
+import std.io
+import std.fs
+import std.net
+import std.json
+
+interface Notifier {
+    rn send(str text) <- void | error uses net
+}
+
+type Sms {
+    str number
+}
+
+type Letter {
+    str to
+}
+
+rn send(Letter l, i64 text) <- void | error {
+    io.out("${l.to} $text")
+}
+
+type Log {
+    str path
+}
+
+rn send(Log l, str text) <- void | error uses fs.write {
+    return fs.write(l.path, text)
+}
+
+type Loud {
+    i64 n
+}
+
+rn send(Loud _l, str text) <- str {
+    return text
+}
+
+type Long {
+    i64 n
+}
+
+rn send(Long _l, str text, bool twice) <- void | error {
+    io.out("$text $twice")
+}
+
+rn alert(Notifier n) <- void | error uses net {
+    n.send("x")?
+}
+
+rn pure(Notifier n) <- void | error {
+    n.send("x")?                             # error: calling `send` of `Notifier` needs `net`, which `pure` doesn't have
+}
+
+type Bad {
+    Notifier n
+}
+
+rn show(Notifier n) <- str {
+    return "$n"                              # error: cannot put Notifier in a string
+}
+
+rn main <- void | error {
+    alert(Sms(number: "1"))?                 # error: Sms doesn't fit `Notifier`: it has no `rn send(Sms x, str text) <- void | error uses net`
+    alert(Letter(to: "a"))?                  # error: Letter doesn't fit `Notifier`: its `send` takes i64, not str
+    alert(Log(path: "a"))?                   # error: Log doesn't fit `Notifier`: its `send` needs `fs.write`, which the interface doesn't allow
+    alert(Loud(n: 1))?                       # error: Loud doesn't fit `Notifier`: its `send` returns str, not void | error
+    alert(Long(n: 1))?                       # error: Long doesn't fit `Notifier`: its `send` takes 2 more arguments, not 1
+    alert(5)?                                # error: i64 doesn't fit `Notifier`
+    []Log logs = []
+    []Notifier all = logs                    # error: expected []Notifier, found []Log; make each item one first
+    a = Notifier(send: 1)                    # error: `Notifier` is an interface
+    b = json.text(Bad(n: Loud(n: 1)))        # error: Loud doesn't fit `Notifier`
+    c = show                                 # error: `c` is never used
+}
+
+rn also(Bad b, Notifier n) {
+    io.out(json.text(b))                     # error: `Notifier` can't be JSON, because it's an interface
+    if n == b.n {                            # error: `==` cannot compare Notifier
+        n.shout()                            # error: Notifier has no method `shout`
+    }
+    send(n, "x")                             # error: call a routine of an interface with a dot
+}

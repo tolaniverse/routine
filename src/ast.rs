@@ -455,7 +455,15 @@ impl Program {
 
 /// `shop.cart.total` -> (`shop.cart`, `total`).
 pub fn split_name(full: &str) -> (&str, &str) {
+    let full = shown(full);
     full.rsplit_once('.').unwrap_or(("", full))
+}
+
+/// Routines that share a name are told apart by their first parameter, as in
+/// `shop.send@Email`, and versions of generic ones by their types. This is the
+/// name as it was written.
+pub fn shown(full: &str) -> &str {
+    full.split(['@', '[']).next().unwrap_or(full)
 }
 
 pub fn join_name(module: &str, name: &str) -> String {
@@ -477,6 +485,19 @@ pub struct TypeDecl {
 pub enum TypeDeclKind {
     Struct(Vec<Field>),
     Union(Vec<Variant>),
+    /// Any type that has these routines.
+    Interface(Vec<Method>),
+}
+
+/// `rn send(str text) <- void | error uses net` in an interface. The value it's
+/// called on isn't a parameter.
+#[derive(Debug, Clone)]
+pub struct Method {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Type,
+    pub caps: Vec<Cap>,
+    pub line: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -798,6 +819,8 @@ pub enum CallRes {
     Routine(String),
     /// A generic routine and its type arguments.
     Generic(String, Vec<Type>),
+    /// A routine of an interface: its type's name and the routine's number.
+    Interface(String, usize),
     /// Integer conversion like `i32(x)`.
     Convert,
     /// Building a struct.
@@ -853,6 +876,9 @@ pub enum ExprKind {
     RoutineRef(String),
     /// A generic routine used as a value, with its type arguments.
     GenericRef(String, Vec<Type>),
+    /// A value turned into an interface: the routines to call for it, in the
+    /// interface's order, with their type arguments. Set by the checker.
+    ToInterface { value: Box<Expr>, impls: Vec<(String, Vec<Type>)> },
     NoneLit,
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),

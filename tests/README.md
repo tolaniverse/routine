@@ -89,6 +89,7 @@ stderr contains the text.
 | `m20/` | `std.list` and `std.jobs` |
 | `m22/` | Traces |
 | `m23/` | Reading stdin |
+| `m24/` | Interfaces, and routines that share a name |
 | `net/` | `net.fetch` against a local server; run `tests/net/run.sh` (needs python3, openssl, internet) |
 
 When you find a bug, add a test file for it before it gets fixed.

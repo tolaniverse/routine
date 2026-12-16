@@ -1,0 +1,102 @@
+# expect-output:
+# dog 1, cat 2, text 3
+# int 4, float 2.5, list of 2, pairs 1
+# pen: 3 left
+# value: dog 5
+# again: dog, dog, dog
+# no
+# crash: division by zero (line 79)
+# half  shared_names.rn line 79
+# main  shared_names.rn line 96 (spawn)
+mod main
+
+import std.io
+import std.list
+
+type Dog {
+    i64 n
+}
+
+type Cat {
+    i64 n
+}
+
+type Pair[T] {
+    T a
+    T b
+}
+
+## Routines can share a name if their first parameters are of different types.
+rn show(Dog d) <- str {
+    return "dog ${d.n}"
+}
+
+rn show(Cat c) <- str {
+    return "cat ${c.n}"
+}
+
+rn show(str s, i64 n) <- str {
+    return "$s $n"
+}
+
+rn show(i64 n) <- str {
+    return "int $n"
+}
+
+rn show(f64 x) <- str {
+    return "float $x"
+}
+
+rn show([]str xs) <- str {
+    return "list of ${len(xs)}"
+}
+
+rn show[T]([]Pair[T] ps) <- str {
+    return "pairs ${len(ps)}"
+}
+
+rn left(Dog d) <- i64 {
+    return d.n
+}
+
+rn left(Pair[str] p) <- str {
+    return "${p.a}: ${p.b} left"
+}
+
+## One of them can call itself, also without using stack.
+rn bark(Dog d, str s) <- str {
+    if d.n == 0 {
+        return s[2..]
+    }
+    return bark(Dog(n: d.n - 1), "$s, dog")
+}
+
+rn bark(Cat _c) <- str {
+    return "no"
+}
+
+rn half(Cat c) <- i64 {
+    return 10 / c.n
+}
+
+rn half(Dog d) <- i64 {
+    return d.n / 2
+}
+
+rn main {
+    io.out("${show(Dog(n: 1))}, ${Cat(n: 2).show()}, ${show("text", 3)}")
+    io.out("${show(4)}, ${show(2.5)}, ${show(["a", "b"])}, ${[Pair(a: 1, b: 2)].show()}")
+    io.out(left(Pair(a: "pen", b: "3")))
+    rn(Dog) <- str f = show
+    io.out("value: ${f(Dog(n: 5))}")
+    io.out("again: ${bark(Dog(n: 3), "")}")
+    io.out(bark(Cat(n: 1)))
+
+    spawn {
+        n = half(Cat(n: 0))
+    } catch (e) {
+        io.out("$e\n${e.trace}")
+        return
+    }
+    io.out("$n")
+}

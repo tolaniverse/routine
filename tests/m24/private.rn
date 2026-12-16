@@ -1,0 +1,8 @@
+mod main
+
+import lib.mail
+
+rn main <- void | error {
+    mail.twice(mail.Secret(n: 1), "hi")?      # error: mail.Secret doesn't fit
+    mail.send(mail.Secret(n: 1), "hi")?       # error: `lib.mail.send` is private to `lib.mail`
+}

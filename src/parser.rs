@@ -217,7 +217,8 @@ impl Parser {
             match self.peek() {
                 Tok::Kw(Kw::Rn) => prog.routines.push(self.routine(public)?),
                 Tok::Kw(Kw::Type) => prog.types.push(self.type_decl(public)?),
-                other if public => return err(self.line(), format!("expected `rn` or `type` after `pub`, found {}", describe(other))),
+                Tok::Kw(Kw::Interface) => prog.types.push(self.interface(public)?),
+                other if public => return err(self.line(), format!("expected `rn`, `type` or `interface` after `pub`, found {}", describe(other))),
                 Tok::Eof => break,
                 Tok::Kw(Kw::Import) => {
                     self.bump(); // the loader has read the path
@@ -231,7 +232,7 @@ impl Parser {
                 other => {
                     return err(
                         self.line(),
-                        format!("expected `rn`, `type` or `import`, found {}", describe(other)),
+                        format!("expected `rn`, `type`, `interface` or `import`, found {}", describe(other)),
                     );
                 }
             }
@@ -333,6 +334,47 @@ impl Parser {
             }
         }
         Ok(TypeDecl { name, params, kind: TypeDeclKind::Struct(fields), public, line })
+    }
+
+    /// `interface Name { rn send(str text) <- void | error uses net ... }`
+    fn interface(&mut self, public: bool) -> PResult<TypeDecl> {
+        let line = self.bump().line; // interface
+        let name = self.ident("an interface name")?;
+        let name = join_name(&self.names.module, &name);
+        if self.peek() == &Tok::LBracket {
+            return err(line, "an interface can't have type parameters");
+        }
+        self.names.generics.replace(Vec::new());
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut methods: Vec<Method> = Vec::new();
+        loop {
+            self.skip_separators();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let line = self.line();
+            self.expect(Tok::Kw(Kw::Rn), "`rn`: an interface is a list of routines")?;
+            let name = self.ident("a routine name")?;
+            if self.peek() == &Tok::LBracket {
+                return err(line, "the routines of an interface can't have type parameters");
+            }
+            let params = if self.eat(&Tok::LParen) { self.params()? } else { Vec::new() };
+            let ret = if self.eat(&Tok::LArrow) { self.parse_type()? } else { Type::Void };
+            let save = self.pos;
+            self.skip_newlines();
+            let caps = if self.eat(&Tok::Kw(Kw::Uses)) {
+                self.caps()?
+            } else {
+                self.pos = save;
+                Vec::new()
+            };
+            if self.peek() == &Tok::LBrace {
+                return err(self.line(), "an interface only says which routines there are; write what they do with `rn` outside of it");
+            }
+            self.end_stmt()?;
+            methods.push(Method { name, params, ret, caps: normalize_caps(caps), line });
+        }
+        Ok(TypeDecl { name, params: Vec::new(), kind: TypeDeclKind::Interface(methods), public, line })
     }
 
     fn variant(&mut self) -> PResult<Variant> {

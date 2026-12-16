@@ -1,0 +1,165 @@
+# expect-output:
+# kept: square 9
+# optional: circle 12
+# optional: nothing
+# map: square 4
+# inbox: circle 3, square 25
+# closure: square 36
+# spawn: square 49, circle 48
+# box: square 1
+# generic: pair of 2
+# number: 8
+# text: 5
+# list: 3
+# union: square 64
+# of itself: square 100
+# first: square 4
+mod main
+
+import std.io
+import std.list
+
+interface Shape {
+    rn name <- str
+    rn area(i64 scale) <- i64
+    rn bigger(Shape other) <- bool
+}
+
+type Square {
+    i64 side
+}
+
+rn name(Square _s) <- str {
+    return "square"
+}
+
+rn area(Square s, i64 scale) <- i64 {
+    return s.side * s.side * scale
+}
+
+rn bigger(Square s, Shape other) <- bool {
+    return s.area(1) > other.area(1)
+}
+
+type Circle {
+    i64 r
+}
+
+rn name(Circle _c) <- str {
+    return "circle"
+}
+
+rn area(Circle c, i64 scale) <- i64 {
+    return c.r * c.r * 3 * scale
+}
+
+rn bigger(Circle c, Shape other) <- bool {
+    return c.area(1) > other.area(1)
+}
+
+## A routine with an interface as its first parameter is called with a dot too.
+rn show(Shape s) <- str {
+    return "${s.name()} ${s.area(1)}"
+}
+
+rn pick(i64 n) <- Shape | none {
+    if n == 0 {
+        return none
+    }
+    if n == 1 {
+        return Circle(r: 2)
+    }
+    return Square(side: n)
+}
+
+interface Sized {
+    rn size <- i64
+}
+
+type Pair[A] {
+    A a
+    A b
+}
+
+rn size[A](Pair[A] _p) <- i64 {
+    return 2
+}
+
+rn size(i64 n) <- i64 {
+    return n * 2
+}
+
+rn size(str s) <- i64 {
+    return len(s)
+}
+
+rn size([]str xs) <- i64 {
+    return len(xs)
+}
+
+rn measure(Sized s) <- i64 {
+    return s.size()
+}
+
+type Holder[T] {
+    T item
+}
+
+type Maybe = Has(Shape s) | Empty
+
+rn make <- Shape {
+    side = 7
+    return Square(side: side)
+}
+
+rn make_circle(i64 r) <- Shape {
+    return Circle(r: r)
+}
+
+rn keep(Shape s) <- rn() <- str {
+    return rn() -> show(s)
+}
+
+rn main {
+    Shape kept = Square(side: 3)
+    io.out("kept: ${kept.show()}")
+    for n in [1, 0] {
+        match pick(n) {
+            Shape s -> io.out("optional: ${show(s)}")
+            none    -> io.out("optional: nothing")
+        }
+    }
+    m = map[str, Shape]("a": Square(side: 2), "b": Circle(r: 1))
+    io.out("map: ${show(m.get_or("a", Circle(r: 9)))}")
+    q = inbox[Shape](size: 2)
+    q.send(Circle(r: 1))
+    q.send(Square(side: 5))
+    q.close()
+    mut line = ""
+    for s in q {
+        line = "$line, ${show(s)}"
+    }
+    io.out("inbox: ${line[2..]}")
+    f = keep(Square(side: 6))
+    io.out("closure: ${f()}")
+    spawn {
+        a = make()
+        b = make_circle(4)
+    }
+    io.out("spawn: ${show(a)}, ${show(b)}")
+    Holder[Shape] h = Holder(item: Square(side: 1))
+    io.out("box: ${show(h.item)}")
+    io.out("generic: pair of ${measure(Pair(a: 1.5, b: 2.5))}")
+    io.out("number: ${measure(4)}")
+    io.out("text: ${measure("hello")}")
+    io.out("list: ${measure(["a", "b", "c"])}")
+    match Has(Square(side: 8)) {
+        Has(s) -> io.out("union: ${show(s)}")
+        Empty  -> {}
+    }
+    []Shape some = [Circle(r: 4), Square(side: 10)]
+    if some[1].bigger(some[0]) {
+        io.out("of itself: ${show(some[1])}")
+    }
+    io.out("first: ${show(some.map(rn(_s) <- Shape { return Square(side: 2) })[0])}")
+}

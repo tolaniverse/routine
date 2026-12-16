@@ -38,7 +38,7 @@ How the language works. Source files end in `.rn`.
 - Strings interpolate `$name` and `${expr}`.
 - `.` is the only path separator: `std.io`, `io.out`, `conn.send`.
 
-Keywords: `mod`, `import`, `pub`, `rn`, `spawn`, `restart`, `return`, `catch`,
+Keywords: `mod`, `import`, `pub`, `interface`, `rn`, `spawn`, `restart`, `return`, `catch`,
 `if`, `else`, `for`, `in`, `break`, `continue`, `inbox`, `mut`, `first`, `type`,
 `match`, `with`, `none`, `uses`, `and`, `or`, `not`, `true`, `false`.
 
@@ -83,7 +83,7 @@ rn main {
   `cart.Item(name: "pen")`, and `cart.Item` as a type. Two imports in one file
   can't have the same last segment, and a module can't be named like a standard
   one (`net`, `io`...) at the top level.
-- `pub rn` and `pub type` can be used by other modules; everything else is
+- `pub rn`, `pub type` and `pub interface` can be used by other modules; everything else is
   private to its module. A `pub` type's fields and cases are public.
 - A `pub` routine or type can't mention a private type of its module.
 - `x.f(y)` finds `f` in this module first, then in the module `x`'s type comes
@@ -378,9 +378,63 @@ match cmd {
 No classes. A routine whose first parameter is `T` can be called with a dot:
 
 ```
-rn size(Job j) <- u64 { return len(j.body) }
+rn size(Job j) <- i64 { return len(j.body) }
 job.size()                                     # same as size(job)
 ```
+
+Routines in one module can share a name if their first parameters are of
+different types: `rn size(Job j)` and `rn size(Queue q)`. A call uses the one
+that fits its first argument. Types that could overlap, like `[]T` and `[]str`,
+can't share a name.
+
+**Interfaces**
+
+An interface is a list of routines. Any type that has them fits, without saying
+so anywhere:
+
+```
+interface Notifier {
+    rn send(str text) <- void | error uses net
+}
+
+type Email {
+    str to
+}
+
+rn send(Email e, str text) <- void | error uses net("smtp.example.com:587") {
+    ...
+}
+
+rn alert(Notifier n, str text) <- void | error uses net {
+    n.send("ALERT: $text")?
+}
+
+alert(Email(to: "ada@example.com"), "disk full")?
+```
+
+- A value becomes an interface where one is expected: as an argument, a field, a
+  result, an item of a `[]Notifier`, or in `Notifier n = Email(to: "a")`.
+- A type fits if `x.send(...)` would find a routine with the same parameters. It
+  may return less (nothing, where `void | error` is asked for) and use less. The
+  routine can be in the module that needs the interface or in the type's module;
+  in another module it must be `pub`. Structs, unions, numbers, texts and lists
+  can fit.
+- **`uses` says the most a routine may use.** A type whose `send` needs more
+  doesn't fit. Calling `n.send(...)` needs all of it, because the type behind `n`
+  isn't known.
+- The only things to do with an interface are calling its routines, with a dot,
+  and passing it on. It can't be compared, printed or turned into JSON, and the
+  original type can't be taken out again. If you need that, use a union.
+- A `[]Email` isn't a `[]Notifier`. Build the list as one:
+  `[]Notifier all = [Email(to: "a"), Log(path: "b")]`.
+- An interface can't have type parameters or include another interface.
+- A call takes about a nanosecond longer than a direct one.
+
+| You have | Use |
+|---|---|
+| A fixed set of kinds | a union and `match` |
+| The same code for any type | generics |
+| Types that others add, or fakes for tests | an interface |
 
 **Generics**
 
@@ -450,8 +504,7 @@ rn retry[T, uses C](i64 tries, rn() <- T | error uses C f) <- T | error uses C {
 - A closure whose capabilities are worked out, and that uses a path or host only
   known at run time, is held to what the routine it's written in may use.
 
-**Left out of v1:** classes, inheritance, interfaces/traits, operator
-overloading, null.
+**Left out:** classes, inheritance, operator overloading, null.
 
 ## 7. Errors
 
@@ -1051,6 +1104,5 @@ rn double(i8 x, i8 y) <- i8 | error {
 ## Open questions
 
 - `store[K, V]`: a map that many routines can read and write (see section 8a).
-- Interfaces: left out until real programs show what they need.
 - `defer`: left out unless real programs need it.
 - Starting very small subroutines is slow, about 17 microseconds each.

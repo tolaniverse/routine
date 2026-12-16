@@ -1,0 +1,52 @@
+import std.io
+
+type Dog {
+    i64 n
+}
+
+type Box[T] {
+    T item
+}
+
+rn show(Dog d) <- str {
+    return "${d.n}"
+}
+
+rn show(str s) <- str {
+    return s
+}
+
+rn show(Dog d, i64 n) <- str {          # error: `show` is already declared for this type
+    return "${d.n} $n"
+}
+
+rn open[T](Box[T] _b) <- i64 {
+    return 1
+}
+
+rn open(Box[str] _b) <- i64 {
+    return 2
+}
+
+rn open2[T](Box[T] _b) <- i64 {
+    return 1
+}
+
+rn open2[A](Box[A] _b, i64 n) <- i64 {  # error: `open2` is already declared for this type
+    return n
+}
+
+rn no_first <- i64 {
+    return 1
+}
+
+rn no_first(i64 n) <- i64 {             # error: `no_first` is already declared
+    return n
+}
+
+rn main {
+    io.out(show(1.5))                   # error: no `show` takes f64 first; there are ones for Dog, str
+    f = show                            # error: which `show`? There are ones for Dog, str
+    io.out(show())                      # error: `show` needs an argument
+    io.out("${open(Box(item: 1))}")
+}

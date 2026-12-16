@@ -207,6 +207,9 @@ struct Expander {
     routines: HashMap<String, Routine>,
     /// Type parameters and parameters of every routine.
     sigs: HashMap<String, (Vec<String>, Vec<Type>)>,
+    /// What every routine may use, and what interfaces allow.
+    caps: HashMap<String, Vec<Cap>>,
+    interfaces: HashMap<String, Vec<Method>>,
     made: HashSet<String>,
     queue: VecDeque<(bool, String, String, Vec<Type>)>, // routine?, version, name, arguments
     names: Vec<String>,
@@ -222,6 +225,12 @@ pub fn expand(prog: &Program) -> Result<Program, Diagnostic> {
         types: prog.types.iter().filter(|d| !d.params.is_empty()).map(|d| (d.name.clone(), d.clone())).collect(),
         routines: prog.routines.iter().filter(|r| !r.generics.is_empty()).map(|r| (r.name.clone(), r.clone())).collect(),
         sigs: prog.routines.iter().map(|r| (r.name.clone(), (r.generics.clone(), r.params.iter().map(|p| p.ty.clone()).collect()))).collect(),
+        caps: prog.routines.iter().map(|r| (r.name.clone(), r.caps())).collect(),
+        interfaces: prog
+            .types
+            .iter()
+            .filter_map(|d| if let TypeDeclKind::Interface(ms) = &d.kind { Some((d.name.clone(), ms.clone())) } else { None })
+            .collect(),
         made: HashSet::new(),
         queue: VecDeque::new(),
         names: Vec::new(),
@@ -292,6 +301,13 @@ impl Expander {
                     self.line = f.line;
                     self.ty(&mut f.ty);
                     f.default.iter_mut().for_each(|e| self.expr(e));
+                }
+            }
+            TypeDeclKind::Interface(ms) => {
+                for m in ms {
+                    self.line = m.line;
+                    m.params.iter_mut().for_each(|p| self.ty(&mut p.ty));
+                    self.ty(&mut m.ret);
                 }
             }
             TypeDeclKind::Union(vs) => {
@@ -432,6 +448,25 @@ impl Expander {
         self.ty(&mut e.ty);
         e.coerce.iter_mut().for_each(|t| self.ty(t));
         match &mut e.kind {
+            ExprKind::ToInterface { value, impls } => {
+                self.expr(value);
+                let Type::Named(to) = &e.ty else { unreachable!("an interface") };
+                let methods = self.interfaces[to].clone();
+                for ((name, args), m) in impls.iter_mut().zip(&methods) {
+                    args.iter_mut().for_each(|t| self.ty(t));
+                    // The second look, as in `audit`: nothing may be used that the
+                    // interface doesn't say.
+                    let generics = self.sigs[name.as_str()].0.clone();
+                    let uses = subst_caps(self.caps[name.as_str()].clone(), &generics, args);
+                    if !caps_cover_all(&m.caps, &uses) {
+                        let why = format!("a mistake in the Routine compiler: it let `{}` through as `{to}`; please report this", shown(name));
+                        self.failed.get_or_insert(Diagnostic::new(e.line, why));
+                    }
+                    if !generics.is_empty() {
+                        *name = self.version(true, name, std::mem::take(args));
+                    }
+                }
+            }
             ExprKind::GenericRef(name, args) => {
                 args.iter_mut().for_each(|t| self.ty(t));
                 e.kind = ExprKind::RoutineRef(self.version(true, name, args.clone()));

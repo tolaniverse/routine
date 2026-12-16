@@ -68,6 +68,9 @@ struct FileNames {
 
 struct Checker {
     sigs: HashMap<String, Sig>,
+    /// Names that several routines share -> their full names (see `shown`).
+    shared: HashMap<String, Vec<String>>,
+    interfaces: HashMap<String, Vec<Method>>,
     structs: HashMap<String, Vec<FieldInfo>>,
     unions: HashMap<String, Vec<VariantInfo>>,
     /// The type parameters of generic structs and unions.
@@ -104,6 +107,8 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
 fn check_names(prog: &mut Program) -> Vec<Diagnostic> {
     let mut ck = Checker {
         sigs: HashMap::new(),
+        shared: HashMap::new(),
+        interfaces: HashMap::new(),
         structs: HashMap::new(),
         unions: HashMap::new(),
         type_params: HashMap::new(),
@@ -121,9 +126,12 @@ fn check_names(prog: &mut Program) -> Vec<Diagnostic> {
 
     ck.collect_types(prog);
 
+    ck.share_names(prog);
     for r in &prog.routines {
         if ck.name_taken(&r.name) {
-            ck.error(r.line, format!("`{}` is already declared", r.name));
+            let name = shown(&r.name);
+            let why = if r.name.contains('@') { " for this type" } else { "" };
+            ck.error(r.line, format!("`{name}` is already declared{why}"));
             continue;
         }
         let sig = Sig { generics: r.generics.clone(), params: r.params.iter().map(|p| p.ty.clone()).collect(), ret: r.ret.clone(), caps: r.caps() };
@@ -141,6 +149,12 @@ fn check_names(prog: &mut Program) -> Vec<Diagnostic> {
 
     for r in &prog.routines {
         ck.enter(r.line);
+        if let Some(Type::Named(n)) = r.params.first().map(|p| &p.ty) {
+            let short = split_name(&r.name).1;
+            if ck.interfaces.get(n).is_some_and(|ms| ms.iter().any(|m| m.name == short)) {
+                ck.error(r.line, format!("`{n}` already has a routine `{short}`"));
+            }
+        }
         if split_name(&r.name).1 == "main" && r.name != "main" {
             ck.error(r.line, "only the program's own files can have `rn main`");
         }
@@ -197,6 +211,18 @@ fn exits(block: &Block, loops: bool) -> bool {
     }
 }
 
+/// Could a value fit both of these first parameters?
+fn overlap(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Param(_), _) | (_, Type::Param(_)) => true,
+        (Type::App(a, _), Type::App(b, _)) => a == b,
+        (Type::List(a), Type::List(b)) | (Type::Inbox(a), Type::Inbox(b)) => overlap(a, b),
+        (Type::Map(ak, av), Type::Map(bk, bv)) => overlap(ak, bk) && overlap(av, bv),
+        (Type::Func(..), Type::Func(..)) => true,
+        (a, b) => a == b,
+    }
+}
+
 /// Can a value of type `got` be used where `want` is expected (possibly widened)?
 pub fn fits_into(got: &Type, want: &Type) -> bool {
     if got == want {
@@ -241,6 +267,20 @@ fn gives_nothing(c: &Closure) -> bool {
         ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Name(n) if n == "error"),
         _ => false,
     }
+}
+
+/// Learn type arguments from what a result is used for. Not capabilities: that
+/// says what's allowed, not what's needed.
+fn learn_result(h: &mut Holes, result: &Type, want: Option<&Type>) {
+    h.learn_caps = false;
+    if let Some(w) = want {
+        match (result, w) {
+            (Type::Maybe { .. }, w) => h.learn(result, w),
+            (_, Type::Maybe { inner, .. }) => h.learn(result, inner),
+            (_, w) => h.learn(result, w),
+        }
+    }
+    h.learn_caps = true;
 }
 
 /// Every struct and union a type mentions.
@@ -300,19 +340,143 @@ impl Checker {
     }
 
     fn exists(&self, full: &str) -> bool {
-        self.sigs.contains_key(full) || self.structs.contains_key(full) || self.unions.contains_key(full) || self.variants.contains_key(full)
+        self.sigs.contains_key(full) || self.shared.contains_key(full) || self.interfaces.contains_key(full) || self.structs.contains_key(full) || self.unions.contains_key(full) || self.variants.contains_key(full)
     }
 
     /// Report the use of another module's private name.
     fn visible(&mut self, full: &str, line: usize) -> bool {
         let (module, name) = split_name(full);
-        if module == self.here() || self.public.contains(full) || !self.exists(full) {
+        let one = self.shared.get(full).is_some_and(|all| all.iter().any(|n| self.public.contains(n)));
+        if module == self.here() || self.public.contains(full) || one || !self.exists(full) {
             return true;
         }
         let of = self.variants.get(full).map(|(u, _)| split_name(u).1.to_string()).unwrap_or(name.to_string());
+        let full = shown(full);
         let msg = format!("`{full}` is private to `{module}`; mark `{of}` with `pub` there to use it here");
         self.error(line, msg);
         false
+    }
+
+    // ---------- routines that share a name ----------
+
+    /// Give routines with the same name in one module a full name each, if their
+    /// first parameters can't be mixed up.
+    fn share_names(&mut self, prog: &mut Program) {
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, r) in prog.routines.iter().enumerate() {
+            by_name.entry(r.name.clone()).or_default().push(i);
+        }
+        for (name, all) in by_name {
+            let first = |i: usize| prog.routines[i].params.first().map(|p| p.ty.clone());
+            if all.len() < 2 || name == "main" || all.iter().any(|&i| first(i).is_none()) {
+                continue;
+            }
+            let mut names: Vec<String> = Vec::new();
+            for (n, &i) in all.iter().enumerate() {
+                // The same as an earlier one: gets its name too, which is an error.
+                let same = all[..n].iter().position(|&j| overlap(&first(i).unwrap_or(Type::Error), &first(j).unwrap_or(Type::Error)));
+                let mark = |t: Type| t.to_string().replace('.', ":").replace('[', "<").replace(']', ">").replace(' ', "_");
+                names.push(same.map_or_else(|| format!("{name}@{}", first(i).map(mark).unwrap_or_default()), |j| names[j].clone()));
+            }
+            for (&i, full) in all.iter().zip(&names) {
+                prog.routines[i].name = full.clone();
+            }
+            names.dedup();
+            self.shared.insert(name, names);
+        }
+    }
+
+    /// The full names of every routine called `full`.
+    fn versions(&self, full: &str) -> Vec<String> {
+        match self.shared.get(full) {
+            Some(all) => all.clone(),
+            None if self.sigs.contains_key(full) => vec![full.to_string()],
+            None => Vec::new(),
+        }
+    }
+
+    /// The routine called `full` that takes a `got` first.
+    fn version_for(&self, full: &str, got: &Type) -> Option<String> {
+        let got = if *got == Type::UntypedInt { &Type::I64 } else { got };
+        let first = |v: &String| self.sigs.get(v).and_then(|s| s.params.first().map(|p| (s.generics.clone(), p.clone())));
+        let all = self.versions(full);
+        let exact = all.iter().find(|v| first(v).is_some_and(|(g, p)| p == *got || generic::takes(&g, &p, got)));
+        let close = || all.iter().find(|v| first(v).is_some_and(|(g, p)| g.is_empty() && (fits_into(got, &p) || self.fit(got, &p).is_some_and(|f| f.is_ok()))));
+        exact.or_else(close).cloned()
+    }
+
+    // ---------- interfaces ----------
+
+    /// How `got` becomes the interface `want` (or its `| none`): the routines to
+    /// call, or why it doesn't fit. `None` if `want` isn't an interface.
+    #[allow(clippy::type_complexity)]
+    fn fit(&self, got: &Type, want: &Type) -> Option<Result<Vec<(String, Vec<Type>)>, String>> {
+        let target = if let Type::Maybe { inner, .. } = want { inner } else { want };
+        let Type::Named(name) = target else { return None };
+        let methods = self.interfaces.get(name)?;
+        let of_other = matches!(got, Type::Named(g) if self.interfaces.contains_key(g));
+        if matches!(got, Type::Maybe { .. } | Type::NoneVal | Type::ErrorVal | Type::Void | Type::Param(_)) {
+            return None;
+        }
+        if of_other {
+            return Some(Err(format!("`{got}` is an interface itself, so it can't become `{name}`")));
+        }
+        let mut out = Vec::new();
+        for m in methods {
+            match self.fit_one(got, m) {
+                Ok(f) => out.push(f),
+                Err(why) => return Some(Err(format!("{got} doesn't fit `{name}`: {why}"))),
+            }
+        }
+        Some(Ok(out))
+    }
+
+    fn fit_one(&self, got: &Type, m: &Method) -> Result<(String, Vec<Type>), String> {
+        let mut places = vec![self.full(&m.name)];
+        if let Type::Named(n) | Type::App(n, _) = got {
+            places.push(join_name(split_name(n).0, &m.name));
+        }
+        let takes = |v: &String| self.sigs.get(v).is_some_and(|s| s.params.first().is_some_and(|p| generic::takes(&s.generics, p, got)));
+        let Some(full) = places.iter().flat_map(|p| self.versions(p)).find(takes) else {
+            let ps: Vec<String> = std::iter::once(format!("{got} x")).chain(m.params.iter().map(|p| format!("{} {}", p.ty, p.name))).collect();
+            let ret = if m.ret == Type::Void { String::new() } else { format!(" <- {}", m.ret) };
+            let uses = if m.caps.is_empty() { String::new() } else { format!(" uses {}", caps_to_string(&m.caps)) };
+            return Err(format!("it has no `rn {}({}){ret}{uses}`", m.name, ps.join(", ")));
+        };
+        let (module, name) = split_name(&full);
+        if module != self.here() && !self.public.contains(&full) {
+            return Err(format!("its `{name}` is private to `{module}`"));
+        }
+        let sig = &self.sigs[&full];
+        let mut h = Holes::new(&sig.generics);
+        h.learn(&h.open(&sig.params[0]), got);
+        let mut args = Vec::new();
+        for (i, g) in sig.generics.iter().enumerate() {
+            match &h.found[i] {
+                _ if g.starts_with("uses ") => args.push(Type::Caps(h.caps(i))),
+                Some(t) => args.push(t.clone()),
+                None => return Err(format!("nothing says what `{g}` is in its `{name}`")),
+            }
+        }
+        let fill = |t: &Type| generic::subst(t, &sig.generics, &args);
+        let (params, ret) = (sig.params[1..].iter().map(fill).collect::<Vec<_>>(), fill(&sig.ret));
+        if params.len() != m.params.len() {
+            return Err(format!("its `{name}` takes {} more arguments, not {}", params.len(), m.params.len()));
+        }
+        for (p, w) in params.iter().zip(&m.params) {
+            if *p != w.ty {
+                return Err(format!("its `{name}` takes {p}, not {}", w.ty));
+            }
+        }
+        let nothing = ret == Type::Void && matches!(&m.ret, Type::Maybe { inner, .. } if **inner == Type::Void);
+        if !nothing && !fits_into(&ret, &m.ret) {
+            return Err(format!("its `{name}` returns {ret}, not {}", m.ret));
+        }
+        let caps = generic::subst_caps(sig.caps.clone(), &sig.generics, &args);
+        if let Some(c) = caps.iter().find(|c| !caps_cover(&m.caps, c)) {
+            return Err(format!("its `{name}` needs `{c}`, which the interface doesn't allow"));
+        }
+        Ok((full, args))
     }
 
     /// `cart.total(x)` -> a call of `shop.cart.total`, `cart.Paid` -> its name.
@@ -357,6 +521,12 @@ impl Checker {
                 TypeDeclKind::Struct(fs) => uses.extend(fs.iter().map(|f| (d.name.as_str(), &f.ty, f.line))),
                 TypeDeclKind::Union(vs) => {
                     uses.extend(vs.iter().flat_map(|v| v.fields.iter().map(|p| (d.name.as_str(), &p.ty, v.line))));
+                }
+                TypeDeclKind::Interface(ms) => {
+                    for m in ms {
+                        uses.extend(m.params.iter().map(|p| (d.name.as_str(), &p.ty, m.line)));
+                        uses.push((&d.name, &m.ret, m.line));
+                    }
                 }
             }
         }
@@ -462,6 +632,17 @@ impl Checker {
                     self.unique_wires(names);
                     self.structs.insert(d.name.clone(), infos);
                 }
+                TypeDeclKind::Interface(methods) => {
+                    if methods.is_empty() {
+                        self.error(d.line, "an interface needs at least one routine");
+                    }
+                    for (i, m) in methods.iter().enumerate() {
+                        if methods[..i].iter().any(|n| n.name == m.name) {
+                            self.error(m.line, format!("`{}` is already declared", m.name));
+                        }
+                    }
+                    self.interfaces.insert(d.name.clone(), methods.clone());
+                }
                 TypeDeclKind::Union(variants) => {
                     let mut infos = Vec::new();
                     for (tag, v) in variants.iter().enumerate() {
@@ -499,6 +680,14 @@ impl Checker {
                 TypeDeclKind::Struct(fields) => {
                     for f in fields {
                         self.valid_type(&f.ty, f.line, false);
+                    }
+                }
+                TypeDeclKind::Interface(methods) => {
+                    for m in methods {
+                        for p in &m.params {
+                            self.valid_type(&p.ty, m.line, false);
+                        }
+                        self.valid_type(&m.ret, m.line, true);
                     }
                 }
                 TypeDeclKind::Union(variants) => {
@@ -581,7 +770,7 @@ impl Checker {
                     let ps = ps.join(", ");
                     self.error(line, format!("`{n}` needs type arguments: `{n}[{ps}]`"));
                     false
-                } else if self.structs.contains_key(n) || self.unions.contains_key(n) {
+                } else if self.structs.contains_key(n) || self.unions.contains_key(n) || self.interfaces.contains_key(n) {
                     true
                 } else {
                     self.error(line, format!("unknown type `{n}`"));
@@ -590,7 +779,7 @@ impl Checker {
             }
             Type::App(n, args) => {
                 let Some(ps) = self.type_params.get(n).cloned() else {
-                    let known = self.structs.contains_key(n) || self.unions.contains_key(n);
+                    let known = self.structs.contains_key(n) || self.unions.contains_key(n) || self.interfaces.contains_key(n);
                     self.error(line, if known { format!("`{n}` takes no type arguments") } else { format!("unknown type `{n}`") });
                     return false;
                 };
@@ -668,6 +857,9 @@ impl Checker {
                 if let Some(fs) = self.struct_of(t) {
                     return fs.iter().find_map(|f| self.not_json(&f.ty, seen));
                 }
+                if self.interfaces.contains_key(n) {
+                    return Some(format!("`{n}` can't be JSON, because it's an interface"));
+                }
                 let cases = self.union_of(t)?;
                 let with = cases.iter().find(|v| !v.fields.is_empty())?;
                 Some(format!("`{n}` can't be JSON, because its case `{}` carries values", with.name))
@@ -709,7 +901,7 @@ impl Checker {
                 self.error(r.line, "`uses` needs at least one capability");
             }
         }
-        self.caps = vec![CapCtx { declared: Some(r.caps()), who: format!("`{}`", r.name), inferred: Vec::new() }];
+        self.caps = vec![CapCtx { declared: Some(r.caps()), who: format!("`{}`", shown(&r.name)), inferred: Vec::new() }];
         let mut params = Vec::new();
         for p in &r.params {
             if params.iter().any(|v: &Var| v.name == p.name) {
@@ -731,7 +923,7 @@ impl Checker {
         self.scopes.clear();
 
         if !r.ret.is_voidish() && !terminates(&r.body) {
-            self.error(r.line, format!("`{}` can end without returning {}", r.name, r.ret));
+            self.error(r.line, format!("`{}` can end without returning {}", shown(&r.name), r.ret));
         }
     }
 
@@ -1030,7 +1222,7 @@ impl Checker {
             let t = self.expr(&mut sl.call, want.as_ref());
             let is_call = match &sl.call.kind {
                 ExprKind::Call { res, .. } => matches!(res, CallRes::Routine(_) | CallRes::Generic(..) | CallRes::Closure),
-                ExprKind::Method { res, .. } => matches!(res, CallRes::Routine(_) | CallRes::Generic(..)),
+                ExprKind::Method { res, .. } => matches!(res, CallRes::Routine(_) | CallRes::Generic(..) | CallRes::Interface(..)),
                 _ => false,
             };
             if !is_call {
@@ -1318,7 +1510,11 @@ impl Checker {
                 return;
             }
         }
-        self.error(line, format!("expected {want}, found {got}"));
+        let hint = match (want, got) {
+            (Type::List(w), Type::List(g)) if self.fit(g, w).is_some() => "; make each item one first, for example with `map`",
+            _ => "",
+        };
+        self.error(line, format!("expected {want}, found {got}{hint}"));
     }
 
     /// Check that `e` can be used as `want`, widening if needed.
@@ -1337,6 +1533,10 @@ impl Checker {
                 Type::Maybe { inner, .. } => (**inner).clone(),
                 t => t.clone(),
             };
+            if matches!(&target, Type::Named(n) if self.interfaces.contains_key(n)) {
+                self.settle(e, &Type::I64);
+                return self.accept(e, Type::I64, want);
+            }
             if target.is_num() {
                 self.settle(e, &target);
                 if target != *want {
@@ -1354,7 +1554,17 @@ impl Checker {
             e.coerce = Some(want.clone());
             return;
         }
-        self.mismatch(e.line, want, &got);
+        match self.fit(&got, want) {
+            Some(Ok(impls)) => {
+                let ty = if let Type::Maybe { inner, .. } = want { (**inner).clone() } else { want.clone() };
+                let line = e.line;
+                let value = Box::new(std::mem::replace(e, Expr::new(ExprKind::NoneLit, line)));
+                let coerce = (ty != *want).then(|| want.clone());
+                *e = Expr { kind: ExprKind::ToInterface { value, impls }, line, ty, coerce };
+            }
+            Some(Err(why)) => self.error(e.line, why),
+            None => self.mismatch(e.line, want, &got),
+        }
     }
 
     /// Type of a value being stored in a new variable.
@@ -1495,7 +1705,7 @@ impl Checker {
                 let full = self.full(&name);
                 if let Some(t) = self.use_var(&name, line) {
                     t
-                } else if let Some(sig) = self.sigs.get(&full).cloned() {
+                } else if let Some((full, sig)) = self.routine_value(&full, want, line).and_then(|f| self.sigs.get(&f).cloned().map(|s| (f, s))) {
                     if sig.generics.is_empty() {
                         replace = Some(ExprKind::RoutineRef(full));
                         Type::Func(sig.params, Box::new(sig.ret), sig.caps)
@@ -1529,6 +1739,11 @@ impl Checker {
                     } else {
                         Type::Error
                     }
+                } else if self.shared.contains_key(&full) {
+                    Type::Error // reported
+                } else if self.interfaces.contains_key(&full) {
+                    self.error(line, format!("`{name}` is an interface"));
+                    Type::Error
                 } else if self.structs.contains_key(&full) {
                     self.error(line, format!("`{name}` is a type; build one with `{name}(field: value)`"));
                     Type::Error
@@ -1540,6 +1755,7 @@ impl Checker {
                     Type::Error
                 }
             }
+            ExprKind::ToInterface { .. } => e.ty.clone(),
             ExprKind::GenericRef(name, args) => {
                 let sig = self.sigs[name.as_str()].clone();
                 generic::subst(&Type::Func(sig.params, Box::new(sig.ret), sig.caps), &sig.generics, args)
@@ -1977,6 +2193,13 @@ impl Checker {
             let name = name.clone();
             if self.find(&name).is_none() {
                 let full = self.full(&name);
+                let full = match self.shared.get(&full) {
+                    None => full,
+                    Some(_) => match self.pick(&full, args, line) {
+                        Some(f) => f,
+                        None => return Type::Error,
+                    },
+                };
                 if let Some(sig) = self.sigs.get(&full).cloned() {
                     if !sig.generics.is_empty() {
                         return self.generic_call(&full, &name, &sig, None, args, res, want, line);
@@ -2066,7 +2289,8 @@ impl Checker {
                 for a in args.iter_mut() {
                     self.expr(&mut a.value, None);
                 }
-                self.error(line, format!("`{name}` is not declared"));
+                let is_interface = self.interfaces.contains_key(&full);
+                self.error(line, if is_interface { format!("`{name}` is an interface; give a value that fits it where one is expected") } else { format!("`{name}` is not declared") });
                 return Type::Error;
             }
         }
@@ -2151,21 +2375,23 @@ impl Checker {
         // `C` can grow with every argument, so the ones with a `C` in their
         // type are only accepted at the end, when it's final.
         let mut waiting: Vec<(&mut Expr, Type, Type)> = Vec::new();
+        let result = h.open(result);
+        // An interface has to come from what's wanted: the values only say which
+        // type they have.
+        let mut named = Vec::new();
+        want.iter().for_each(|w| names_in(w, &mut named));
+        let early = named.iter().any(|n| self.interfaces.contains_key(n));
+        if early {
+            learn_result(&mut h, &result, want);
+        }
         for (e, t) in first {
             if let Some((t, got)) = self.solve_one(&mut h, e, &t) {
                 waiting.push((e, t, got));
             }
         }
-        let result = h.open(result);
-        h.learn_caps = false;
-        if let Some(w) = want {
-            match (&result, w) {
-                (Type::Maybe { .. }, w) => h.learn(&result, w),
-                (_, Type::Maybe { inner, .. }) => h.learn(&result, inner),
-                (_, w) => h.learn(&result, w),
-            }
+        if !early {
+            learn_result(&mut h, &result, want);
         }
-        h.learn_caps = true;
         // Each one may settle what the others need, so take the clearest first.
         let mut later = later;
         while !later.is_empty() {
@@ -2317,6 +2543,57 @@ impl Checker {
             let s = if want == 1 { "" } else { "s" };
             self.error(line, format!("{what} takes {want} argument{s}, got {got}"));
         }
+    }
+
+    /// Which of the routines called `full` this is, by its first argument.
+    fn pick(&mut self, full: &str, args: &mut [Arg], line: usize) -> Option<String> {
+        let name = split_name(full).1.to_string();
+        let Some(first) = args.first_mut() else {
+            self.error(line, format!("`{name}` needs an argument"));
+            return None;
+        };
+        let got = self.expr(&mut first.value, None);
+        let found = self.version_for(full, &got);
+        if found.is_none() && got != Type::Error {
+            for a in args[1..].iter_mut() {
+                self.expr(&mut a.value, None);
+            }
+            let in_interface = matches!(&got, Type::Named(n) if self.interfaces.get(n).is_some_and(|ms| ms.iter().any(|m| m.name == name)));
+            if got.can_fail() {
+                self.error(line, CAN_FAIL);
+            } else if in_interface {
+                self.error(line, format!("call a routine of an interface with a dot: `x.{name}(...)`"));
+            } else {
+                let got = if got == Type::UntypedInt { Type::I64 } else { got };
+                let firsts = self.firsts(full);
+                self.error(line, format!("no `{name}` takes {got} first; there are ones for {firsts}"));
+            }
+        }
+        let found = found?;
+        self.visible(&found, line).then_some(found)
+    }
+
+    /// What the routines called `full` take first, for messages.
+    fn firsts(&self, full: &str) -> String {
+        let all: Vec<String> = self.versions(full).iter().filter_map(|v| Some(self.sigs.get(v)?.params.first()?.to_string())).collect();
+        all.join(", ")
+    }
+
+    /// The routine that a name used as a value means.
+    fn routine_value(&mut self, full: &str, want: Option<&Type>, line: usize) -> Option<String> {
+        if !self.shared.contains_key(full) {
+            return self.sigs.contains_key(full).then(|| full.to_string());
+        }
+        let want = if let Some(Type::Maybe { inner, .. }) = want { Some(&**inner) } else { want };
+        let found = match want {
+            Some(Type::Func(ps, ..)) if !ps.is_empty() && ps[0] != Type::Unknown => self.version_for(full, &ps[0]),
+            _ => None,
+        };
+        if found.is_none() {
+            let (name, firsts) = (split_name(full).1, self.firsts(full));
+            self.error(line, format!("which `{name}`? There are ones for {firsts}; call it in an inline routine, like `rn(x) -> {name}(x)`"));
+        }
+        found
     }
 
     fn construct(&mut self, name: &str, args: &mut [Arg], want: Option<&Type>, line: usize) -> Type {
@@ -2563,6 +2840,16 @@ impl Checker {
                 return rt.clone();
             }
         }
+        if let Type::Named(n) = &rt {
+            let found = self.interfaces.get(n).and_then(|ms| ms.iter().position(|m| m.name == name).map(|i| (i, ms[i].clone())));
+            if let Some((i, m)) = found {
+                *res = CallRes::Interface(n.clone(), i);
+                let params: Vec<Type> = m.params.iter().map(|p| p.ty.clone()).collect();
+                self.check_args(&format!("`{name}`"), &params, args, line);
+                self.need_all(&m.caps, line, &format!("calling `{name}` of `{n}`"));
+                return m.ret;
+            }
+        }
         // `x.f(y)` is `f(x, y)`: this module's `f`, or else the one that comes
         // with the type of `x`.
         let mut places = vec![self.full(name)];
@@ -2574,7 +2861,7 @@ impl Checker {
         if matches!(rt, Type::List(_)) && has_list {
             places.push(join_name("std.list", name));
         }
-        for full in places {
+        for full in places.iter().flat_map(|p| self.versions(p)).collect::<Vec<_>>() {
             let Some(sig) = self.sigs.get(&full).cloned() else { continue };
             if sig.params.first().is_some_and(|p| generic::takes(&sig.generics, p, &rt)) {
                 self.visible(&full, line);
@@ -2586,7 +2873,7 @@ impl Checker {
                 }
                 *res = CallRes::Routine(full.clone());
                 self.check_args(&format!("`{name}`"), &sig.params[1..], args, line);
-                self.need_all(&sig.caps, line, &format!("calling `{full}`"));
+                self.need_all(&sig.caps, line, &format!("calling `{}`", shown(&full)));
                 return sig.ret;
             }
         }

@@ -12,7 +12,7 @@
         { "match": "\\b(rn)\\s+([A-Za-z_]\\w*)", "captures": { "1": { "name": "keyword.other.routine" }, "2": { "name": "entity.name.function.routine" } } },
         { "match": "\\b(type)\\s+([A-Za-z_]\\w*)", "captures": { "1": { "name": "keyword.other.routine" }, "2": { "name": "entity.name.type.routine" } } },
         { "name": "keyword.control.routine", "match": "\\b(if|else|match|for|in|break|continue|return|catch|spawn|first|restart)\\b" },
-        { "name": "keyword.other.routine", "match": "\\b(mod|import|pub|rn|type|with|uses|mut|inbox)\\b" },
+        { "name": "keyword.other.routine", "match": "\\b(mod|import|pub|interface|rn|type|with|uses|mut|inbox)\\b" },
         { "name": "keyword.operator.word.routine", "match": "\\b(and|or|not)\\b" },
         { "name": "constant.language.routine", "match": "\\b(true|false|none)\\b" },
         { "name": "support.type.routine", "match": "\\b([iu](8|16|32|64)|f32|f64|bool|str|void|duration|error|map)\\b" },

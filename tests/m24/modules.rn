@@ -1,0 +1,26 @@
+# expect-output:
+# post to ada: hi
+# post to ada: hi
+# bird: hi
+# bird: hi
+# post to eve: direct
+mod main
+
+import std.io
+import lib.mail
+
+type Bird {
+    str name
+}
+
+rn send(Bird b, str text) {
+    io.out("${b.name}: $text")
+}
+
+## The types, the interface and the caller can all be in different modules.
+rn main <- void | error {
+    mail.twice(mail.Post(to: "ada"), "hi")?
+    mail.Sender s = Bird(name: "bird")
+    s.twice("hi")?
+    mail.send(mail.Post(to: "eve"), "direct")?
+}

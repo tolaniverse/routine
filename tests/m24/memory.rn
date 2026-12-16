@@ -1,0 +1,61 @@
+# expect-output:
+# 200000 steps, last: counter 200000
+# from a task: counter 7
+# 1000 in order: true
+mod main
+
+import std.io
+import std.jobs
+import std.list
+
+interface State {
+    rn next <- State
+    rn text <- str
+}
+
+type Counter {
+    i64 n
+    str label
+}
+
+rn next(Counter c) <- State {
+    return c with (n: c.n + 1)
+}
+
+rn text(Counter c) <- str {
+    return "${c.label} ${c.n}"
+}
+
+rn build(i64 n) <- State {
+    return Counter(n: n, label: "counter")
+}
+
+## Values behind an interface move between loops, tasks and inboxes like others.
+rn main {
+    mut s = build(0)
+    mut i = 0
+    for {
+        if i == 200000 {
+            break
+        }
+        s = s.next()
+        i = i + 1
+    }
+    io.out("$i steps, last: ${s.text()}")
+    spawn {
+        t = build(7)
+    }
+    io.out("from a task: ${t.text()}")
+    mut []i64 ns = []
+    for k in 0..1000 {
+        ns = ns.push(k)
+    }
+    all = jobs.par_map(ns, build)
+    mut ok = true
+    for k in 0..1000 {
+        if all[k].text() != "counter $k" {
+            ok = false
+        }
+    }
+    io.out("${len(all)} in order: $ok")
+}
