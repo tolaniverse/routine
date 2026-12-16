@@ -182,8 +182,12 @@ impl Holes {
 /// Can `x.f()` with `x` of type `got` mean a routine whose first parameter is
 /// `first`? A bare `T` doesn't count: it would be a method on everything.
 pub fn takes(names: &[String], first: &Type, got: &Type) -> bool {
-    if names.is_empty() || matches!(first, Type::Param(_)) {
-        return names.is_empty() && first == got;
+    if names.is_empty() {
+        // A routine that needs less will do, as it does for an argument.
+        return first == got || matches!(got, Type::Func(..)) && crate::check::fits_into(got, first);
+    }
+    if matches!(first, Type::Param(_)) {
+        return false;
     }
     let mut h = Holes::new(names);
     let first = h.open(first);
@@ -196,6 +200,7 @@ pub fn takes(names: &[String], first: &Type, got: &Type) -> bool {
 /// Names longer than this, or more versions, mean that there's no end to it.
 const MAX_NAME: usize = 4000;
 const MAX_VERSIONS: usize = 10_000;
+const MAX_NESTING: usize = 200;
 
 struct Expander {
     types: HashMap<String, TypeDecl>,
@@ -260,7 +265,7 @@ pub fn expand(prog: &Program) -> Result<Program, Diagnostic> {
 impl Expander {
     fn version(&mut self, routine: bool, name: &str, args: Vec<Type>) -> String {
         let version = Type::App(name.to_string(), args.clone()).to_string();
-        if version.len() > MAX_NAME || self.made.len() > MAX_VERSIONS {
+        if version.len() > MAX_NAME || version.matches('[').count() > MAX_NESTING || self.made.len() > MAX_VERSIONS {
             let short: String = version.chars().take(60).collect();
             let why = format!("this needs endless versions of `{name}`: `{short}...`");
             self.failed.get_or_insert(Diagnostic::new(self.line, why));

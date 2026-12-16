@@ -1,0 +1,54 @@
+# expect-output:
+# one two
+# one one
+# took one
+# maybe: one
+# declared
+# two
+import std.io
+import std.env
+
+## A routine that needs less fits wherever one that needs more does.
+rn one <- str {
+    return "one"
+}
+
+rn two <- str uses env("HOME") {
+    match env.get("HOME") {
+        str _h -> return "two"
+        none   -> return "two"
+    }
+}
+
+rn both[uses C](rn() <- str uses C f, rn() <- str uses C g) <- str uses C {
+    return "${f()} ${g()}"
+}
+
+rn take((rn() <- str uses env("HOME")) f) <- str uses env("HOME") {
+    return "took ${f()}"
+}
+
+rn run((rn() <- str uses env("HOME")) | none f) <- str uses env("HOME") {
+    match f {
+        rn() <- str uses env("HOME") g -> return g()
+        none -> return "nothing"
+    }
+}
+
+rn choose(bool b) <- (rn() <- str uses env) | error {
+    if b {
+        return two
+    }
+    return one
+}
+
+rn main <- void | error {
+    io.out(one.both(two))
+    io.out(one.both(one))
+    io.out(one.take())
+    io.out("maybe: ${run(one)}")
+    (rn() <- str) f = rn() -> "declared"
+    io.out(f())
+    g = choose(true)?
+    io.out(g())
+}

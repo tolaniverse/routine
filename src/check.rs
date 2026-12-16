@@ -198,7 +198,7 @@ fn exits(block: &Block, loops: bool) -> bool {
 }
 
 /// Can a value of type `got` be used where `want` is expected (possibly widened)?
-fn fits_into(got: &Type, want: &Type) -> bool {
+pub fn fits_into(got: &Type, want: &Type) -> bool {
     if got == want {
         return true;
     }
@@ -207,7 +207,9 @@ fn fits_into(got: &Type, want: &Type) -> bool {
         return gp == wp && gr == wr && caps_cover_all(wc, gc);
     }
     if let Type::Maybe { inner, err, none } = want {
-        if got == &**inner {
+        // A routine that needs less fits here too.
+        let fits = |g: &Type| g == &**inner || matches!(g, Type::Func(..)) && fits_into(g, inner);
+        if fits(got) {
             return true;
         }
         if *got == Type::ErrorVal && *err {
@@ -217,7 +219,7 @@ fn fits_into(got: &Type, want: &Type) -> bool {
             return true;
         }
         if let Type::Maybe { inner: gi, err: ge, none: gn } = got {
-            return gi == inner && (!ge || *err) && (!gn || *none);
+            return fits(gi) && (!ge || *err) && (!gn || *none);
         }
     }
     false
@@ -2262,7 +2264,7 @@ impl Checker {
         full: &str,
         shown: &str,
         sig: &Sig,
-        recv: Option<&Type>,
+        recv: Option<(&mut Expr, &Type)>,
         args: &mut [Arg],
         res: &mut CallRes,
         want: Option<&Type>,
@@ -2270,7 +2272,7 @@ impl Checker {
     ) -> Type {
         let mut h = Holes::new(&sig.generics);
         let mut params = sig.params.as_slice();
-        if let Some(t) = recv {
+        if let Some((_, t)) = &recv {
             h.learn(&h.open(&params[0]), t);
             params = &params[1..];
         }
@@ -2281,12 +2283,15 @@ impl Checker {
         let pairs = args.iter_mut().zip(params).map(|(a, p)| (&mut a.value, p.clone())).collect();
         h.bad = wrong_count;
         let Some((found, ret)) = self.solve(h, pairs, &sig.ret, want, line) else { return Type::Error };
-        if let Some(t) = recv {
+        if let Some((e, t)) = recv {
             // The other arguments may have added to `C` since it was looked up.
             let first = generic::subst(&sig.params[0], &sig.generics, &found);
             if !fits_into(t, &first) {
                 self.mismatch(line, &first, t);
                 return Type::Error;
+            }
+            if *t != first {
+                e.coerce = Some(first);
             }
         }
         let caps = generic::subst_caps(sig.caps.clone(), &sig.generics, &found);
@@ -2557,7 +2562,10 @@ impl Checker {
             if sig.params.first().is_some_and(|p| generic::takes(&sig.generics, p, &rt)) {
                 self.visible(&full, line);
                 if !sig.generics.is_empty() {
-                    return self.generic_call(&full, name, &sig, Some(&rt), args, res, want, line);
+                    return self.generic_call(&full, name, &sig, Some((recv, &rt)), args, res, want, line);
+                }
+                if sig.params[0] != rt {
+                    recv.coerce = Some(sig.params[0].clone());
                 }
                 *res = CallRes::Routine(full.clone());
                 self.check_args(&format!("`{name}`"), &sig.params[1..], args, line);

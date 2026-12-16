@@ -499,19 +499,21 @@ impl Parser {
             Tok::LBracket => self.peek_at(1) == &Tok::RBracket,
             Tok::Kw(Kw::Rn) => true,
             Tok::Ident(_) if self.peek_at(1) != &Tok::LBracket => false,
+            // `(rn() uses net) f = ...`
+            Tok::LParen => self.brackets_then_name(0),
             // `inbox[T] name = ...` declares; `inbox[T](...)` is a value.
             Tok::Kw(Kw::Inbox) | Tok::Ident(_) => self.brackets_then_name(1),
             _ => false,
         }
     }
 
-    /// Is the `[` at `i` closed on this line, with a name or `|` after it?
+    /// Is the `[` or `(` at `i` closed on this line, with a name or `|` after it?
     fn brackets_then_name(&self, mut i: usize) -> bool {
         let mut depth = 0;
         loop {
             match self.peek_at(i) {
-                Tok::LBracket => depth += 1,
-                Tok::RBracket => {
+                Tok::LBracket | Tok::LParen => depth += 1,
+                Tok::RBracket | Tok::RParen => {
                     depth -= 1;
                     if depth == 0 {
                         return matches!(self.peek_at(i + 1), Tok::Ident(_) | Tok::Pipe);

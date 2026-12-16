@@ -80,7 +80,7 @@ See [tests/README.md](tests/README.md).
 | 16 | Ping, ICMP probes, network interfaces; installable with cargo | Done (6 tests) |
 | 17 | Programs of several files: modules, `pub`, imports | Done (15 tests) |
 | 18 | Generic routines and types | Done (39 tests) |
-| 19 | Capability parameters: `uses C` | Done (11 tests) |
+| 19 | Capability parameters: `uses C` | Done (12 tests) |
 
 ## Editors
 
