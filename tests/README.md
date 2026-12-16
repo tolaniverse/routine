@@ -83,6 +83,7 @@ stderr contains the text.
 | `m17/` | Programs of several files. Files with no `rn main` and no expectations are parts of other tests, and are skipped |
 | `m18/` | Generics |
 | `m19/` | Capability parameters |
+| `m20/` | `std.list` and `std.jobs` |
 | `net/` | `net.fetch` against a local server; run `tests/net/run.sh` (needs python3, openssl, internet) |
 
 When you find a bug, add a test file for it before it gets fixed.

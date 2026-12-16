@@ -1,0 +1,115 @@
+# expect-output:
+# ok on try 3
+# gave up: no 2
+# 1 4 9 16 25
+# 1 4 9 16 25 36 37
+# at most 3: true, some together: true
+# 0 0 0
+# all: 2 6 10
+# failed: bad 2
+# quick: 5
+# took too long
+# quick failure: broken
+# crash: division by zero (line 43)
+# fast
+# second
+# both: no
+import std.io
+import std.list
+import std.jobs
+
+rn slow(str s, duration d) <- str | error {
+    sleep(d)
+    return s
+}
+
+rn fail(str why) <- str | error {
+    return error(why)
+}
+
+rn text([]i64 xs) <- str {
+    return xs.map(rn(x) -> "$x").join(" ")
+}
+
+rn double(i64 x) <- i64 | error {
+    if x == 2 {
+        return error("bad $x")
+    }
+    sleep(1ms)
+    return x * 2
+}
+
+rn half(i64 n) <- i64 | error {
+    return 10 / n
+}
+
+## Counts how many run at the same time, by keeping a token while working.
+rn watched(inbox[i64] tokens, i64 x) <- i64 {
+    first {
+        t = tokens.recv() -> {
+            sleep(5ms)
+            match t {
+                i64 k -> {
+                    tokens.send(k)
+                    return k
+                }
+                none -> return -1
+            }
+        }
+        after(0ms) -> return 1000 + x
+    }
+}
+
+rn main {
+    tries = inbox[i64](size: 10)
+    for i in 1..9 {
+        tries.send(i)
+    }
+    next = rn(i64 enough) <- str | error {
+        match tries.recv() {
+            i64 n -> {
+                if n < enough {
+                    return error("no $n")
+                }
+                return "ok on try $n"
+            }
+            none -> return error("empty")
+        }
+    }
+    io.out(jobs.retry(5, 1ms, rn() -> next(3)) catch -> "?")
+    more = inbox[i64](size: 5)
+    more.send(1)
+    more.send(2)
+    more.send(3)
+    io.out(jobs.retry(2, 1ms, rn() <- str | error {
+        match more.recv() {
+            i64 n -> return error("no $n")
+            none  -> return "?"
+        }
+    }) catch (e) -> "gave up: $e")
+    io.out(text(jobs.par_map([1, 2, 3, 4, 5], rn(x) -> x * x)))
+    io.out(text(jobs.par_map_max([1, 2, 3, 4, 5, 6], 2, rn(x) -> x * x).push(37)))
+    tokens = inbox[i64](size: 3)
+    for k in 0..3 {
+        tokens.send(k)
+    }
+    ks = jobs.par_map_max([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 3, rn(x) -> watched(tokens, x))
+    io.out("at most 3: ${ks.all(rn(k) -> k < 1000)}, some together: ${ks.any(rn(k) -> k > 0)}")
+    []i64 empty = []
+    io.out("${len(jobs.par_map(empty, rn(x) -> x))} ${len(jobs.par_map_max(empty, 3, rn(x) -> x))} ${len(jobs.try_par_map(empty, double) catch -> [1])}")
+    io.out("all: ${text(jobs.try_par_map([1, 3, 5], double) catch -> [])}")
+    jobs.try_par_map([1, 2, 3], double) catch (e) {
+        io.out("failed: $e")
+    }
+    io.out("quick: ${jobs.within(5s, rn() -> 5) catch -> 0}")
+    io.out(jobs.within(20ms, rn() -> slow("late", 1h)) catch (e) -> "$e")
+    io.out("quick failure: ${jobs.within(1h, rn() -> fail("broken")) catch (e) -> "$e"}")
+    n = jobs.within(1h, rn() -> half(0)) catch (why_not) {
+        io.out(why_not)
+        io.out(jobs.fastest(rn() -> slow("slow", 1h), rn() -> slow("fast", 1ms)) catch -> "?")
+        io.out(jobs.fastest(rn() -> fail("a"), rn() -> slow("second", 5ms)) catch -> "?")
+        io.out(jobs.fastest(rn() -> fail("no"), rn() -> fail("no")) catch (why) -> "both: $why")
+        return
+    }
+    io.out("$n")
+}

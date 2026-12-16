@@ -1,0 +1,36 @@
+# expect-output:
+# 0 1
+# 5
+import std.io
+
+type Out[T] = Got(T v) | Late
+
+## `[]` and generic calls learn their type from `| error` results and from the
+## other lines of a `spawn first`.
+rn none_or_one(bool b) <- []i64 | error {
+    if b {
+        return [1]
+    }
+    return []
+}
+
+rn got[T](T x) <- Out[T] {
+    return Got(x)
+}
+
+rn late[T] <- Out[T] {
+    sleep(1h)
+    return Late
+}
+
+rn main <- void | error {
+    io.out("${len(none_or_one(false)?)} ${len(none_or_one(true)?)}")
+    spawn first {
+        r = got(5)
+        r = late()
+    }
+    match r {
+        Got(x) -> io.out("$x")
+        Late   -> io.out("late")
+    }
+}

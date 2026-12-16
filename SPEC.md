@@ -773,8 +773,39 @@ host, command or variable.
 | `std.env` | `get(str name) <- str \| none` | `env` |
 | | `args() <- []str` | none |
 
+| `std.list` | helpers for lists, below | whatever the routines given need |
+| `std.jobs` | running work, below | whatever the routines given need |
+
 - `proc.run` returns stdout. A non-zero exit becomes an error; stderr passes
   through.
+
+**`std.list`** and **`std.jobs`** are written in Routine and come with the
+compiler: `src/std/list.rn`, `src/std/jobs.rn`. With `import std.list`, lists
+also have them as methods: `xs.sort_by(rn(x) -> x.size)`.
+
+| `list.` | Result |
+|---|---|
+| `first_of(xs)`, `last_of(xs)` | `T \| none` |
+| `find(xs, want)`, `position(xs, want)` | the first that fits, or its place; `\| none` |
+| `count(xs, want)`, `any(xs, want)`, `all(xs, want)` | `i64`, `bool`, `bool` |
+| `fold(xs, start, step)` | `A`, where `step` is `rn(A, T) <- A` |
+| `reverse(xs)`, `flatten(lists)`, `batches(xs, size)` | `[]T`, `[]T`, `[][]T` |
+| `join(texts, between)` | `str` |
+| `group_by(xs, key)` | `map[str, []T]`, keys in order of first appearance |
+| `unique_by(xs, key)` | `[]T`, the first for every key |
+| `sort_by(xs, key)`, `sort_by_text(xs, key)` | `[]T`, by an `i64` or a `str` |
+| `sort_with(xs, before)` | `[]T`, where `before(a, b)` says if `a` goes first |
+
+Sorting keeps the order of equal items.
+
+| `jobs.` | What it does |
+|---|---|
+| `retry(tries, wait, f)` | runs `f` until it succeeds; gives the last error |
+| `par_map(xs, f)` | `f` on every item at the same time, results in order |
+| `par_map_max(xs, most, f)` | the same, at most `most` at a time |
+| `try_par_map(xs, f)` | for an `f` that can fail; the first failure stops the rest |
+| `within(limit, f)` | stops `f` with an error if it takes longer than `limit` |
+| `fastest(a, b)` | runs both; the first success wins and the other is stopped |
 
 ## 8d. `std.net`
 

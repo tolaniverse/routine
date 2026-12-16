@@ -550,6 +550,9 @@ impl Doc {
     fn method_routine(&self, ty: &Type, name: &str) -> Option<&Routine> {
         let takes = |r: &&Routine| r.params.first().is_some_and(|p| generic::takes(&r.generics, &p.ty, ty));
         self.routine(&self.full(name)).filter(takes).or_else(|| {
+            if matches!(ty, Type::List(_)) && self.file()?.users.values().any(|u| u.0 == "std.list") {
+                return self.routine(&join_name("std.list", name)).filter(takes);
+            }
             let (Type::Named(n) | Type::App(n, _)) = ty else { return None };
             self.routine(&join_name(split_name(n).0, name)).filter(takes)
         })
@@ -625,7 +628,7 @@ impl Doc {
     fn imported_at(&self, i: usize) -> Option<&str> {
         let line = self.toks[i].line;
         let on: Vec<&Tok> = self.toks.iter().filter(|t| t.line == line && t.kind != Kind::Comment).collect();
-        if on.first()?.text != "import" || on.get(1)?.text == "std" {
+        if on.first()?.text != "import" {
             return None;
         }
         self.user_module(&on.last()?.text)
@@ -891,6 +894,9 @@ impl Doc {
             return self.now(line).map_or(Value::Null, |line| json!({ "uri": uri, "range": find(&self.toks, line) }));
         }
         let Some(f) = self.prog.as_ref().and_then(|p| p.files.get(file)) else { return Value::Null };
+        if f.module.starts_with("std.") {
+            return Value::Null; // part of the compiler, not a file
+        }
         // The file may have changed since it last made sense.
         let text = open.get(&load::canonical(&f.path)).unwrap_or(&f.text);
         let Some(line) = Moved::between(&f.text, text).now(line) else { return Value::Null };
@@ -943,7 +949,7 @@ impl Doc {
             }
             let of = &self.toks[dot - 1];
             if of.text == "std" {
-                MODULES.iter().for_each(|m| add(m, 9, "module"));
+                MODULES.iter().chain(load::LIBRARY.iter().map(|(m, _)| m)).for_each(|m| add(m, 9, "module"));
                 return json!(out);
             }
             match self.chain_type(dot - 1) {
@@ -1448,6 +1454,25 @@ rn main {
         assert_eq!(kind_of(&d, "C", 1), Kind::Namespace);
         assert_eq!(kind_of(&d, "job", 0), Kind::Parameter);
         assert_eq!(kind_of(&d, "i64", 0), Kind::Type);
+    }
+
+    #[test]
+    fn library() {
+        let src = "import std.io\nimport std.list\n\nrn main {\n    xs = [2, 1].sort_by(rn(x) -> x)\n    io.out(\"${len(xs)} ${list.count(xs, rn(x) -> x > 1)}\")\n}\n";
+        let d = doc(src);
+        assert!(d.diags.is_empty(), "{:?}", d.diags);
+        for (what, says) in [("count", "How many items"), ("sort_with", ""), ("list\n", "std/list.rn")] {
+            let Some(off) = src.find(what) else { continue };
+            let (l, c) = at(src, &src[off..off + what.len()], 0);
+            let h = d.hover(l, c).to_string();
+            assert!(h.contains(says), "{what}: {h}");
+            assert_eq!(d.definition("u", l, c, &load::Open::new()), Value::Null);
+        }
+        let (l, c) = at(src, "count", 0);
+        let labels = d.completion(l, c).to_string();
+        assert!(labels.contains("group_by") && !labels.contains("text_before"), "{labels}");
+        let (l, c) = at(src, "std.list", 0);
+        assert!(d.completion(l, c + 4).to_string().contains("\"jobs\""));
     }
 
     #[test]

@@ -354,6 +354,7 @@ pub fn render(file: &str, prog: &Program, measured: Option<&HashMap<String, Meas
         caps.insert(r.name.clone(), r.caps());
     }
 
+    let own = |name: &str| !name.starts_with("std."); // not the library
     let mut out = String::new();
     writeln!(out, "# {file}\n").unwrap();
 
@@ -389,7 +390,7 @@ pub fn render(file: &str, prog: &Program, measured: Option<&HashMap<String, Meas
     }
 
     writeln!(out, "## Routines\n").unwrap();
-    for r in &prog.routines {
+    for r in prog.routines.iter().filter(|r| own(&r.name)) {
         writeln!(out, "### `{}`\n", signature(r)).unwrap();
         let d = doc_comment(prog, r.line);
         if !d.is_empty() {
@@ -430,9 +431,9 @@ pub fn render(file: &str, prog: &Program, measured: Option<&HashMap<String, Meas
         writeln!(out).unwrap();
     }
 
-    if prog.types.iter().any(|t| t.line < STD_LINE) {
+    if prog.types.iter().any(|t| t.line < STD_LINE && own(&t.name)) {
         writeln!(out, "## Types\n").unwrap();
-        for t in prog.types.iter().filter(|t| t.line < STD_LINE) {
+        for t in prog.types.iter().filter(|t| t.line < STD_LINE && own(&t.name)) {
             let body = type_text(t);
             writeln!(out, "### `{body}`\n").unwrap();
             let d = doc_comment(prog, t.line);

@@ -1020,7 +1020,10 @@ impl Checker {
         let mut can_fail_line: Option<usize> = None;
         let mut decls: Vec<(String, Type, usize)> = Vec::new();
         for sl in lines.iter_mut() {
-            let t = self.expr(&mut sl.call, None);
+            // In `spawn first`, every line gives what the first one does.
+            let same = decls.iter().find(|d| first && Some(&d.0) == sl.target.as_ref()).map(|d| d.1.clone());
+            let want = sl.declared.clone().or(same);
+            let t = self.expr(&mut sl.call, want.as_ref());
             let is_call = match &sl.call.kind {
                 ExprKind::Call { res, .. } => matches!(res, CallRes::Routine(_) | CallRes::Generic(..) | CallRes::Closure),
                 ExprKind::Method { res, .. } => matches!(res, CallRes::Routine(_) | CallRes::Generic(..)),
@@ -1779,6 +1782,10 @@ impl Checker {
     }
 
     fn list(&mut self, items: &mut [Expr], want: Option<&Type>, line: usize) -> Type {
+        let want = match want {
+            Some(Type::Maybe { inner, .. }) => Some(&**inner), // `[]T | error`
+            w => w,
+        };
         let want_el = match want {
             Some(Type::List(el)) => Some((**el).clone()),
             _ => None,
@@ -2557,6 +2564,11 @@ impl Checker {
         if let Type::Named(n) | Type::App(n, _) = &rt {
             places.push(join_name(split_name(n).0, name));
         }
+        // `xs.sort_by(f)`: lists have no module of their own but `std.list`.
+        let has_list = self.files.get(self.file).is_some_and(|f| f.users.values().any(|m| m == "std.list"));
+        if matches!(rt, Type::List(_)) && has_list {
+            places.push(join_name("std.list", name));
+        }
         for full in places {
             let Some(sig) = self.sigs.get(&full).cloned() else { continue };
             if sig.params.first().is_some_and(|p| generic::takes(&sig.generics, p, &rt)) {
@@ -2579,7 +2591,10 @@ impl Checker {
         if rt.can_fail() {
             self.error(line, CAN_FAIL);
         } else {
-            self.error(line, format!("{rt} has no method `{name}`{}", any_type(&rt)));
+            self.error(line, format!("{rt} has no method `{name}`{}", match &rt {
+                Type::List(_) if !has_list && crate::load::library_with(name) == Some("list") => "; it's in `import std.list`".to_string(),
+                rt => any_type(rt),
+            }));
         }
         Type::Error
     }

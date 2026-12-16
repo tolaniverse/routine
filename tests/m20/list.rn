@@ -1,0 +1,77 @@
+# expect-output:
+# ant none
+# mail none
+# 2 1 none
+# true false true false
+# 106
+# d c b a
+# 1,2,3,4,5
+# [1,2] [3,4] [5]
+# 0 2
+# a: ant ape
+# b: bee
+# ant bee
+# tiny mail report video
+# B a ab b
+# 5 4 3 2 1
+# -1.5 0.0 2.5
+# [] [x]
+import std.io
+import std.list
+
+type Job {
+    str name
+    i64 size
+}
+
+rn show([]i64 xs) <- str {
+    return list.join(xs.map(rn(x) -> "$x"), ",")
+}
+
+rn or_none(str | none s) <- str {
+    match s {
+        str x -> return x
+        none  -> return "none"
+    }
+}
+
+rn main {
+    words = ["ant", "bee", "ape"]
+    []str empty = []
+    jobs = [Job(name: "report", size: 60), Job(name: "mail", size: 5), Job(name: "video", size: 90), Job(name: "tiny", size: 1), Job(name: "x", size: -50)]
+    io.out("${or_none(words.first_of())} ${or_none(list.last_of(empty))}")
+    match jobs.find(rn(j) -> j.size < 10) {
+        Job j -> io.out("${j.name} ${or_none(empty.find(rn(s) -> true))}")
+        none  -> {}
+    }
+    mut at = "none"
+    match words.position(rn(w) -> w == "bee") {
+        i64 i -> {
+            at = "$i"
+        }
+        none -> {}
+    }
+    mut no = "none"
+    match words.position(rn(w) -> w == "cat") {
+        i64 i -> {
+            no = "$i"
+        }
+        none -> {}
+    }
+    io.out("${words.count(rn(w) -> w.starts_with("a"))} $at $no")
+    io.out("${words.any(rn(w) -> w == "bee")} ${empty.any(rn(w) -> true)} ${empty.all(rn(w) -> false)} ${words.all(rn(w) -> w == "ant")}")
+    io.out("${jobs.fold(0, rn(sum, j) -> sum + j.size)}")
+    io.out(["a", "b", "c", "d"].reverse().join(" "))
+    io.out(show(list.flatten([[1, 2], [], [3], [4, 5]])))
+    io.out(list.batches([1, 2, 3, 4, 5], 2).map(rn(b) -> "[${show(b)}]").join(" "))
+    io.out("${len(empty.batches(3))} ${len([1, 2].batches(0))}")
+    for k, ws in words.group_by(rn(w) -> w[..1]) {
+        io.out("$k: ${ws.join(" ")}")
+    }
+    io.out(words.unique_by(rn(w) -> w[..1]).join(" "))
+    io.out(jobs[..4].sort_by(rn(j) -> j.size).map(rn(j) -> j.name).join(" "))
+    io.out(["b", "ab", "a", "B"].sort_by_text(rn(s) -> s).join(" "))
+    io.out([1, 2, 3, 4, 5].sort_with(rn(a, b) -> a > b).map(rn(x) -> "$x").join(" "))
+    io.out([2.5, -1.5, 0.0].sort_with(rn(a, b) -> a < b).map(rn(x) -> "$x").join(" "))
+    io.out("[${empty.sort_by_text(rn(s) -> s).join(" ")}] [${["x"].join(", ")}]")
+}

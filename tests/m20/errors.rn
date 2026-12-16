@@ -1,0 +1,18 @@
+import std.io
+import std.fs
+import std.jobs
+
+rn read <- str | error uses fs.read("./a") {
+    return fs.read("./a/x")
+}
+
+rn pure <- str | error {
+    return jobs.retry(3, 1ms, read)      # error: calling `std.jobs.retry` needs `fs.read("./a")`, which `pure` doesn't have
+}
+
+rn main {
+    xs = [3, 1, 2].sort_by(rn(x) -> x)   # error: []i64 has no method `sort_by`; it's in `import std.list`
+    jobs.lane([1], inbox[i64](size: 1), 1, rn(i64 x) -> x)    # error: `std.jobs.lane` is private to `std.jobs`
+    jobs.nothing()                       # error: `std.jobs` has no `nothing`
+    io.out("x")
+}

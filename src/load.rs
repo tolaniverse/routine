@@ -22,6 +22,16 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// Standard modules written in Routine. They're loaded like any other module,
+/// under their full name, so they get the same checks.
+pub const LIBRARY: &[(&str, &str)] = &[("list", include_str!("std/list.rn")), ("jobs", include_str!("std/jobs.rn"))];
+
+/// The standard module with this public routine: `sort_by` -> `list`.
+pub fn library_with(routine: &str) -> Option<&'static str> {
+    let has = |text: &str| ["[", "("].iter().any(|end| text.contains(&format!("\npub rn {routine}{end}")));
+    LIBRARY.iter().find(|(_, text)| has(text)).map(|(name, _)| *name)
+}
+
 /// Texts that replace what's on disk (files open in an editor), by full path.
 pub type Open = HashMap<PathBuf, String>;
 
@@ -320,6 +330,17 @@ impl Loader<'_> {
         let full = path.join(".");
         let short = path.last().expect("not empty").clone();
         let clash = || format!("two imports are both called `{short}`");
+        if let Some((_, text)) = LIBRARY.iter().find(|(name, _)| full == format!("std.{name}")) {
+            if file.std.contains(&short) || file.users.get(&short).is_some_and(|u| u.0 != full) {
+                return Err(clash());
+            }
+            let path = PathBuf::from(format!("std/{short}.rn"));
+            if self.modules.insert(PathBuf::from(format!("<{full}>")), full.clone()).is_none() {
+                self.queue.push((vec![Found { path, text: text.to_string(), main: false }], full.clone()));
+            }
+            file.users.insert(short, (full, line));
+            return Ok(());
+        }
         if path[0] == "std" {
             if !STD_MODULES.iter().any(|(p, _)| *p == full) {
                 return Err(format!("unknown module `{full}`"));

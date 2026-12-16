@@ -1,0 +1,30 @@
+# expect-output:
+# 200000 sorted: true, stable: true
+import std.io
+import std.list
+
+type Row {
+    i64 key
+    i64 at
+}
+
+rn main {
+    mut []Row rows = []
+    mut seed = 7
+    for i in 0..200000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        rows = rows.push(Row(key: seed % 1000, at: i))
+    }
+    out = rows.sort_by(rn(r) -> r.key)
+    mut sorted = true
+    mut stable = true
+    for i in 1..len(out) {
+        if out[i - 1].key > out[i].key {
+            sorted = false
+        }
+        if out[i - 1].key == out[i].key and out[i - 1].at > out[i].at {
+            stable = false
+        }
+    }
+    io.out("${len(out)} sorted: $sorted, stable: $stable")
+}

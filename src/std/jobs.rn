@@ -1,0 +1,135 @@
+mod jobs
+
+import std.list
+
+## Running work: again, at the same time, or with a time limit. `C` is whatever
+## the work needs; the caller must have it.
+
+## Runs `f` until it succeeds, at most `tries` times but at least once, waiting
+## in between. Gives the last error if it never does.
+pub rn retry[T, uses C](i64 tries, duration wait, rn() <- T | error uses C f) <- T | error uses C {
+    for _ in 1..tries {
+        got = f() catch {
+            sleep(wait)
+            continue
+        }
+        return got
+    }
+    return f()
+}
+
+## Runs `f` on every item, all at the same time. The results are in the order of
+## the items.
+pub rn par_map[A, B, uses C]([]A xs, rn(A) <- B uses C f) <- []B uses C {
+    if len(xs) < 2 {
+        return xs.map(f)
+    }
+    half = len(xs) / 2
+    spawn {
+        a = par_map(xs[..half], f)
+        b = par_map(xs[half..], f)
+    }
+    return a.concat(b)
+}
+
+## Like `par_map`, for work that can fail. The first failure stops the rest and
+## is the result.
+pub rn try_par_map[A, B, uses C]([]A xs, rn(A) <- B | error uses C f) <- []B | error uses C {
+    if len(xs) == 0 {
+        return []
+    }
+    if len(xs) == 1 {
+        return [f(xs[0])?]
+    }
+    half = len(xs) / 2
+    spawn {
+        a = try_par_map(xs[..half], f)
+        b = try_par_map(xs[half..], f)
+    } catch (e) {
+        return e
+    }
+    return a.concat(b)
+}
+
+type Slot[B] {
+    i64 at
+    B value
+}
+
+## Like `par_map`, but runs at most `most` at a time (at least 1).
+pub rn par_map_max[A, B, uses C]([]A xs, i64 most, rn(A) <- B uses C f) <- []B uses C {
+    if len(xs) == 0 {
+        return []
+    }
+    todo = inbox[i64](size: len(xs))
+    for i in 0..len(xs) {
+        todo.send(i)
+    }
+    todo.close()
+    mut lanes = most
+    if lanes > len(xs) {
+        lanes = len(xs)
+    }
+    done = lane(xs, todo, lanes, f)
+    return list.sort_by(done, rn(s) -> s.at).map(rn(s) -> s.value)
+}
+
+## `n` routines taking work from the same inbox.
+rn lane[A, B, uses C]([]A xs, inbox[i64] todo, i64 n, rn(A) <- B uses C f) <- []Slot[B] uses C {
+    if n > 1 {
+        spawn {
+            a = lane(xs, todo, n / 2, f)
+            b = lane(xs, todo, n - n / 2, f)
+        }
+        return a.concat(b)
+    }
+    mut []Slot[B] out = []
+    for i in todo {
+        out = out.push(Slot(at: i, value: f(xs[i])))
+    }
+    return out
+}
+
+type Outcome[T] = Finished(T value) | Failed(error why) | TooLate
+
+## Runs `f`, but stops it and gives an error if it takes longer than `limit`.
+pub rn within[T, uses C](duration limit, rn() <- T | error uses C f) <- T | error uses C {
+    spawn first {
+        r = outcome(f)
+        r = too_late(limit)
+    } catch (e) {
+        return e
+    }
+    match r {
+        Finished(v) -> return v
+        Failed(why) -> return why
+        TooLate     -> return error("took too long")
+    }
+}
+
+## A failure is a result here, so that it ends the race at once.
+rn outcome[T, uses C](rn() <- T | error uses C f) <- Outcome[T] uses C {
+    spawn {
+        v = f()
+    } catch (e) {
+        return Failed(e)
+    }
+    return Finished(v)
+}
+
+rn too_late[T](duration limit) <- Outcome[T] {
+    sleep(limit)
+    return TooLate
+}
+
+## Runs both and gives the first success; the other one is stopped. Fails only
+## if both do.
+pub rn fastest[T, uses C](rn() <- T | error uses C a, rn() <- T | error uses C b) <- T | error uses C {
+    spawn first {
+        r = a()
+        r = b()
+    } catch (e) {
+        return e
+    }
+    return r
+}

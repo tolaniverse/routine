@@ -1,0 +1,213 @@
+mod list
+
+## Working with lists. Every routine gives a new value; the list stays the same.
+
+## The first item.
+pub rn first_of[T]([]T xs) <- T | none {
+    if len(xs) == 0 {
+        return none
+    }
+    return xs[0]
+}
+
+## The last item.
+pub rn last_of[T]([]T xs) <- T | none {
+    if len(xs) == 0 {
+        return none
+    }
+    return xs[len(xs) - 1]
+}
+
+## The first item that `want` says yes to.
+pub rn find[T, uses C]([]T xs, rn(T) <- bool uses C want) <- T | none uses C {
+    for x in xs {
+        if want(x) {
+            return x
+        }
+    }
+    return none
+}
+
+## The position of the first item that `want` says yes to.
+pub rn position[T, uses C]([]T xs, rn(T) <- bool uses C want) <- i64 | none uses C {
+    for i in 0..len(xs) {
+        if want(xs[i]) {
+            return i
+        }
+    }
+    return none
+}
+
+## How many items `want` says yes to.
+pub rn count[T, uses C]([]T xs, rn(T) <- bool uses C want) <- i64 uses C {
+    mut n = 0
+    for x in xs {
+        if want(x) {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+## Does `want` say yes to at least one item? Stops at the first one.
+pub rn any[T, uses C]([]T xs, rn(T) <- bool uses C want) <- bool uses C {
+    for x in xs {
+        if want(x) {
+            return true
+        }
+    }
+    return false
+}
+
+## Does `want` say yes to every item? Stops at the first no.
+pub rn all[T, uses C]([]T xs, rn(T) <- bool uses C want) <- bool uses C {
+    for x in xs {
+        if not want(x) {
+            return false
+        }
+    }
+    return true
+}
+
+## Goes through the list, carrying a value along: `fold(xs, 0, rn(sum, x) -> sum + x)`.
+pub rn fold[T, A, uses C]([]T xs, A start, rn(A, T) <- A uses C step) <- A uses C {
+    mut a = start
+    for x in xs {
+        a = step(a, x)
+    }
+    return a
+}
+
+## The items in opposite order.
+pub rn reverse[T]([]T xs) <- []T {
+    mut []T out = []
+    for i in 0..len(xs) {
+        out = out.push(xs[len(xs) - 1 - i])
+    }
+    return out
+}
+
+## All the lists after each other, as one.
+pub rn flatten[T]([][]T lists) <- []T {
+    mut []T out = []
+    for xs in lists {
+        out = out.concat(xs)
+    }
+    return out
+}
+
+## Pieces of `size` items, at least 1; the last one may be shorter.
+pub rn batches[T]([]T xs, i64 size) <- [][]T {
+    mut n = size
+    if n < 1 {
+        n = 1
+    }
+    mut [][]T out = []
+    mut at = 0
+    for {
+        if at >= len(xs) {
+            return out
+        }
+        if len(xs) - at <= n {
+            return out.push(xs[at..])
+        }
+        out = out.push(xs[at..at + n])
+        at = at + n
+    }
+}
+
+## The texts with `between` in between.
+pub rn join([]str xs, str between) <- str {
+    mut out = ""
+    for i in 0..len(xs) {
+        if i > 0 {
+            out = "$out$between"
+        }
+        out = "$out${xs[i]}"
+    }
+    return out
+}
+
+## Lists of the items with the same key, in the order the keys first appear.
+pub rn group_by[T, uses C]([]T xs, rn(T) <- str uses C key) <- map[str, []T] uses C {
+    mut groups = map[str, []T]()
+    mut []str keys = []
+    for x in xs {
+        k = key(x)
+        if not groups.has(k) {
+            keys = keys.push(k)
+        }
+        groups = groups.set(k, groups.get_or(k, []).push(x))
+    }
+    mut out = map[str, []T]()
+    for k in keys {
+        out = out.set(k, groups.get_or(k, []))
+    }
+    return out
+}
+
+## Only the first item for every key.
+pub rn unique_by[T, uses C]([]T xs, rn(T) <- str uses C key) <- []T uses C {
+    mut seen = map[str, bool]()
+    mut []T out = []
+    for x in xs {
+        k = key(x)
+        if not seen.has(k) {
+            seen = seen.set(k, true)
+            out = out.push(x)
+        }
+    }
+    return out
+}
+
+## Sorted by a number, smallest first. Equal items keep their order.
+pub rn sort_by[T, uses C]([]T xs, rn(T) <- i64 uses C key) <- []T uses C {
+    return sort_with(xs, rn(a, b) -> key(a) < key(b))
+}
+
+## Sorted by a text, in the order of its bytes: "B" comes before "a".
+pub rn sort_by_text[T, uses C]([]T xs, rn(T) <- str uses C key) <- []T uses C {
+    return sort_with(xs, rn(a, b) -> text_before(key(a), key(b)))
+}
+
+## Sorted so that nothing comes before an item it should come after:
+## `before(a, b)` says whether `a` must come before `b`. Equal items keep their
+## order.
+pub rn sort_with[T, uses C]([]T xs, rn(T, T) <- bool uses C before) <- []T uses C {
+    if len(xs) < 2 {
+        return xs
+    }
+    half = len(xs) / 2
+    a = sort_with(xs[..half], before)
+    b = sort_with(xs[half..], before)
+    mut []T out = []
+    mut i = 0
+    mut j = 0
+    for {
+        if i == len(a) {
+            return out.concat(b[j..])
+        }
+        if j == len(b) {
+            return out.concat(a[i..])
+        }
+        if before(b[j], a[i]) {
+            out = out.push(b[j])
+            j = j + 1
+        } else {
+            out = out.push(a[i])
+            i = i + 1
+        }
+    }
+}
+
+rn text_before(str a, str b) <- bool {
+    for i in 0..len(a) {
+        if i == len(b) {
+            return false
+        }
+        if a[i] != b[i] {
+            return a[i] < b[i]
+        }
+    }
+    return len(a) < len(b)
+}
