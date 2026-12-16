@@ -21,6 +21,8 @@ struct Expect {
     exit: Option<i32>,
     /// `# expect-stderr: text`: stderr must contain this.
     stderr: Option<String>,
+    /// `# stdin:` block: what the program can read. Nothing by default.
+    stdin: String,
 }
 
 fn parse_expect(source: &str) -> Expect {
@@ -31,18 +33,23 @@ fn parse_expect(source: &str) -> Expect {
     // Header: the run of comment lines at the top of the file.
     while i < lines.len() && lines[i].trim_start().starts_with('#') {
         let line = lines[i].trim();
-        if line == "# expect-output:" {
+        if line == "# expect-output:" || line == "# stdin:" {
             let mut out = Vec::new();
             i += 1;
             while i < lines.len() {
                 let l = lines[i].trim();
-                if !l.starts_with('#') || l.starts_with("# expect-") {
+                if !l.starts_with('#') || l.starts_with("# expect-") || l == "# stdin:" {
                     break;
                 }
                 out.push(l.strip_prefix("# ").or(l.strip_prefix('#')).unwrap_or(""));
                 i += 1;
             }
-            expect.output = Some(out.join("\n"));
+            let text = out.join("\n");
+            if line == "# stdin:" {
+                expect.stdin = text + "\n";
+            } else {
+                expect.output = Some(text);
+            }
             continue;
         }
         if let Some(kind) = line.strip_prefix("# expect-crash:") {
@@ -115,7 +122,7 @@ fn run_one(file: &Path, out_dir: &Path) -> Outcome {
         Ok(b) => b,
         Err(failure) => return Outcome::Fail(format!("expected to compile, but:\n{failure}")),
     };
-    let (code, stdout, stderr) = match run_with_timeout(&binary) {
+    let (code, stdout, stderr) = match run_with_timeout(&binary, &expect.stdin) {
         Ok(r) => r,
         Err(e) => return Outcome::Fail(e),
     };
@@ -155,12 +162,18 @@ fn run_one(file: &Path, out_dir: &Path) -> Outcome {
     Outcome::Pass
 }
 
-fn run_with_timeout(binary: &Path) -> Result<(Option<i32>, String, String), String> {
+fn run_with_timeout(binary: &Path, input: &str) -> Result<(Option<i32>, String, String), String> {
     let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run binary: {e}"))?;
+    if let Some(mut to) = child.stdin.take() {
+        let input = input.to_string();
+        // The program may not read it all.
+        std::thread::spawn(move || std::io::Write::write_all(&mut to, input.as_bytes()));
+    }
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -263,6 +276,12 @@ mod tests {
         let e = parse_expect("# expect-crash: overflow\nrn main {\n  x = 1 # error: boom\n}\n");
         assert_eq!(e.crash.as_deref(), Some("overflow"));
         assert_eq!(e.errors, vec![(3, "boom".to_string())]);
+    }
+
+    #[test]
+    fn parses_stdin() {
+        let e = parse_expect("# stdin:\n# a\n#\n# expect-output:\n# b\nrn main {}\n");
+        assert_eq!((e.stdin.as_str(), e.output.as_deref()), ("a\n\n", Some("b")));
     }
 
     #[test]

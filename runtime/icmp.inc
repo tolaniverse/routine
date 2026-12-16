@@ -114,7 +114,7 @@ static int probe_read(const probe *p, struct sockaddr_storage *from, socklen_t *
 }
 
 int rt_net_probe(rt_str host_s, int64_t ttl, int64_t size, int64_t timeout, rt_reply *out, rt_error *err, const rt_caps *caps,
-                 int line) {
+                 rt_at line) {
     if (ttl < 1 || ttl > 255) rt_crash("ttl must be between 1 and 255", line);
     if (size < 0 || size > 65000) rt_crash("probe size must be between 0 and 65000", line);
     char *given = host_arg(host_s, err), host[254];
@@ -204,7 +204,7 @@ int rt_net_probe(rt_str host_s, int64_t ttl, int64_t size, int64_t timeout, rt_r
     return 0;
 }
 
-int rt_net_ping(rt_str host, int64_t timeout, rt_reply *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_ping(rt_str host, int64_t timeout, rt_reply *out, rt_error *err, const rt_caps *caps, rt_at line) {
     int tag = rt_net_probe(host, 64, 56, timeout, out, err, caps, line);
     char name[260];
     snprintf(name, sizeof name, "%.*s", (int)(host.len > 253 ? 253 : host.len), host.ptr);
@@ -227,7 +227,7 @@ static int64_t prefix_length(const struct sockaddr *mask, int family) {
     return bits;
 }
 
-int rt_net_interfaces(rt_interfaces *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_interfaces(rt_interfaces *out, rt_error *err, const rt_caps *caps, rt_at line) {
     (void)caps, (void)line; /* the compiler checks for some `net` capability */
     struct ifaddrs *all;
     if (getifaddrs(&all) != 0) {

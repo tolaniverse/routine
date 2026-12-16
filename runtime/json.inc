@@ -59,7 +59,7 @@ rt_error rt_json_error(rt_json *p) {
     }
     char buf[600];
     int n = snprintf(buf, sizeof buf, "%s%s%s (line %d, column %d)", p->path, p->path[0] ? ": " : "", p->msg, line, col);
-    return (rt_error){copy_out(buf, n)};
+    return (rt_error){copy_out(buf, n), NULL};
 }
 
 /* ---------- where an error is ---------- */
@@ -325,7 +325,7 @@ void rt_jbuf_add(rt_jbuf *b, rt_str s) {
         char *bigger = realloc(b->ptr, (size_t)cap);
         if (!bigger) {
             free(b->ptr);
-            rt_crash("out of memory", 0);
+            rt_crash("out of memory", RT_NOWHERE);
         }
         b->ptr = bigger;
         b->cap = cap;
@@ -369,7 +369,7 @@ void rt_jbuf_raw(rt_jbuf *b, rt_str text) {
     rt_json p;
     if (rt_json_start(&p, text) || rt_json_skip(&p) || rt_json_finish(&p)) {
         free(b->ptr);
-        rt_crash("json.Raw holds text that isn't JSON", 0);
+        rt_crash("json.Raw holds text that isn't JSON", RT_NOWHERE);
     }
     rt_jbuf_add(b, text);
 }

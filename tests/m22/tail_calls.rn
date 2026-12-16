@@ -1,0 +1,49 @@
+# expect-output:
+# 50000005000000
+# 3 2 1 0
+# swapped 2 1
+# took too long
+import std.io
+import std.jobs
+
+## `return f(...)` inside `f` starts over, and uses no stack.
+rn count(i64 n, i64 sum) <- i64 {
+    if n == 0 {
+        return sum
+    }
+    return count(n - 1, sum + n)
+}
+
+rn show(i64 n, str s) <- str {
+    if n < 0 {
+        return s.trim()
+    }
+    return n.show_more(s)
+}
+
+rn show_more(i64 n, str s) <- str {
+    return show(n - 1, "$s $n")
+}
+
+## The new arguments are worked out before any of them changes.
+rn swap(i64 times, i64 a, i64 b) <- str {
+    if times == 0 {
+        return "swapped $a $b"
+    }
+    return swap(times - 1, b, a)
+}
+
+rn spin(i64 n) <- i64 | error {
+    return spin(n ^ 1)
+}
+
+rn main {
+    io.out("${count(10000000, 0)}")
+    io.out(show(3, ""))
+    io.out(swap(3, 1, 2))
+    n = jobs.within(30ms, rn() -> spin(0)) catch (e) {
+        io.out(e)
+        return
+    }
+    io.out("$n")
+}

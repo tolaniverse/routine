@@ -1,0 +1,29 @@
+# stdin:
+# 3
+#
+#   two words é
+# x
+# expect-output:
+# [3] []
+# [  two words é]
+# not a number: "x"
+# end
+# still the end
+import std.io
+
+rn line <- str {
+    match io.in() {
+        str s -> return s
+        none  -> return "end"
+    }
+}
+
+rn main {
+    io.out("[${line()}] [${line()}]")
+    io.out("[${line()}]")
+    i64(line()) catch (e) {
+        io.out(e)
+    }
+    io.out(line())
+    io.out("still the ${line()}")
+}

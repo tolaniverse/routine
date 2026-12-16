@@ -45,6 +45,7 @@ const MODULES: &[&str] = &["io", "fs", "net", "proc", "env", "json"];
 const STD: &[(&str, &str, &str, &str)] = &[
     ("io", "out", "io.out(str)", "Prints a line."),
     ("io", "err", "io.err(str)", "Prints a line to stderr."),
+    ("io", "in", "io.in() <- str | none", "Reads a line from stdin; `none` at the end."),
     ("fs", "read", "fs.read(str path) <- str | error", "Needs `fs.read`."),
     ("fs", "write", "fs.write(str path, str data) <- void | error", "Needs `fs.write`."),
     ("fs", "exists", "fs.exists(str path) <- bool", "Needs `fs.read`."),
@@ -589,6 +590,9 @@ impl Doc {
     }
 
     fn fields(&self, t: &Type) -> Vec<Field> {
+        if *t == Type::ErrorVal {
+            return vec![Field { name: "trace".into(), wire: None, ty: Type::Str, default: None, line: STD_LINE }];
+        }
         let (Type::Named(n) | Type::App(n, _)) = t else { return Vec::new() };
         let Some(d) = self.user_types().find(|d| &d.name == n) else { return Vec::new() };
         let TypeDeclKind::Struct(fs) = &d.kind else { return Vec::new() };
@@ -1464,6 +1468,16 @@ rn main {
         assert_eq!(kind_of(&d, "C", 1), Kind::Namespace);
         assert_eq!(kind_of(&d, "job", 0), Kind::Parameter);
         assert_eq!(kind_of(&d, "i64", 0), Kind::Type);
+    }
+
+    #[test]
+    fn errors_have_a_trace() {
+        let src = "import std.io\n\nrn main {\n    i64(\"x\") catch (e) {\n        io.out(e.trace)\n    }\n}\n";
+        let d = doc(src);
+        assert!(d.diags.is_empty(), "{:?}", d.diags);
+        let (l, c) = at(src, "trace", 0);
+        assert!(d.hover(l, c).to_string().contains("str trace"));
+        assert!(d.completion(l, c).to_string().contains("trace"));
     }
 
     #[test]

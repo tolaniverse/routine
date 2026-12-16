@@ -16,9 +16,41 @@ typedef struct {
 
 #define RT_STR(lit, n) ((rt_str){(lit), (n)})
 
+/* Where the program is. Every routine gets a pointer to the frame of its
+ * caller, which holds the line of the call. So the calls that led somewhere can
+ * be read at any time, and keeping track costs two stores per call. Lines are
+ * unique in the whole program, so a line also says which routine it is in. */
+typedef struct rt_frame {
+    const struct rt_frame *up;
+    int line;
+    int spawned; /* the call is a line of a `spawn` block */
+} rt_frame;
+typedef struct {
+    const rt_frame *up;
+    int line;
+} rt_at;
+#define RT_AT(n) ((rt_at){_up, (n)})
+#define RT_NOWHERE ((rt_at){NULL, 0})
+/* For a call on line n: the caller's frame, `_fr`, brought up to date. */
+#define RT_CALL(n) (_fr.line = (n), (const rt_frame *)&_fr)
+
+/* The calls that led to an error or a crash, innermost first. */
+typedef struct {
+    int line; /* 0: `times` steps were left out (-1: an unknown number) */
+    int times, spawned;
+} rt_step;
+typedef struct {
+    int n;
+    rt_step steps[];
+} rt_trace;
+const rt_trace *rt_trace_here(rt_at at);
+const rt_trace *rt_trace_copy(const rt_trace *t);
+rt_str rt_trace_text(const rt_trace *t);
+
 /* The `error` type. */
 typedef struct {
     rt_str msg;
+    const rt_trace *trace;
 } rt_error;
 
 /* A routine value: function pointer, captured environment (or NULL), and a
@@ -64,6 +96,7 @@ typedef struct rt_task {
     int errored;
     const char *crash_kind;
     int crash_line;
+    rt_trace *trace; /* of the crash; freed with the task */
     /* Supervision (decision 3). */
     int policy;
     int64_t max_restarts;
@@ -118,7 +151,17 @@ typedef struct {
 } rt_file_names;
 extern const rt_file_names rt_files;
 
-rt_error rt_crash_error(const char *kind, int line);
+/* Where routines and types start, by line. */
+typedef struct {
+    int line;
+    const char *name;
+} rt_place;
+extern const rt_place rt_places[];
+extern const int rt_place_count;
+
+rt_error rt_crash_error(const rt_task *t);
+/* A crash goes on up the tree. */
+_Noreturn void rt_crash_again(const char *kind, int line, const rt_trace *trace);
 
 rt_str rt_str_copy(rt_str s);
 rt_str rt_str_from_duration(int64_t ns);
@@ -168,11 +211,11 @@ typedef struct rt_inbox {
     int closed;
 } rt_inbox;
 
-rt_inbox *rt_inbox_new(int64_t cap, int line);
+rt_inbox *rt_inbox_new(int64_t cap, rt_at line);
 rt_msg *rt_msg_new(void);
 void rt_msg_free(rt_msg *m);
 /* Waits while the inbox is full. Crashes if it is closed. */
-void rt_inbox_send(rt_inbox *ib, rt_msg *m, int line);
+void rt_inbox_send(rt_inbox *ib, rt_msg *m, rt_at line);
 /* Waits for a message. NULL when the inbox is closed and empty. */
 rt_msg *rt_inbox_recv(rt_inbox *ib);
 void rt_inbox_close(rt_inbox *ib);
@@ -201,16 +244,16 @@ typedef struct {
 
 /* Standard library. Functions returning int give 1 on error (filling *err).
  * A use outside the capabilities crashes with `capability denied`. */
-int rt_fs_read(rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, int line);
-int rt_fs_write(rt_str path, rt_str data, rt_error *err, const rt_caps *caps, int line);
-int rt_fs_remove(rt_str path, rt_error *err, const rt_caps *caps, int line);
-bool rt_fs_exists(rt_str path, const rt_caps *caps, int line);
-int rt_fs_list(rt_str path, rt_strs *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_get(rt_str host, int64_t port, rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_fetch(rt_str url, rt_str *out, rt_error *err, const rt_caps *caps, int line);
-int rt_proc_run(rt_str cmd, rt_strs args, rt_str *out, rt_error *err, const rt_caps *caps, int line);
+int rt_fs_read(rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_fs_write(rt_str path, rt_str data, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_fs_remove(rt_str path, rt_error *err, const rt_caps *caps, rt_at line);
+bool rt_fs_exists(rt_str path, const rt_caps *caps, rt_at line);
+int rt_fs_list(rt_str path, rt_strs *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_get(rt_str host, int64_t port, rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_fetch(rt_str url, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_proc_run(rt_str cmd, rt_strs args, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line);
 /* Returns 1 when the variable is set. */
-int rt_env_get(rt_str name, rt_str *out, const rt_caps *caps, int line);
+int rt_env_get(rt_str name, rt_str *out, const rt_caps *caps, rt_at line);
 rt_strs rt_env_args(void);
 
 /* `xs.push(x)`: returns a buffer with room for item `len` (the caller writes
@@ -285,42 +328,42 @@ typedef struct {
     int64_t len;
 } rt_interfaces;
 
-int rt_net_ping(rt_str host, int64_t timeout, rt_reply *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_probe(rt_str host, int64_t ttl, int64_t size, int64_t timeout, rt_reply *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_interfaces(rt_interfaces *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_lookup(rt_str host, rt_strs *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_reverse(rt_str ip, rt_str *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_dial(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_dial_udp(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_dial_tls(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_listen(rt_str ip, int64_t port, int64_t *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_listen_udp(rt_str ip, int64_t port, int64_t *out, rt_error *err, const rt_caps *caps, int line);
-int rt_net_request(rt_request req, rt_response *out, rt_error *err, const rt_caps *caps, int line);
+int rt_net_ping(rt_str host, int64_t timeout, rt_reply *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_probe(rt_str host, int64_t ttl, int64_t size, int64_t timeout, rt_reply *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_interfaces(rt_interfaces *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_lookup(rt_str host, rt_strs *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_reverse(rt_str ip, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_dial(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_dial_udp(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_dial_tls(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_listen(rt_str ip, int64_t port, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_listen_udp(rt_str ip, int64_t port, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_net_request(rt_request req, rt_response *out, rt_error *err, const rt_caps *caps, rt_at line);
 
-int rt_sock_close(int64_t id, rt_error *err, int line);
-int rt_sock_local(int64_t id, rt_addr *out, rt_error *err, int line);
-int rt_sock_ttl(int64_t id, int64_t n, rt_error *err, int line);
-int rt_listener_accept(int64_t id, int64_t *out, rt_error *err, int line);
-int rt_conn_read(int64_t id, int64_t max, int64_t timeout, rt_bytes *out, rt_error *err, int line);
-int rt_conn_read_exact(int64_t id, int64_t n, int64_t timeout, rt_bytes *out, rt_error *err, int line);
-int rt_conn_read_until(int64_t id, rt_str delim, int64_t max, int64_t timeout, rt_bytes *out, rt_error *err, int line);
-int rt_conn_write(int64_t id, rt_bytes data, int64_t timeout, rt_error *err, int line);
-int rt_conn_finish(int64_t id, rt_error *err, int line);
-int rt_conn_peer(int64_t id, rt_addr *out, rt_error *err, int line);
-int rt_conn_nodelay(int64_t id, bool on, rt_error *err, int line);
-int rt_conn_keepalive(int64_t id, bool on, rt_error *err, int line);
-int rt_udp_send(int64_t id, rt_str host, int64_t port, rt_bytes data, rt_error *err, const rt_caps *caps, int line);
-int rt_udp_recv(int64_t id, int64_t max, int64_t timeout, rt_packet *out, rt_error *err, int line);
-int rt_udp_broadcast(int64_t id, bool on, rt_error *err, int line);
+int rt_sock_close(int64_t id, rt_error *err, rt_at line);
+int rt_sock_local(int64_t id, rt_addr *out, rt_error *err, rt_at line);
+int rt_sock_ttl(int64_t id, int64_t n, rt_error *err, rt_at line);
+int rt_listener_accept(int64_t id, int64_t *out, rt_error *err, rt_at line);
+int rt_conn_read(int64_t id, int64_t max, int64_t timeout, rt_bytes *out, rt_error *err, rt_at line);
+int rt_conn_read_exact(int64_t id, int64_t n, int64_t timeout, rt_bytes *out, rt_error *err, rt_at line);
+int rt_conn_read_until(int64_t id, rt_str delim, int64_t max, int64_t timeout, rt_bytes *out, rt_error *err, rt_at line);
+int rt_conn_write(int64_t id, rt_bytes data, int64_t timeout, rt_error *err, rt_at line);
+int rt_conn_finish(int64_t id, rt_error *err, rt_at line);
+int rt_conn_peer(int64_t id, rt_addr *out, rt_error *err, rt_at line);
+int rt_conn_nodelay(int64_t id, bool on, rt_error *err, rt_at line);
+int rt_conn_keepalive(int64_t id, bool on, rt_error *err, rt_at line);
+int rt_udp_send(int64_t id, rt_str host, int64_t port, rt_bytes data, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_udp_recv(int64_t id, int64_t max, int64_t timeout, rt_packet *out, rt_error *err, rt_at line);
+int rt_udp_broadcast(int64_t id, bool on, rt_error *err, rt_at line);
 /* Copying a value that holds a socket moves ownership with it. */
 int64_t rt_sock_adopt(int64_t id);
 
-int rt_str_bytes(rt_str s, rt_bytes *out, rt_error *err, int line);
-int rt_bytes_text(rt_bytes b, rt_str *out, rt_error *err, int line);
-int rt_bytes_hex(rt_bytes b, rt_str *out, rt_error *err, int line);
-int rt_headers_get(rt_headers h, rt_str name, rt_str *out, rt_error *err, int line);
-int rt_duration_ms(int64_t ns, int64_t *out, rt_error *err, int line);
-int rt_duration_us(int64_t ns, int64_t *out, rt_error *err, int line);
+int rt_str_bytes(rt_str s, rt_bytes *out, rt_error *err, rt_at line);
+int rt_bytes_text(rt_bytes b, rt_str *out, rt_error *err, rt_at line);
+int rt_bytes_hex(rt_bytes b, rt_str *out, rt_error *err, rt_at line);
+int rt_headers_get(rt_headers h, rt_str name, rt_str *out, rt_error *err, rt_at line);
+int rt_duration_ms(int64_t ns, int64_t *out, rt_error *err, rt_at line);
+int rt_duration_us(int64_t ns, int64_t *out, rt_error *err, rt_at line);
 
 /* std.json (json.inc). Readers return 1 on failure, with the reason in `p`;
  * the compiler generates one reader and one writer per type from these. */
@@ -329,6 +372,7 @@ typedef struct {
     int64_t i, n, at; /* position, length, position of the error */
     int depth;
     char msg[160], path[256];
+    const rt_frame *up; /* for default values */
 } rt_json;
 int rt_json_start(rt_json *p, rt_str text);
 int rt_json_finish(rt_json *p);
@@ -362,7 +406,7 @@ void rt_jbuf_raw(rt_jbuf *b, rt_str text);
 rt_str rt_jbuf_done(rt_jbuf *b);
 
 /* Strings. */
-rt_strs rt_str_split(rt_str s, rt_str sep, int line);
+rt_strs rt_str_split(rt_str s, rt_str sep, rt_at line);
 rt_str rt_str_trim(rt_str s);
 int64_t rt_str_find(rt_str s, rt_str sub); /* -1 when missing */
 bool rt_str_starts_with(rt_str s, rt_str p);
@@ -370,7 +414,7 @@ bool rt_str_ends_with(rt_str s, rt_str p);
 /* `i64("42")`: 1 on error (filling *err). */
 int rt_parse_int(rt_str s, __int128 lo, __int128 hi, const char *type, __int128 *out, rt_error *err);
 static inline rt_error rt_error_copy(rt_error e) {
-    return (rt_error){rt_str_copy(e.msg)};
+    return (rt_error){rt_str_copy(e.msg), rt_trace_copy(e.trace)};
 }
 static inline rt_fn rt_fn_copy(rt_fn f) {
     if (f.copy) f.env = f.copy(f.env);
@@ -378,12 +422,14 @@ static inline rt_fn rt_fn_copy(rt_fn f) {
 }
 
 /* Crashes print `crash: <kind> (line N)` to stderr and exit with code 101. */
-_Noreturn void rt_crash(const char *kind, int line);
+_Noreturn void rt_crash(const char *kind, rt_at line);
 
 void rt_init(int argc, char **argv);
 void *rt_alloc(int64_t size);
 
 void rt_io_out(rt_str s);
+/* One line from stdin: 0, or 2 (`none`) at the end. */
+int rt_io_in(rt_str *out, rt_error *err, rt_at line);
 void rt_io_err(rt_str s);
 
 rt_str rt_str_from_i64(int64_t v);
@@ -397,17 +443,17 @@ rt_error rt_arith_error(int code);
 /* An error returned from `main`: prints `error: <msg>` to stderr. */
 void rt_report_error(rt_error e);
 
-static inline void rt_slice_check(int64_t lo, int64_t hi, int64_t len, int line) {
+static inline void rt_slice_check(int64_t lo, int64_t hi, int64_t len, rt_at line) {
     if (lo < 0 || hi > len || lo > hi) rt_crash("slice out of bounds", line);
 }
 /* Crash unless both ends of s[lo..hi] fall on UTF-8 character boundaries. */
-static inline void rt_str_boundaries(rt_str s, int64_t lo, int64_t hi, int line) {
+static inline void rt_str_boundaries(rt_str s, int64_t lo, int64_t hi, rt_at line) {
     if ((lo < s.len && ((unsigned char)s.ptr[lo] & 0xC0) == 0x80) ||
         (hi < s.len && ((unsigned char)s.ptr[hi] & 0xC0) == 0x80))
         rt_crash("not a character boundary", line);
 }
 
-static inline int64_t rt_index(int64_t i, int64_t len, int line) {
+static inline int64_t rt_index(int64_t i, int64_t len, rt_at line) {
     if (i < 0 || i >= len) rt_crash("index out of bounds", line);
     return i;
 }
@@ -428,37 +474,37 @@ static inline int rt_negative(int64_t v) {
  *   rt_cop_T  inside checked(...): record the failure in *f
  *   rt_wop_T  inside wrap(...): wrap around */
 #define RT_INT_OPS(T, N, MIN, SIGNED)                                                   \
-    static inline T rt_add_##N(T a, T b, int line) {                                    \
+    static inline T rt_add_##N(T a, T b, rt_at line) {                                    \
         T r;                                                                            \
         if (__builtin_add_overflow(a, b, &r)) rt_crash("overflow", line);               \
         return r;                                                                       \
     }                                                                                   \
-    static inline T rt_sub_##N(T a, T b, int line) {                                    \
+    static inline T rt_sub_##N(T a, T b, rt_at line) {                                    \
         T r;                                                                            \
         if (__builtin_sub_overflow(a, b, &r)) rt_crash("overflow", line);               \
         return r;                                                                       \
     }                                                                                   \
-    static inline T rt_mul_##N(T a, T b, int line) {                                    \
+    static inline T rt_mul_##N(T a, T b, rt_at line) {                                    \
         T r;                                                                            \
         if (__builtin_mul_overflow(a, b, &r)) rt_crash("overflow", line);               \
         return r;                                                                       \
     }                                                                                   \
-    static inline T rt_neg_##N(T a, int line) {                                         \
+    static inline T rt_neg_##N(T a, rt_at line) {                                         \
         T r;                                                                            \
         if (__builtin_sub_overflow((T)0, a, &r)) rt_crash("overflow", line);            \
         return r;                                                                       \
     }                                                                                   \
-    static inline T rt_div_##N(T a, T b, int line) {                                    \
+    static inline T rt_div_##N(T a, T b, rt_at line) {                                    \
         if (b == 0) rt_crash("division by zero", line);                                 \
         if (SIGNED && a == (T)(MIN) && b == (T)-1) rt_crash("overflow", line);          \
         return (T)(a / b);                                                              \
     }                                                                                   \
-    static inline T rt_mod_##N(T a, T b, int line) {                                    \
+    static inline T rt_mod_##N(T a, T b, rt_at line) {                                    \
         if (b == 0) rt_crash("division by zero", line);                                 \
         if (SIGNED && b == (T)-1) return 0;                                             \
         return (T)(a % b);                                                              \
     }                                                                                   \
-    static inline T rt_pow_##N(T a, T b, int line) {                                    \
+    static inline T rt_pow_##N(T a, T b, rt_at line) {                                    \
         if (SIGNED && rt_negative((int64_t)b)) rt_crash("negative exponent", line);                    \
         T r = 1;                                                                        \
         while (b > 0) {                                                                 \
@@ -520,49 +566,49 @@ static inline int rt_negative(int64_t v) {
         }                                                                               \
         return r;                                                                       \
     }                                                                                   \
-    static inline T rt_shl_##N(T a, int64_t n, int line) {                              \
+    static inline T rt_shl_##N(T a, int64_t n, rt_at line) {                              \
         if (n < 0 || n >= (int64_t)(sizeof(T) * 8)) rt_crash("shift out of range", line); \
         return (T)((uint64_t)a << n);                                                   \
     }                                                                                   \
-    static inline T rt_shr_##N(T a, int64_t n, int line) {                              \
+    static inline T rt_shr_##N(T a, int64_t n, rt_at line) {                              \
         if (n < 0 || n >= (int64_t)(sizeof(T) * 8)) rt_crash("shift out of range", line); \
         return (T)(a >> n);                                                             \
     }                                                                                   \
-    static inline T rt_wadd_##N(T a, T b, int line) {                                   \
+    static inline T rt_wadd_##N(T a, T b, rt_at line) {                                   \
         (void)line;                                                                     \
         T r;                                                                            \
         __builtin_add_overflow(a, b, &r);                                               \
         return r;                                                                       \
     }                                                                                   \
-    static inline T rt_wsub_##N(T a, T b, int line) {                                   \
+    static inline T rt_wsub_##N(T a, T b, rt_at line) {                                   \
         (void)line;                                                                     \
         T r;                                                                            \
         __builtin_sub_overflow(a, b, &r);                                               \
         return r;                                                                       \
     }                                                                                   \
-    static inline T rt_wmul_##N(T a, T b, int line) {                                   \
+    static inline T rt_wmul_##N(T a, T b, rt_at line) {                                   \
         (void)line;                                                                     \
         T r;                                                                            \
         __builtin_mul_overflow(a, b, &r);                                               \
         return r;                                                                       \
     }                                                                                   \
-    static inline T rt_wneg_##N(T a, int line) {                                        \
+    static inline T rt_wneg_##N(T a, rt_at line) {                                        \
         (void)line;                                                                     \
         T r;                                                                            \
         __builtin_sub_overflow((T)0, a, &r);                                            \
         return r;                                                                       \
     }                                                                                   \
-    static inline T rt_wdiv_##N(T a, T b, int line) {                                   \
+    static inline T rt_wdiv_##N(T a, T b, rt_at line) {                                   \
         if (b == 0) rt_crash("division by zero", line);                                 \
         if (SIGNED && a == (T)(MIN) && b == (T)-1) return a;                            \
         return (T)(a / b);                                                              \
     }                                                                                   \
-    static inline T rt_wmod_##N(T a, T b, int line) {                                   \
+    static inline T rt_wmod_##N(T a, T b, rt_at line) {                                   \
         if (b == 0) rt_crash("division by zero", line);                                 \
         if (SIGNED && b == (T)-1) return 0;                                             \
         return (T)(a % b);                                                              \
     }                                                                                   \
-    static inline T rt_wpow_##N(T a, T b, int line) {                                   \
+    static inline T rt_wpow_##N(T a, T b, rt_at line) {                                   \
         if (SIGNED && rt_negative((int64_t)b)) rt_crash("negative exponent", line);                    \
         T r = 1;                                                                        \
         while (b > 0) {                                                                 \
@@ -587,9 +633,9 @@ RT_INT_OPS(uint64_t, u64, 0, 0)
 static inline int rt_f64_bad(double r) {
     return isfinite(r) ? 0 : isnan(r) ? 4 : 1;
 }
-_Noreturn void rt_f64_crash(int code, int line);
+_Noreturn void rt_f64_crash(int code, rt_at line);
 #define RT_F64_OP(N, EXPR, ZERO)                                        \
-    static inline double rt_##N##_f64(double a, double b, int line) {   \
+    static inline double rt_##N##_f64(double a, double b, rt_at line) {   \
         double r = EXPR;                                                \
         int bad = (ZERO) && b == 0 ? 2 : rt_f64_bad(r);                 \
         if (bad) rt_f64_crash(bad, line);                               \
@@ -608,7 +654,7 @@ RT_F64_OP(mul, a * b, 0)
 RT_F64_OP(div, a / b, 1)
 RT_F64_OP(mod, fmod(a, b), 1)
 RT_F64_OP(pow, pow(a, b), 0)
-static inline double rt_neg_f64(double a, int line) {
+static inline double rt_neg_f64(double a, rt_at line) {
     (void)line;
     return -a;
 }
@@ -617,18 +663,18 @@ static inline double rt_cneg_f64(double a, int *f) {
     return -a;
 }
 /* Drops the decimals; overflow if it doesn't fit lo..hi. */
-__int128 rt_f64_to_int(double a, __int128 lo, __int128 hi, int line);
+__int128 rt_f64_to_int(double a, __int128 lo, __int128 hi, rt_at line);
 __int128 rt_cf64_to_int(double a, __int128 lo, __int128 hi, int *f);
 int rt_parse_f64(rt_str s, double *out, rt_error *err);
 /* The shortest text that reads back as the same number. */
 rt_str rt_str_from_f64(double v);
 int rt_json_f64(rt_json *p, double *out);
-int rt_f64_round(double a, double *out, rt_error *err, int line);
-int rt_f64_floor(double a, double *out, rt_error *err, int line);
-int rt_f64_ceil(double a, double *out, rt_error *err, int line);
-int rt_f64_abs(double a, double *out, rt_error *err, int line);
-int rt_f64_sqrt(double a, double *out, rt_error *err, int line);
-int rt_f64_fixed(double a, int64_t digits, rt_str *out, rt_error *err, int line);
+int rt_f64_round(double a, double *out, rt_error *err, rt_at line);
+int rt_f64_floor(double a, double *out, rt_error *err, rt_at line);
+int rt_f64_ceil(double a, double *out, rt_error *err, rt_at line);
+int rt_f64_abs(double a, double *out, rt_error *err, rt_at line);
+int rt_f64_sqrt(double a, double *out, rt_error *err, rt_at line);
+int rt_f64_fixed(double a, int64_t digits, rt_str *out, rt_error *err, rt_at line);
 
 /* Maps (map.inc). Integer keys are {rt_int_mark, value}. */
 typedef struct rt_mapbuf rt_mapbuf;

@@ -220,7 +220,7 @@ static int64_t sock_add(int fd, int kind, void *tls) {
         }
     }
     sock *s = calloc(1, sizeof *s);
-    if (!s) rt_crash("out of memory", 0);
+    if (!s) rt_crash("out of memory", RT_NOWHERE);
     s->fd = fd;
     s->kind = kind;
     s->tls = tls;
@@ -241,7 +241,7 @@ static int64_t sock_add(int fd, int kind, void *tls) {
         slot *t = realloc(table, sizeof(slot) * (size_t)n);
         if (!t) {
             pthread_mutex_unlock(&table_lock);
-            rt_crash("out of memory", 0);
+            rt_crash("out of memory", RT_NOWHERE);
         }
         memset(t + table_len, 0, sizeof(slot) * (size_t)(n - table_len));
         table = t;
@@ -405,7 +405,7 @@ static int resolve(const char *host, int64_t port, int family, int type, int fla
 
 /* Check port and capability; fills `what` with "host:port" for messages. */
 static int target(char *what, size_t n, int kind, const char *host, int64_t port, int64_t min_port, rt_error *err,
-                  const rt_caps *caps, int line) {
+                  const rt_caps *caps, rt_at line) {
     snprintf(what, n, "%s:%lld", host, (long long)port);
     require(caps, kind, what, host, port, line);
     if (port < min_port || port > 65535) {
@@ -415,7 +415,7 @@ static int target(char *what, size_t n, int kind, const char *host, int64_t port
     return 0;
 }
 
-int rt_net_lookup(rt_str host_s, rt_strs *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_lookup(rt_str host_s, rt_strs *out, rt_error *err, const rt_caps *caps, rt_at line) {
     char *host = host_arg(host_s, err);
     if (!host) return 1;
     require(caps, RT_CAP_NET, host, host, -1, line);
@@ -437,7 +437,7 @@ int rt_net_lookup(rt_str host_s, rt_strs *out, rt_error *err, const rt_caps *cap
     return 0;
 }
 
-int rt_net_reverse(rt_str ip_s, rt_str *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_reverse(rt_str ip_s, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line) {
     char *ip = host_arg(ip_s, err);
     if (!ip) return 1;
     require(caps, RT_CAP_NET, ip, ip, -1, line);
@@ -460,7 +460,7 @@ int rt_net_reverse(rt_str ip_s, rt_str *out, rt_error *err, const rt_caps *caps,
 /* ---------- opening sockets ---------- */
 
 static int dial(rt_str host_s, int64_t port, int64_t timeout, int type, int64_t *out, rt_error *err, const rt_caps *caps,
-                int line) {
+                rt_at line) {
     char *host = host_arg(host_s, err), what[300];
     if (!host) return 1;
     int64_t deadline = deadline_after(timeout);
@@ -508,15 +508,15 @@ static int dial(rt_str host_s, int64_t port, int64_t timeout, int type, int64_t 
     return 0;
 }
 
-int rt_net_dial(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_dial(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line) {
     return dial(host, port, timeout, SOCK_STREAM, out, err, caps, line);
 }
 
-int rt_net_dial_udp(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_dial_udp(rt_str host, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line) {
     return dial(host, port, timeout, SOCK_DGRAM, out, err, caps, line);
 }
 
-static int bind_to(rt_str ip_s, int64_t port, int type, int64_t *out, rt_error *err, const rt_caps *caps, int line) {
+static int bind_to(rt_str ip_s, int64_t port, int type, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line) {
     char *ip = host_arg(ip_s, err), what[300];
     if (!ip) return 1;
     struct addrinfo *res = NULL;
@@ -540,15 +540,15 @@ static int bind_to(rt_str ip_s, int64_t port, int type, int64_t *out, rt_error *
     return 0;
 }
 
-int rt_net_listen(rt_str ip, int64_t port, int64_t *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_listen(rt_str ip, int64_t port, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line) {
     return bind_to(ip, port, SOCK_STREAM, out, err, caps, line);
 }
 
-int rt_net_listen_udp(rt_str ip, int64_t port, int64_t *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_listen_udp(rt_str ip, int64_t port, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line) {
     return bind_to(ip, port, SOCK_DGRAM, out, err, caps, line);
 }
 
-int rt_listener_accept(int64_t id, int64_t *out, rt_error *err, int line) {
+int rt_listener_accept(int64_t id, int64_t *out, rt_error *err, rt_at line) {
     (void)line;
     sock *s = sock_take(id, USE_ANY, err);
     if (!s) return 1;
@@ -650,7 +650,7 @@ static int read_failed(sock *s, const char *why, rt_error *err) {
     return 1;
 }
 
-int rt_conn_read(int64_t id, int64_t max, int64_t timeout, rt_bytes *out, rt_error *err, int line) {
+int rt_conn_read(int64_t id, int64_t max, int64_t timeout, rt_bytes *out, rt_error *err, rt_at line) {
     if (max < 1 || max > MAX_READ) rt_crash("read size must be between 1 and 1073741824", line);
     sock *s = sock_take(id, USE_READ, err);
     if (!s) return 1;
@@ -706,7 +706,7 @@ static int take_buffered(sock *s, size_t n, rt_bytes *out) {
     return 0;
 }
 
-int rt_conn_read_exact(int64_t id, int64_t n, int64_t timeout, rt_bytes *out, rt_error *err, int line) {
+int rt_conn_read_exact(int64_t id, int64_t n, int64_t timeout, rt_bytes *out, rt_error *err, rt_at line) {
     if (n < 0 || n > MAX_READ) rt_crash("read size must be between 0 and 1073741824", line);
     sock *s = sock_take(id, USE_READ, err);
     if (!s) return 1;
@@ -724,7 +724,7 @@ int rt_conn_read_exact(int64_t id, int64_t n, int64_t timeout, rt_bytes *out, rt
     return take_buffered(s, (size_t)n, out);
 }
 
-int rt_conn_read_until(int64_t id, rt_str delim, int64_t max, int64_t timeout, rt_bytes *out, rt_error *err, int line) {
+int rt_conn_read_until(int64_t id, rt_str delim, int64_t max, int64_t timeout, rt_bytes *out, rt_error *err, rt_at line) {
     if (delim.len == 0) rt_crash("empty separator", line);
     if (max < 1 || max > MAX_READ) rt_crash("read size must be between 1 and 1073741824", line);
     sock *s = sock_take(id, USE_READ, err);
@@ -752,7 +752,7 @@ int rt_conn_read_until(int64_t id, rt_str delim, int64_t max, int64_t timeout, r
     }
 }
 
-int rt_conn_write(int64_t id, rt_bytes data, int64_t timeout, rt_error *err, int line) {
+int rt_conn_write(int64_t id, rt_bytes data, int64_t timeout, rt_error *err, rt_at line) {
     (void)line;
     sock *s = sock_take(id, USE_WRITE, err);
     if (!s) return 1;
@@ -788,7 +788,7 @@ int rt_conn_write(int64_t id, rt_bytes data, int64_t timeout, rt_error *err, int
 
 /* ---------- UDP ---------- */
 
-int rt_udp_send(int64_t id, rt_str host_s, int64_t port, rt_bytes data, rt_error *err, const rt_caps *caps, int line) {
+int rt_udp_send(int64_t id, rt_str host_s, int64_t port, rt_bytes data, rt_error *err, const rt_caps *caps, rt_at line) {
     char *host = host_arg(host_s, err), what[300];
     if (!host) return 1;
     if (target(what, sizeof what, RT_CAP_NET, host, port, 1, err, caps, line)) {
@@ -825,7 +825,7 @@ int rt_udp_send(int64_t id, rt_str host_s, int64_t port, rt_bytes data, rt_error
     return failed;
 }
 
-int rt_udp_recv(int64_t id, int64_t max, int64_t timeout, rt_packet *out, rt_error *err, int line) {
+int rt_udp_recv(int64_t id, int64_t max, int64_t timeout, rt_packet *out, rt_error *err, rt_at line) {
     if (max < 1 || max > 65536) rt_crash("packet size must be between 1 and 65536", line);
     sock *s = sock_take(id, USE_ANY, err);
     if (!s) return 1;
@@ -859,7 +859,7 @@ int rt_udp_recv(int64_t id, int64_t max, int64_t timeout, rt_packet *out, rt_err
 
 /* ---------- everything else on a socket ---------- */
 
-int rt_sock_close(int64_t id, rt_error *err, int line) {
+int rt_sock_close(int64_t id, rt_error *err, rt_at line) {
     (void)err, (void)line;
     pthread_mutex_lock(&table_lock);
     slot *sl = slot_of(id);
@@ -880,12 +880,12 @@ static int sock_addr(int64_t id, int peer, rt_addr *out, rt_error *err) {
     return rc != 0;
 }
 
-int rt_sock_local(int64_t id, rt_addr *out, rt_error *err, int line) {
+int rt_sock_local(int64_t id, rt_addr *out, rt_error *err, rt_at line) {
     (void)line;
     return sock_addr(id, 0, out, err);
 }
 
-int rt_conn_peer(int64_t id, rt_addr *out, rt_error *err, int line) {
+int rt_conn_peer(int64_t id, rt_addr *out, rt_error *err, rt_at line) {
     (void)line;
     return sock_addr(id, 1, out, err);
 }
@@ -899,22 +899,22 @@ static int sock_option(int64_t id, int level, int name, int value, const char *w
     return rc != 0;
 }
 
-int rt_conn_nodelay(int64_t id, bool on, rt_error *err, int line) {
+int rt_conn_nodelay(int64_t id, bool on, rt_error *err, rt_at line) {
     (void)line;
     return sock_option(id, IPPROTO_TCP, TCP_NODELAY, on, "nodelay", err);
 }
 
-int rt_conn_keepalive(int64_t id, bool on, rt_error *err, int line) {
+int rt_conn_keepalive(int64_t id, bool on, rt_error *err, rt_at line) {
     (void)line;
     return sock_option(id, SOL_SOCKET, SO_KEEPALIVE, on, "keepalive", err);
 }
 
-int rt_udp_broadcast(int64_t id, bool on, rt_error *err, int line) {
+int rt_udp_broadcast(int64_t id, bool on, rt_error *err, rt_at line) {
     (void)line;
     return sock_option(id, SOL_SOCKET, SO_BROADCAST, on, "broadcast", err);
 }
 
-int rt_sock_ttl(int64_t id, int64_t n, rt_error *err, int line) {
+int rt_sock_ttl(int64_t id, int64_t n, rt_error *err, rt_at line) {
     if (n < 1 || n > 255) rt_crash("ttl must be between 1 and 255", line);
     rt_addr a;
     if (sock_addr(id, 0, &a, err)) return 1;
@@ -923,7 +923,7 @@ int rt_sock_ttl(int64_t id, int64_t n, rt_error *err, int line) {
               : sock_option(id, IPPROTO_IP, IP_TTL, (int)n, "ttl", err);
 }
 
-int rt_conn_finish(int64_t id, rt_error *err, int line) {
+int rt_conn_finish(int64_t id, rt_error *err, rt_at line) {
     (void)line;
     sock *s = sock_take(id, USE_WRITE, err);
     if (!s) return 1;
@@ -969,7 +969,7 @@ static int curl_perform(CURL *c) {
     return rc;
 }
 
-int rt_net_dial_tls(rt_str host_s, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_dial_tls(rt_str host_s, int64_t port, int64_t timeout, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line) {
     char *host = host_arg(host_s, err), what[300], url[320], parsed[254];
     if (!host) return 1;
     int bad = target(what, sizeof what, RT_CAP_NET, host, port, 1, err, caps, line), tls;
@@ -1151,7 +1151,7 @@ static rt_headers parse_headers(const char *p, size_t len) {
 
 /* A request, following up to `max_redirects` redirects. Every hop needs the
  * capability. Returns NULL and the last exchange, or why it failed. */
-static const char *http_run(const rt_request *r, const rt_caps *caps, int line, exchange *x, char **final_url, char *what,
+static const char *http_run(const rt_request *r, const rt_caps *caps, rt_at line, exchange *x, char **final_url, char *what,
                             size_t wn, rt_error *err) {
     char host[254], first_origin[300] = "", method[32];
     static const char done[] = "";
@@ -1221,7 +1221,7 @@ static const char *http_run(const rt_request *r, const rt_caps *caps, int line, 
     }
 }
 
-int rt_net_request(rt_request req, rt_response *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_request(rt_request req, rt_response *out, rt_error *err, const rt_caps *caps, rt_at line) {
     exchange x = {0};
     char what[300] = "", *url = NULL;
     const char *why = http_run(&req, caps, line, &x, &url, what, sizeof what, err);
@@ -1247,7 +1247,7 @@ int rt_net_request(rt_request req, rt_response *out, rt_error *err, const rt_cap
     return 0;
 }
 
-int rt_net_fetch(rt_str url_s, rt_str *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_fetch(rt_str url_s, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line) {
     rt_request r = {.f_url = url_s, .f_method = RT_STR("GET", 3), .f_timeout = INT64_MAX,
                     .f_connect_timeout = 30000000000LL, .f_max_bytes = INT64_MAX};
     exchange x = {0};
@@ -1272,7 +1272,7 @@ int rt_net_fetch(rt_str url_s, rt_str *out, rt_error *err, const rt_caps *caps, 
 
 /* ---------- bytes, headers, durations ---------- */
 
-int rt_str_bytes(rt_str s, rt_bytes *out, rt_error *err, int line) {
+int rt_str_bytes(rt_str s, rt_bytes *out, rt_error *err, rt_at line) {
     (void)err, (void)line;
     *out = (rt_bytes){(uint8_t *)s.ptr, s.len}; /* shared: values never change */
     return 0;
@@ -1292,7 +1292,7 @@ static int utf8_len(const uint8_t *p, int64_t left) {
     return n;
 }
 
-int rt_bytes_text(rt_bytes b, rt_str *out, rt_error *err, int line) {
+int rt_bytes_text(rt_bytes b, rt_str *out, rt_error *err, rt_at line) {
     (void)line;
     for (int64_t i = 0; i < b.len;) {
         int n = utf8_len(b.ptr + i, b.len - i);
@@ -1308,7 +1308,7 @@ int rt_bytes_text(rt_bytes b, rt_str *out, rt_error *err, int line) {
     return 0;
 }
 
-int rt_bytes_hex(rt_bytes b, rt_str *out, rt_error *err, int line) {
+int rt_bytes_hex(rt_bytes b, rt_str *out, rt_error *err, rt_at line) {
     (void)err, (void)line;
     static const char digits[] = "0123456789abcdef";
     char *p = rt_alloc(b.len * 2);
@@ -1321,7 +1321,7 @@ int rt_bytes_hex(rt_bytes b, rt_str *out, rt_error *err, int line) {
 }
 
 /* Header names ignore case. The first match wins. */
-int rt_headers_get(rt_headers h, rt_str name, rt_str *out, rt_error *err, int line) {
+int rt_headers_get(rt_headers h, rt_str name, rt_str *out, rt_error *err, rt_at line) {
     (void)err, (void)line;
     for (int64_t i = 0; i < h.len; i++) {
         rt_str n = h.ptr[i].f_name;
@@ -1333,13 +1333,13 @@ int rt_headers_get(rt_headers h, rt_str name, rt_str *out, rt_error *err, int li
     return 2;
 }
 
-int rt_duration_ms(int64_t ns, int64_t *out, rt_error *err, int line) {
+int rt_duration_ms(int64_t ns, int64_t *out, rt_error *err, rt_at line) {
     (void)err, (void)line;
     *out = ns / 1000000;
     return 0;
 }
 
-int rt_duration_us(int64_t ns, int64_t *out, rt_error *err, int line) {
+int rt_duration_us(int64_t ns, int64_t *out, rt_error *err, rt_at line) {
     (void)err, (void)line;
     *out = ns / 1000;
     return 0;

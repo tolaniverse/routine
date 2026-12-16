@@ -1,0 +1,14 @@
+# expect-crash: division by zero (line 9)
+# expect-stderr:   divide  uncaught_crash.rn line 9
+mod main
+
+import std.io
+
+rn divide(i64 a, i64 b) <- i64 {
+    c = a / 1
+    return c / b
+}
+
+rn main {
+    io.out("${divide(1, 0)}")
+}

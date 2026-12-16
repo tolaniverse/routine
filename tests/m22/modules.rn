@@ -1,0 +1,49 @@
+# expect-output:
+# crash: division by zero (lib/math.rn line 13)
+# lib.math.divide  lib/math.rn line 13
+# inner            modules.rn line 19 (spawn)
+# outer            modules.rn line 25
+# main             modules.rn line 36 (spawn)
+# crash: division by zero (lib/math.rn line 9)
+# lib.math.third  lib/math.rn line 9
+# lib.math.Half   lib/math.rn line 5
+# half            modules.rn line 29
+# main            modules.rn line 40 (spawn)
+mod main
+
+import std.io
+import lib.math
+
+rn inner <- i64 {
+    spawn {
+        r = math.divide(1, 0)
+    }
+    return r
+}
+
+rn outer <- i64 {
+    return inner() + 1
+}
+
+rn half <- i64 {
+    return math.Half(of: 1).value
+}
+
+## A crash that goes up through two `spawn` blocks keeps its trace. So does one
+## in a default value.
+rn main {
+    spawn {
+        a = outer()
+    } catch (e) {
+        io.out("$e\n${e.trace}")
+        spawn {
+            b = half()
+        } catch (f) {
+            io.out("$f\n${f.trace}")
+            return
+        }
+        io.out("$b")
+        return
+    }
+    io.out("$a")
+}

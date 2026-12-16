@@ -1,0 +1,7 @@
+import std.io
+
+rn main {
+    str a = io.in()             # error: expected str, found str | none; use `match` to handle `none`
+    b = io.in("name?")          # error: `io.in` takes 0 arguments, got 1
+    io.out("$a")
+}

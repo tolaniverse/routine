@@ -112,7 +112,8 @@ fn is_list_type(p: &[Piece], close: usize) -> bool {
 /// Goes a space between pieces `i - 1` and `i`?
 fn space(p: &[Piece], i: usize) -> bool {
     let (a, b) = (&p[i - 1], &p[i]);
-    let before_value = a.kind == Kind::Word && BEFORE_VALUES.contains(&a.text.as_str());
+    // `io.in` is a name.
+    let before_value = a.kind == Kind::Word && BEFORE_VALUES.contains(&a.text.as_str()) && !(i >= 2 && p[i - 2].is("."));
     // `restart(on-error)`
     let policy = |j: usize| j >= 3 && p[j].is("-") && p[j - 1].is("on") && p[j - 2].is("(") && p[j - 3].is("restart");
     if policy(i) || policy(i - 1) {

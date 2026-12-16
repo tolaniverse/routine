@@ -1,0 +1,15 @@
+# expect-output:
+# printed before
+# expect-crash: stack overflow
+# expect-stderr:   down  overflow_keeps_output.rn line 9 (many times)
+import std.io
+
+rn down(i64 n) <- i64 {
+    # One more call every time.
+    return down(n + 1) + 1
+}
+
+rn main {
+    io.out("printed before")
+    io.out("${down(0)}")
+}

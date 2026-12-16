@@ -457,7 +457,7 @@ overloading, null.
 
 ```
 rn parse_port(str s) <- u16 | error {
-    n = int(s)?
+    n = i64(s)?
     if n > 65535 {
         return error("port out of range: $n")
     }
@@ -478,6 +478,31 @@ port = parse_port(arg) catch (e) {
 - **Crashes** (bugs, out of bounds, out of memory) are not errors. The
   subroutine dies, and its supervisor applies its restart policy.
 
+### Traces
+
+When a program ends with an error or a crash, it also prints the calls that led
+there, the innermost first:
+
+```
+$ routine run main.rn
+error: cannot read missing.txt: No such file or directory
+  read_config  config.rn line 5
+  start        main.rn line 9
+  main         main.rn line 16
+```
+
+- An error's trace is where it was made, and stays with it: through `?`, an
+  inbox, or when it's kept in a variable.
+- A caught error has its trace as text: `e.trace`. `"$e"` is only the message.
+- Crashes caught by a `spawn` block's `catch` have one too, and restarts print
+  it. `(spawn)` marks a line of a `spawn` block.
+- A call that repeats itself is one line: `down  main.rn line 8 (100 times)`. A
+  long trace keeps its first 20 and last 8 lines.
+- Traces are always on. They cost a few percent in code that does almost nothing
+  but call small routines, and nothing you'd notice elsewhere.
+- `return f(...)` inside `f` itself starts `f` over instead of calling it. It
+  uses no stack, and doesn't show up in traces.
+
 ### Details
 
 1. `catch` has two forms. `catch (e) { ... }` runs a block; when the value
@@ -488,7 +513,7 @@ port = parse_port(arg) catch (e) {
    `?` does the same, passing the error up.
 3. A routine returning `void | error` may end without `return`.
 4. `main` may return `void | error`. An error from `main` prints
-   `error: <message>` to stderr and exits with code 1.
+   `error: <message>` and the trace to stderr and exits with code 1.
 5. An `error` value can go straight into a string (`"$e"`) or `io.out`/`io.err`.
 6. Fields can't be changed in place (`job.size = 2` is an error); use `with`.
 7. Struct construction always names its fields. Union cases take positional
@@ -736,6 +761,7 @@ host, command or variable.
 | Module | Routine | Capability |
 |---|---|---|
 | `std.io` | `out(str)`, `err(str)` | none |
+| | `in() <- str \| none` (one line from stdin) | none |
 | `std.fs` | `read(str path) <- str \| error` | `fs.read` |
 | | `write(str path, str data) <- void \| error` | `fs.write` |
 | | `exists(str path) <- bool` | `fs.read` |
@@ -749,6 +775,18 @@ host, command or variable.
 
 | `std.list` | helpers for lists, below | whatever the routines given need |
 | `std.jobs` | running work, below | whatever the routines given need |
+
+- `io.in()` waits for a line and gives it without its line end. `none` means the
+  input has ended. Routines that read at the same time each get whole lines.
+
+```
+for {
+    match io.in() {
+        str line -> io.out("you wrote: $line")
+        none     -> break
+    }
+}
+```
 
 - `proc.run` returns stdout. A non-zero exit becomes an error; stderr passes
   through.

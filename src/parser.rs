@@ -1149,7 +1149,7 @@ impl Parser {
             match self.peek() {
                 Tok::Dot => {
                     self.bump();
-                    let name = self.ident("a name after `.`")?;
+                    let name = if self.eat(&Tok::Kw(Kw::In)) { "in".to_string() } else { self.ident("a name after `.`")? }; // `io.in`
                     let is_json = matches!(&e.kind, ExprKind::Name(m) if m == "json") && !self.names.users.contains_key("json");
                     if is_json && name == "parse" {
                         if !self.eat(&Tok::LBracket) {

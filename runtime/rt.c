@@ -58,7 +58,121 @@ static const char *place(int line, char *buf, size_t n) {
     return buf;
 }
 
-_Noreturn void rt_crash(const char *kind, int line) {
+/* ---- traces ---- */
+
+enum { TRACE_FIRST = 20, TRACE_LAST = 8, TRACE_MAX = TRACE_FIRST + TRACE_LAST + 1 };
+static _Thread_local rt_step crash_steps[TRACE_MAX];
+static _Thread_local int crash_step_count;
+static char *main_hi; /* above every frame of the main thread */
+
+/* Write down the calls that led to `at`. The same line several times in a row
+ * (recursion) is one step. Keeps the first and the last steps, and looks at
+ * `limit` frames at most. Frames outside lo..hi are not touched if `hi`. */
+static int walk(rt_step *out, rt_at at, int64_t limit, const char *lo, const char *hi) {
+    if (at.line == 0) return 0;
+    rt_step last[TRACE_LAST];
+    rt_step now = {at.line, 1, 0};
+    int n = 0;
+    int64_t more = 0; /* steps after the first ones */
+    const rt_frame *f = at.up;
+    for (;;) {
+        const char *p = (const char *)f;
+        int gone = limit-- <= 0 || (hi && (p < lo || p >= hi));
+        if (f && !gone && f->line == now.line && f->spawned == now.spawned) {
+            now.times++;
+        } else {
+            if (n < TRACE_FIRST) out[n++] = now;
+            else last[more++ % TRACE_LAST] = now;
+            if (!f) break;
+            if (gone) {
+                if (more) n = TRACE_FIRST;
+                out[n++] = (rt_step){0, -1, 0};
+                return n;
+            }
+            now = (rt_step){f->line, 1, f->spawned};
+        }
+        lo = hi ? p + 1 : lo; /* callers are further up the stack */
+        f = f->up;
+    }
+    if (more > TRACE_LAST) out[n++] = (rt_step){0, (int)(more - TRACE_LAST), 0};
+    for (int64_t i = more > TRACE_LAST ? more - TRACE_LAST : 0; i < more; i++) out[n++] = last[i % TRACE_LAST];
+    return n;
+}
+
+static const char *routine_at(int line) {
+    int lo = 0, hi = rt_place_count;
+    while (lo < hi) { /* the last one that starts at or before the line */
+        int mid = lo + (hi - lo) / 2;
+        if (rt_places[mid].line <= line) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == 0 || rt_places[lo - 1].line / RT_FILE_LINES != line / RT_FILE_LINES) return "?";
+    return rt_places[lo - 1].name;
+}
+
+/* One line of a trace, like "total  shop/cart.rn line 12 (spawn)". */
+static void step_text(const rt_step *steps, int n, int i, char *buf, size_t size) {
+    const rt_step *s = &steps[i];
+    if (s->line == 0) {
+        if (s->times < 0) snprintf(buf, size, "...");
+        else snprintf(buf, size, "... %d more", s->times);
+        return;
+    }
+    int width = 0, file = s->line / RT_FILE_LINES;
+    for (int k = 0; k < n; k++) {
+        int w = steps[k].line ? (int)strlen(routine_at(steps[k].line)) : 0;
+        if (w > width && w <= 40) width = w;
+    }
+    char times[40] = "";
+    if (s->times < 0) snprintf(times, sizeof times, " (many times)");
+    if (s->times > 1) snprintf(times, sizeof times, " (%d times)", s->times);
+    snprintf(buf, size, "%-*s  %s line %d%s%s", width, routine_at(s->line), file < rt_files.count ? rt_files.names[file] : "?",
+             s->line % RT_FILE_LINES, s->spawned ? " (spawn)" : "", times);
+}
+
+static void trace_print(const rt_step *steps, int n) {
+    char buf[700];
+    for (int i = 0; i < n; i++) {
+        step_text(steps, n, i, buf, sizeof buf);
+        fprintf(stderr, "  %s\n", buf);
+    }
+}
+
+static const rt_trace *trace_of(const rt_step *steps, int n) {
+    if (n == 0) return NULL;
+    rt_trace *t = rt_alloc((int64_t)sizeof *t + n * (int64_t)sizeof *steps);
+    t->n = n;
+    memcpy(t->steps, steps, (size_t)n * sizeof *steps);
+    return t;
+}
+
+const rt_trace *rt_trace_here(rt_at at) {
+    rt_step steps[TRACE_MAX];
+    return trace_of(steps, walk(steps, at, 1000, NULL, NULL));
+}
+
+const rt_trace *rt_trace_copy(const rt_trace *t) {
+    return t ? trace_of(t->steps, t->n) : NULL;
+}
+
+rt_str rt_trace_text(const rt_trace *t) {
+    if (!t) return RT_STR("", 0);
+    char buf[700];
+    int64_t len = 0;
+    char *out = rt_alloc((int64_t)t->n * (int64_t)sizeof buf);
+    for (int i = 0; i < t->n; i++) {
+        step_text(t->steps, t->n, i, buf, sizeof buf);
+        if (i) out[len++] = '\n';
+        size_t n = strlen(buf);
+        memcpy(out + len, buf, n);
+        len += (int64_t)n;
+    }
+    return rt_str_copy((rt_str){out, len});
+}
+
+/* ---- crashing ---- */
+
+static _Noreturn void crash(const char *kind, int line) {
     if (cur_jmp) {
         crash_kind = kind;
         crash_line = line;
@@ -68,17 +182,39 @@ _Noreturn void rt_crash(const char *kind, int line) {
     char at[300];
     if (line > 0) fprintf(stderr, "crash: %s (%s)\n", kind, place(line, at, sizeof at));
     else fprintf(stderr, "crash: %s\n", kind);
+    trace_print(crash_steps, crash_step_count);
     exit(101);
 }
 
-rt_error rt_crash_error(const char *kind, int line) {
+_Noreturn void rt_crash(const char *kind, rt_at at) {
+    crash_step_count = walk(crash_steps, at, INT64_MAX, NULL, NULL);
+    crash(kind, at.line);
+}
+
+_Noreturn void rt_crash_again(const char *kind, int line, const rt_trace *trace) {
+    crash_step_count = trace ? trace->n : 0;
+    if (trace) memcpy(crash_steps, trace->steps, (size_t)trace->n * sizeof *crash_steps);
+    crash(kind, line);
+}
+
+rt_error rt_crash_error(const rt_task *t) {
     char buf[460], at[300];
-    int n = line > 0 ? snprintf(buf, sizeof buf, "crash: %s (%s)", kind, place(line, at, sizeof at))
-                     : snprintf(buf, sizeof buf, "crash: %s", kind);
+    int n = t->crash_line > 0 ? snprintf(buf, sizeof buf, "crash: %s (%s)", t->crash_kind, place(t->crash_line, at, sizeof at))
+                              : snprintf(buf, sizeof buf, "crash: %s", t->crash_kind);
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
     char *p = rt_alloc(n);
     memcpy(p, buf, (size_t)n);
-    return (rt_error){(rt_str){p, n}};
+    return (rt_error){(rt_str){p, n}, rt_trace_copy(t->trace)};
+}
+
+/* The crash's trace, for after the jump. Not from the arena: that may be what
+ * ran out of memory. */
+static void keep_trace(rt_task *t) {
+    size_t size = (size_t)crash_step_count * sizeof *crash_steps;
+    t->trace = crash_step_count ? malloc(sizeof(rt_trace) + size) : NULL;
+    if (!t->trace) return;
+    t->trace->n = crash_step_count;
+    memcpy(t->trace->steps, crash_steps, size);
 }
 
 /* ---------------------------------------------------------------------------
@@ -116,7 +252,7 @@ static _Thread_local rt_arena *cur_arena;
 
 void *rt_alloc(int64_t size) {
     rt_arena *a = cur_arena;
-    if (!a) rt_crash("allocation outside a routine (runtime bug)", 0);
+    if (!a) rt_crash("allocation outside a routine (runtime bug)", RT_NOWHERE);
     size = (size + 15) & ~(int64_t)15;
     if (size == 0) size = 16;
     if (size > a->left) {
@@ -125,7 +261,7 @@ void *rt_alloc(int64_t size) {
         if (want < size) want = size;
         int64_t total = want + (int64_t)sizeof(rt_chunk) + 16;
         rt_chunk *c = malloc((size_t)total);
-        if (!c) rt_crash("out of memory", 0);
+        if (!c) rt_crash("out of memory", RT_NOWHERE);
         c->size = total;
         account(a, total);
         a->bytes += total;
@@ -176,7 +312,7 @@ static int64_t loop_min = 256 * 1024;
 
 rt_arena *rt_loop_arena(rt_arena *outer) {
     rt_arena *a = calloc(1, sizeof *a);
-    if (!a) rt_crash("out of memory", 0);
+    if (!a) rt_crash("out of memory", RT_NOWHERE);
     a->limit = loop_min;
     a->parent = outer;
     a->next = outer->kids;
@@ -326,7 +462,7 @@ static void unlink_task(rt_task *t) {
 }
 
 _Noreturn void rt_cancelled(void) {
-    rt_crash("cancelled", 0);
+    rt_crash("cancelled", RT_NOWHERE);
 }
 
 static int64_t now_ns(void) {
@@ -371,6 +507,8 @@ static int run_once(rt_task *t) {
     cur_jmp = &jb;
     t->crashed = 0;
     t->errored = 0;
+    free(t->trace);
+    t->trace = NULL;
     /* Save the signal mask: a stack-overflow crash jumps here from a signal handler. */
     if (sigsetjmp(jb, 1) == 0) {
         t->errored = t->run(t->args);
@@ -378,6 +516,7 @@ static int run_once(rt_task *t) {
         t->crashed = 1;
         t->crash_kind = crash_kind;
         t->crash_line = crash_line;
+        keep_trace(t);
         /* The crash skipped the frames that owned this task's groups. */
         pthread_mutex_lock(&lock);
         t->groups = NULL;
@@ -429,7 +568,8 @@ static void run_task(rt_task *t) {
             if (t->crashed)
                 fprintf(stderr, "restart: crash: %s (%s), restart %d of %lld\n", t->crash_kind,
                         place(t->crash_line, at, sizeof at), failures, (long long)t->max_restarts);
-            else
+            if (t->crashed && t->trace) trace_print(t->trace->steps, t->trace->n);
+            if (!t->crashed)
                 fprintf(stderr, "restart: returned an error, restart %d of %lld\n", failures,
                         (long long)t->max_restarts);
         }
@@ -637,14 +777,18 @@ int rt_wait_first(rt_group *g) {
 }
 
 void rt_group_free(rt_group *g) {
-    for (int i = 0; i < g->n; i++) rt_arena_free(&g->tasks[i].arena);
+    for (int i = 0; i < g->n; i++) {
+        rt_arena_free(&g->tasks[i].arena);
+        free(g->tasks[i].trace);
+        g->tasks[i].trace = NULL;
+    }
 }
 
 /* ---------------------------------------------------------------------------
  * Inboxes
  * ------------------------------------------------------------------------- */
 
-rt_inbox *rt_inbox_new(int64_t cap, int line) {
+rt_inbox *rt_inbox_new(int64_t cap, rt_at line) {
     if (cap < 1) rt_crash("inbox size must be at least 1", line);
     rt_inbox *ib = calloc(1, sizeof *ib);
     if (!ib) rt_crash("out of memory", line);
@@ -654,7 +798,7 @@ rt_inbox *rt_inbox_new(int64_t cap, int line) {
 
 rt_msg *rt_msg_new(void) {
     rt_msg *m = calloc(1, sizeof *m);
-    if (!m) rt_crash("out of memory", 0);
+    if (!m) rt_crash("out of memory", RT_NOWHERE);
     m->arena.owner = RT_NO_OWNER;
     m->arena.next_size = 64; /* most messages are small, and there can be many */
     return m;
@@ -665,7 +809,7 @@ void rt_msg_free(rt_msg *m) {
     free(m);
 }
 
-void rt_inbox_send(rt_inbox *ib, rt_msg *m, int line) {
+void rt_inbox_send(rt_inbox *ib, rt_msg *m, rt_at line) {
     int is_blocked = 0;
     pthread_mutex_lock(&ilock);
     for (;;) {
@@ -784,6 +928,7 @@ static char **prog_argv;
 static void profile_start(void);
 
 void rt_init(int argc, char **argv) {
+    main_hi = (char *)argv;
     prog_argc = argc;
     prog_argv = argv;
     cur_arena = &root_arena;
@@ -897,7 +1042,7 @@ rt_str rt_str_concat(int64_t n, const rt_str *parts) {
         memset(g, 0, GROWERS * sizeof *g);
         a->growers = g;
     }
-    if (!a) rt_crash("allocation outside a routine (runtime bug)", 0);
+    if (!a) rt_crash("allocation outside a routine (runtime bug)", RT_NOWHERE);
     rt_grower *g = NULL, *oldest = a->growers;
     for (int i = 0; i < GROWERS; i++) {
         rt_grower *x = &a->growers[i];
@@ -925,11 +1070,11 @@ rt_str rt_str_concat(int64_t n, const rt_str *parts) {
 
 rt_error rt_arith_error(int code) {
     switch (code) {
-    case 1: return (rt_error){RT_STR("overflow", 8)};
-    case 2: return (rt_error){RT_STR("division by zero", 16)};
-    case 3: return (rt_error){RT_STR("negative exponent", 17)};
-    case 4: return (rt_error){RT_STR("the result is not a number", 26)};
-    default: return (rt_error){RT_STR("", 0)};
+    case 1: return (rt_error){RT_STR("overflow", 8), NULL};
+    case 2: return (rt_error){RT_STR("division by zero", 16), NULL};
+    case 3: return (rt_error){RT_STR("negative exponent", 17), NULL};
+    case 4: return (rt_error){RT_STR("the result is not a number", 26), NULL};
+    default: return (rt_error){RT_STR("", 0), NULL};
     }
 }
 
@@ -938,6 +1083,7 @@ void rt_report_error(rt_error e) {
     fputs("error: ", stderr);
     fwrite(e.msg.ptr, 1, (size_t)e.msg.len, stderr);
     fputc('\n', stderr);
+    if (e.trace) trace_print(e.trace->steps, e.trace->n);
 }
 
 bool rt_str_eq(rt_str a, rt_str b) {
@@ -1027,7 +1173,7 @@ static void profile_start(void) {
 
 static char *cstr(rt_str s) {
     char *p = malloc((size_t)s.len + 1);
-    if (!p) rt_crash("out of memory", 0);
+    if (!p) rt_crash("out of memory", RT_NOWHERE);
     memcpy(p, s.ptr, (size_t)s.len);
     p[s.len] = 0;
     return p;
@@ -1096,7 +1242,7 @@ static char *resolve_path(const char *in, int keep_last) {
         if (!real) continue;
         size_t size = strlen(real) + (len - cut) + 1;
         char *r = malloc(size);
-        if (!r) rt_crash("out of memory", 0);
+        if (!r) rt_crash("out of memory", RT_NOWHERE);
         snprintf(r, size, "%s%s", strcmp(real, "/") == 0 && out[cut] ? "" : real, out + cut);
         free(real);
         return r;
@@ -1159,7 +1305,7 @@ static int allowed(const rt_caps *caps, int kind, const char *what, const char *
     return 0;
 }
 
-_Noreturn static void deny(int kind, const char *what, int line) {
+_Noreturn static void deny(int kind, const char *what, rt_at line) {
     size_t n = strlen(what) + 64;
     char *msg = malloc(n); /* kept: the crash text outlives this frame */
     if (!msg) rt_crash("out of memory", line);
@@ -1167,7 +1313,7 @@ _Noreturn static void deny(int kind, const char *what, int line) {
     rt_crash(msg, line);
 }
 
-static void require(const rt_caps *caps, int kind, const char *what, const char *host, int64_t port, int line) {
+static void require(const rt_caps *caps, int kind, const char *what, const char *host, int64_t port, rt_at line) {
     if (!allowed(caps, kind, what, host, port)) deny(kind, what, line);
 }
 
@@ -1175,7 +1321,7 @@ static rt_error error_text(const char *fmt, const char *a, const char *b) {
     char buf[1024];
     int n = snprintf(buf, sizeof buf, fmt, a, b);
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-    return (rt_error){copy_out(buf, n)};
+    return (rt_error){copy_out(buf, n), NULL};
 }
 
 /* ---------------------------------------------------------------------------
@@ -1184,7 +1330,7 @@ static rt_error error_text(const char *fmt, const char *a, const char *b) {
 
 /* Check a path argument. Returns it (free it) for messages, and in *real the
  * path to open: for limited routines the very path that was checked. */
-static char *checked_path(rt_str path, int kind, int keep_last, const rt_caps *caps, int line, const char **real) {
+static char *checked_path(rt_str path, int kind, int keep_last, const rt_caps *caps, rt_at line, const char **real) {
     if (has_nul(path)) rt_crash("path contains a NUL byte", line);
     char *p = cstr(path);
     *real = p;
@@ -1199,7 +1345,7 @@ static char *checked_path(rt_str path, int kind, int keep_last, const rt_caps *c
     return p;
 }
 
-int rt_fs_read(rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_fs_read(rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line) {
     const char *real;
     char *p = checked_path(path, RT_CAP_FS_READ, 0, caps, line, &real);
     FILE *f = fopen(real, "rb");
@@ -1237,7 +1383,7 @@ int rt_fs_read(rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, int
     return 0;
 }
 
-int rt_fs_write(rt_str path, rt_str data, rt_error *err, const rt_caps *caps, int line) {
+int rt_fs_write(rt_str path, rt_str data, rt_error *err, const rt_caps *caps, rt_at line) {
     const char *real;
     char *p = checked_path(path, RT_CAP_FS_WRITE, 0, caps, line, &real);
     FILE *f = fopen(real, "wb");
@@ -1253,7 +1399,7 @@ int rt_fs_write(rt_str path, rt_str data, rt_error *err, const rt_caps *caps, in
     return failed;
 }
 
-int rt_fs_remove(rt_str path, rt_error *err, const rt_caps *caps, int line) {
+int rt_fs_remove(rt_str path, rt_error *err, const rt_caps *caps, rt_at line) {
     const char *real;
     char *p = checked_path(path, RT_CAP_FS_WRITE, 1, caps, line, &real);
     int failed = remove(real) != 0;
@@ -1262,7 +1408,7 @@ int rt_fs_remove(rt_str path, rt_error *err, const rt_caps *caps, int line) {
     return failed;
 }
 
-bool rt_fs_exists(rt_str path, const rt_caps *caps, int line) {
+bool rt_fs_exists(rt_str path, const rt_caps *caps, rt_at line) {
     const char *real;
     char *p = checked_path(path, RT_CAP_FS_READ, 0, caps, line, &real);
     struct stat st;
@@ -1278,7 +1424,7 @@ static int cmp_str(const void *a, const void *b) {
     return c ? c : (x->len > y->len) - (x->len < y->len);
 }
 
-int rt_fs_list(rt_str path, rt_strs *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_fs_list(rt_str path, rt_strs *out, rt_error *err, const rt_caps *caps, rt_at line) {
     const char *real;
     char *p = checked_path(path, RT_CAP_FS_READ, 0, caps, line, &real);
     DIR *d = opendir(real);
@@ -1319,7 +1465,7 @@ int rt_fs_list(rt_str path, rt_strs *out, rt_error *err, const rt_caps *caps, in
  * std.net: plain HTTP/1.0 GET over TCP (no TLS yet)
  * ------------------------------------------------------------------------- */
 
-int rt_net_get(rt_str host_s, int64_t port, rt_str path_s, rt_str *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_net_get(rt_str host_s, int64_t port, rt_str path_s, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line) {
     if (has_nul(host_s) || has_nul(path_s)) rt_crash("host or path contains a NUL byte", line);
     char *host = cstr(host_s), *path = cstr(path_s);
     char what[600];
@@ -1423,7 +1569,7 @@ int rt_net_get(rt_str host_s, int64_t port, rt_str path_s, rt_str *out, rt_error
  * std.proc: run a command, capture stdout
  * ------------------------------------------------------------------------- */
 
-int rt_proc_run(rt_str cmd_s, rt_strs args, rt_str *out, rt_error *err, const rt_caps *caps, int line) {
+int rt_proc_run(rt_str cmd_s, rt_strs args, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line) {
     if (has_nul(cmd_s)) rt_crash("command contains a NUL byte", line);
     char *cmd = cstr(cmd_s);
     require(caps, RT_CAP_PROC, cmd, NULL, 0, line);
@@ -1498,7 +1644,7 @@ int rt_proc_run(rt_str cmd_s, rt_strs args, rt_str *out, rt_error *err, const rt
  * std.env
  * ------------------------------------------------------------------------- */
 
-int rt_env_get(rt_str name_s, rt_str *out, const rt_caps *caps, int line) {
+int rt_env_get(rt_str name_s, rt_str *out, const rt_caps *caps, rt_at line) {
     if (has_nul(name_s)) rt_crash("name contains a NUL byte", line);
     char *name = cstr(name_s);
     require(caps, RT_CAP_ENV, name, NULL, 0, line);
@@ -1548,7 +1694,7 @@ rt_str rt_str_trim(rt_str s) {
 }
 
 /* The parts point into `s` (no copying). */
-rt_strs rt_str_split(rt_str s, rt_str sep, int line) {
+rt_strs rt_str_split(rt_str s, rt_str sep, rt_at line) {
     if (sep.len == 0) rt_crash("empty separator", line);
     int64_t n = 1;
     for (int64_t i = 0; i + sep.len <= s.len;) {
@@ -1579,7 +1725,7 @@ static rt_error quoted_error(const char *before, rt_str s, const char *after) {
     int64_t shown = s.len > 64 ? 64 : s.len;
     int n = snprintf(buf, sizeof buf, "%s\"%.*s%s\"%s", before, (int)shown, s.ptr, s.len > 64 ? "..." : "", after);
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-    return (rt_error){copy_out(buf, n)};
+    return (rt_error){copy_out(buf, n), NULL};
 }
 
 int rt_parse_int(rt_str s, __int128 lo, __int128 hi, const char *type, __int128 *out, rt_error *err) {
@@ -1608,7 +1754,7 @@ int rt_parse_int(rt_str s, __int128 lo, __int128 hi, const char *type, __int128 
         char buf[200];
         int n = snprintf(buf, sizeof buf, "%.*s does not fit in %s", (int)(t.len > 64 ? 64 : t.len), t.ptr, type);
         if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-        *err = (rt_error){copy_out(buf, n)};
+        *err = (rt_error){copy_out(buf, n), NULL};
         return 1;
     }
     *out = v;
@@ -1629,6 +1775,36 @@ int rt_parse_int(rt_str s, __int128 lo, __int128 hi, const char *type, __int128 
 static _Thread_local char *stack_hi;  /* highest address of this thread's stack (approx.) */
 static _Thread_local size_t stack_len; /* its size */
 
+/* The fault handler isn't told which routine ran. But the frames of the calls
+ * are somewhere on the stack, each pointing at one further up. Look for such a
+ * chain a quarter of the way up, where the recursion has been for long. */
+#if defined(__has_attribute)
+#if __has_attribute(no_sanitize)
+__attribute__((no_sanitize("address", "thread", "undefined")))
+#endif
+#endif
+static int recursion(rt_step *out) {
+    enum { LINKS = 50 };
+    if (stack_len < 1 << 20) return 0;
+    const char *hi = cur_task || !main_hi || stack_hi > main_hi ? stack_hi : main_hi;
+    const char *from = (const char *)(((uintptr_t)stack_hi - stack_len / 4 * 3) & ~(uintptr_t)15);
+    for (const char *p = from; p < from + (1 << 18); p += 8) {
+        const rt_frame *f = (const rt_frame *)(const void *)p;
+        int ok = 0;
+        while (ok < LINKS && f->spawned == 0 && f->line > 0 && (const char *)f->up > (const char *)f &&
+               (const char *)f->up < hi - sizeof *f && ((uintptr_t)f->up & 7) == 0)
+            f = f->up, ok++;
+        f = (const rt_frame *)(const void *)p;
+        if (ok < LINKS) continue;
+        int n = walk(out, (rt_at){f->up, f->line}, INT64_MAX, from, hi - sizeof *f);
+        /* It started above the end of the stack, so the numbers are too low. */
+        for (int i = 0; i < n; i++)
+            if (out[i].line && out[i].times > LINKS) out[i].times = -1;
+        return n;
+    }
+    return 0;
+}
+
 static void say(const char *msg) {
     ssize_t r = write(2, msg, strlen(msg));
     (void)r;
@@ -1640,12 +1816,23 @@ static void on_fault(int sig, siginfo_t *info, void *ctx) {
     /* The guard region sits below the stack; allow some slack either side. */
     int overflow = stack_hi && addr <= stack_hi && addr + stack_len + (1u << 20) >= stack_hi;
     if (overflow && cur_jmp) {
+        crash_step_count = recursion(crash_steps);
         crash_kind = "stack overflow";
         crash_line = 0;
         siglongjmp(*cur_jmp, 1);
     }
     if (overflow) {
+        /* Unless it was printing when the stack ran out. */
+        if (ftrylockfile(stdout) == 0) fflush(stdout);
         say("crash: stack overflow\n");
+        int n = recursion(crash_steps);
+        char buf[700];
+        for (int i = 0; i < n; i++) {
+            step_text(crash_steps, n, i, buf, sizeof buf);
+            say("  ");
+            say(buf);
+            say("\n");
+        }
         _exit(101);
     }
     say(sig == SIGBUS ? "crash: bus error (a bug in the Routine runtime)\n"
@@ -1797,3 +1984,69 @@ void *rt_list_grow(void *ptr, int64_t len, int64_t cap, int64_t more, int64_t el
 #include "json.inc"
 #include "float.inc"
 #include "map.inc"
+
+/* ---------------------------------------------------------------------------
+ * Standard input, line by line
+ *
+ * One buffer for the whole program, so routines that read at the same time each
+ * get whole lines. Nobody holds the lock while waiting for input.
+ * ------------------------------------------------------------------------- */
+
+static pthread_mutex_t in_lock = PTHREAD_MUTEX_INITIALIZER;
+static char *in_buf;
+static size_t in_at, in_len, in_cap, in_seen; /* `in_seen`: no newline before this */
+static int in_end;
+
+int rt_io_in(rt_str *out, rt_error *err, rt_at line) {
+    (void)err;
+    fflush(stdout); /* show a question before waiting for the answer */
+    for (;;) {
+        pthread_mutex_lock(&in_lock);
+        char *nl = in_len > in_seen ? memchr(in_buf + in_seen, '\n', in_len - in_seen) : NULL;
+        struct pollfd p = {0, POLLIN, 0};
+        if (!nl && !in_end && poll(&p, 1, 0) != 0) {
+            in_seen = in_len;
+            if (in_at > 0 && in_at >= in_cap / 2) {
+                memmove(in_buf, in_buf + in_at, in_len - in_at);
+                in_len -= in_at;
+                in_seen -= in_at;
+                in_at = 0;
+            }
+            if (in_cap - in_len < 4096) {
+                size_t cap = in_cap ? in_cap * 2 : 65536;
+                char *b = realloc(in_buf, cap);
+                if (!b) {
+                    pthread_mutex_unlock(&in_lock);
+                    rt_crash("out of memory", line);
+                }
+                in_buf = b;
+                in_cap = cap;
+            }
+            ssize_t n = read(0, in_buf + in_len, in_cap - in_len);
+            if (n > 0) in_len += (size_t)n;
+            else if (n == 0) in_end = 1;
+            else if (errno != EINTR && errno != EAGAIN) {
+                char why[200];
+                snprintf(why, sizeof why, "cannot read stdin: %s", strerror(errno));
+                pthread_mutex_unlock(&in_lock);
+                static _Thread_local char kept[200];
+                memcpy(kept, why, sizeof kept);
+                rt_crash(kept, line);
+            }
+            pthread_mutex_unlock(&in_lock);
+            continue;
+        }
+        if (nl || (in_end && in_len > in_at)) {
+            size_t end = nl ? (size_t)(nl - in_buf) : in_len, len = end - in_at;
+            if (nl && len > 0 && in_buf[end - 1] == '\r') len--;
+            *out = copy_out(in_buf + in_at, (int64_t)len);
+            in_at = in_seen = nl ? end + 1 : in_len;
+            pthread_mutex_unlock(&in_lock);
+            return 0;
+        }
+        int end = in_end;
+        pthread_mutex_unlock(&in_lock);
+        if (end) return 2;
+        if (wait_fd(0, NULL, POLLIN, -1) == WAIT_CANCELLED) rt_cancelled();
+    }
+}

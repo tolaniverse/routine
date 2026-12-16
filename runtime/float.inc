@@ -1,6 +1,6 @@
 /* f64: conversions, text, JSON. Included at the end of rt.c. */
 
-_Noreturn void rt_f64_crash(int code, int line) {
+_Noreturn void rt_f64_crash(int code, rt_at line) {
     rt_crash(rt_arith_error(code).msg.ptr, line);
 }
 
@@ -11,7 +11,7 @@ __int128 rt_cf64_to_int(double a, __int128 lo, __int128 hi, int *f) {
     return 0;
 }
 
-__int128 rt_f64_to_int(double a, __int128 lo, __int128 hi, int line) {
+__int128 rt_f64_to_int(double a, __int128 lo, __int128 hi, rt_at line) {
     int bad = 0;
     __int128 v = rt_cf64_to_int(a, lo, hi, &bad);
     if (bad) rt_crash("overflow", line);
@@ -57,7 +57,7 @@ rt_str rt_str_from_f64(double v) {
 /* Convert checked number text. 1 if it's too large. */
 static int text_to_f64(const char *s, int64_t n, double *out) {
     char small[64], *text = n < (int64_t)sizeof small ? small : malloc((size_t)n + 1);
-    if (!text) rt_crash("out of memory", 0);
+    if (!text) rt_crash("out of memory", RT_NOWHERE);
     memcpy(text, s, (size_t)n);
     text[n] = 0;
     *out = strtod(text, NULL);
@@ -102,7 +102,7 @@ int rt_json_f64(rt_json *p, double *out) {
 }
 
 #define F64_FN(N, EXPR)                                                    \
-    int rt_f64_##N(double a, double *out, rt_error *err, int line) {       \
+    int rt_f64_##N(double a, double *out, rt_error *err, rt_at line) {       \
         (void)err, (void)line;                                             \
         *out = EXPR;                                                       \
         return 0;                                                          \
@@ -112,14 +112,14 @@ F64_FN(floor, floor(a))
 F64_FN(ceil, ceil(a))
 F64_FN(abs, fabs(a))
 
-int rt_f64_sqrt(double a, double *out, rt_error *err, int line) {
+int rt_f64_sqrt(double a, double *out, rt_error *err, rt_at line) {
     (void)err;
     if (a < 0) rt_f64_crash(4, line);
     *out = sqrt(a);
     return 0;
 }
 
-int rt_f64_fixed(double a, int64_t digits, rt_str *out, rt_error *err, int line) {
+int rt_f64_fixed(double a, int64_t digits, rt_str *out, rt_error *err, rt_at line) {
     (void)err;
     if (digits < 0 || digits > 100) rt_crash("digits must be between 0 and 100", line);
     char buf[440];

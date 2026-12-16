@@ -1,0 +1,48 @@
+# expect-output:
+# 29 lines, 974 left out
+# true true
+# true
+# crash: stack overflow
+# forever  deep.rn line 24 (many times)
+mod main
+
+import std.io
+import std.list
+
+rn even(i64 n) <- i64 {
+    if n == 0 {
+        return 1 / n
+    }
+    return odd(n - 1) + 1
+}
+
+rn odd(i64 n) <- i64 {
+    return even(n - 1) + 1
+}
+
+rn forever(i64 n) <- i64 {
+    return forever(n + 1) + 1
+}
+
+## A very long trace keeps its first and last lines.
+rn main {
+    spawn {
+        a = even(1000)
+    } catch (e) {
+        lines = e.trace.split("\n")
+        n = len(lines)
+        left = lines[20].split(" ")[1]
+        io.out("$n lines, $left left out")
+        io.out("${lines[0].starts_with("even")} ${lines[n - 1].ends_with("(spawn)")}")
+        io.out("${lines[1] != lines[2]}")
+        spawn {
+            b = forever(0)
+        } catch (f) {
+            io.out("$f\n${f.trace.split("\n")[0]}")
+            return
+        }
+        io.out("$b")
+        return
+    }
+    io.out("$a")
+}

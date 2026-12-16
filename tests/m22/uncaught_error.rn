@@ -1,0 +1,16 @@
+# expect-output:
+# before
+# expect-exit: 1
+# expect-stderr:   read  uncaught_error.rn line 10
+mod main
+
+import std.io
+
+rn read <- str | error {
+    return error("cannot read it")
+}
+
+rn main <- void | error {
+    io.out("before")
+    read()?
+}

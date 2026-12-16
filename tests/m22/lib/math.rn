@@ -1,0 +1,14 @@
+mod math
+
+pub type Half {
+    i64 of
+    i64 value = third(0)
+}
+
+rn third(i64 n) <- i64 {
+    return 3 / n
+}
+
+pub rn divide(i64 a, i64 b) <- i64 {
+    return a / b
+}

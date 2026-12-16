@@ -1,0 +1,35 @@
+# stdin:
+# 1
+# 2
+# 3
+# 4
+# 5
+# 6
+# 7
+# 8
+# 9
+# expect-output:
+# 45
+import std.io
+
+rn reader <- i64 {
+    mut sum = 0
+    for {
+        match io.in() {
+            str s -> {
+                sum = sum + (i64(s) catch -> 1000)
+            }
+            none -> return sum
+        }
+    }
+}
+
+## Routines that read at the same time each get whole lines.
+rn main {
+    spawn {
+        a = reader()
+        b = reader()
+        c = reader()
+    }
+    io.out("${a + b + c}")
+}

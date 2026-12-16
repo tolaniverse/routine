@@ -1647,6 +1647,7 @@ impl Checker {
                 let rt = self.expr(recv, None);
                 match &rt {
                     Type::Error => Type::Error,
+                    Type::ErrorVal if name == "trace" => Type::Str,
                     Type::Named(s) | Type::App(s, _) if self.structs.contains_key(s) => {
                         match self.struct_of(&rt).unwrap_or_default().iter().find(|f| f.name == name) {
                             Some(f) => f.ty.clone(),
@@ -2670,6 +2671,7 @@ impl Checker {
             return Some((op.f, op.ret));
         }
         let (f, params, ret): (StdFn, Vec<Type>, Type) = match (m, name) {
+            ("io", "in") => (StdFn::Rt { name: "rt_io_in", caps: false }, vec![], Type::maybe(Type::Str, false, true)),
             ("fs", "read") => (StdFn::FsRead, vec![Type::Str], Type::maybe(Type::Str, true, false)),
             ("fs", "write") => (StdFn::FsWrite, vec![Type::Str, Type::Str], Type::maybe(Type::Void, true, false)),
             ("fs", "exists") => (StdFn::FsExists, vec![Type::Str], Type::Bool),

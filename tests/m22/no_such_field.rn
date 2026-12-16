@@ -1,0 +1,9 @@
+import std.io
+
+rn main {
+    i64("x") catch (e) {
+        io.out(e.trace)
+        io.out(e.calls)         # error: error has no field `calls`
+        io.out("x".trace)       # error: str has no field `trace`
+    }
+}

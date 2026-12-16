@@ -1,0 +1,20 @@
+# expect-output:
+# crash: index out of bounds (line 11)
+# expect-stderr:   worker  restart.rn line 11
+mod main
+
+import std.io
+
+## Restarts say how they got there too.
+rn worker([]i64 xs) {
+
+    io.err("${xs[3]}")
+}
+
+rn main {
+    spawn restart(on-error, max: 1) {
+        worker([1])
+    } catch (e) {
+        io.out("$e")
+    }
+}

@@ -124,7 +124,7 @@ int64_t rt_map_next(rt_map m, int64_t i) {
 
 rt_map rt_map_sized(int64_t count, int64_t vsize) {
     int64_t cap = count < 8 ? 8 : count, slots = 8;
-    if (cap > INT32_MAX) rt_crash("map is too large", 0);
+    if (cap > INT32_MAX) rt_crash("map is too large", RT_NOWHERE);
     while (slots < cap) slots *= 2;
     rt_mapbuf *b = rt_alloc(sizeof *b);
     atomic_init(&b->used, 0);

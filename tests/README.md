@@ -57,6 +57,9 @@ code 101.)
 # expect-stderr: error: disk is full
 ```
 
+A `# stdin:` block, written like `# expect-output:`, is what the program can read
+with `io.in()`. Without one there's nothing to read.
+
 `expect-exit` checks the exit code (default 0); `expect-stderr` checks that
 stderr contains the text.
 
@@ -84,6 +87,8 @@ stderr contains the text.
 | `m18/` | Generics |
 | `m19/` | Capability parameters |
 | `m20/` | `std.list` and `std.jobs` |
+| `m22/` | Traces |
+| `m23/` | Reading stdin |
 | `net/` | `net.fetch` against a local server; run `tests/net/run.sh` (needs python3, openssl, internet) |
 
 When you find a bug, add a test file for it before it gets fixed.

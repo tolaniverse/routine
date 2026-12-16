@@ -1,0 +1,77 @@
+# expect-output:
+# not a number: "x1"
+# parse  error_trace.rn line 30
+# total  error_trace.rn line 34
+# main   error_trace.rn line 49
+# -- made here
+# check  error_trace.rn line 40
+# main   error_trace.rn line 53
+# -- without `?`
+# parse  error_trace.rn line 30
+# pass   error_trace.rn line 45
+# main   error_trace.rn line 57
+# -- a library
+# parse           error_trace.rn line 30
+# main            error_trace.rn line 61
+# std.jobs.retry  std/jobs.rn line 18
+# main            error_trace.rn line 61
+# -- kept
+# parse  error_trace.rn line 30
+# main   error_trace.rn line 65
+# -- sent
+# parse  error_trace.rn line 30
+# main   error_trace.rn line 71 (spawn)
+mod main
+
+import std.io
+import std.jobs
+
+rn parse(str s) <- i64 | error {
+    return i64(s)?
+}
+
+rn total(str s) <- i64 | error {
+    n = parse(s)?
+    return n + 1
+}
+
+rn check(i64 n) <- void | error {
+    if n > 1 {
+        return error("too big")
+    }
+}
+
+rn pass(str s) <- i64 | error {
+    return parse(s)
+}
+
+rn main {
+    total("x1") catch (e) {
+        io.out("$e\n${e.trace}")
+    }
+    io.out("-- made here")
+    check(2) catch (e) {
+        io.out(e.trace)
+    }
+    io.out("-- without `?`")
+    pass("x") catch (e) {
+        io.out(e.trace)
+    }
+    io.out("-- a library")
+    jobs.retry(2, 1ms, rn() -> parse("y")) catch (e) {
+        io.out(e.trace)
+    }
+    io.out("-- kept")
+    i64 | error kept = parse("z")
+    kept catch (e) {
+        io.out(e.trace)
+    }
+    io.out("-- sent")
+    spawn {
+        n = parse("q")
+    } catch (e) {
+        io.out(e.trace)
+        return
+    }
+    io.out("$n")
+}

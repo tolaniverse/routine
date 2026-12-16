@@ -1,0 +1,34 @@
+# expect-output:
+# crash: index out of bounds (line 14)
+# pick  crash.rn line 14
+# sum   crash.rn line 19
+# sum   crash.rn line 21 (3 times)
+# main  crash.rn line 28 (spawn)
+mod main
+
+import std.io
+
+## The message names the line of the crash; the trace, the calls that led there.
+## The same call many times in a row is one line.
+rn pick([]i64 xs, i64 i) <- i64 {
+    return xs[i]
+}
+
+rn sum([]i64 xs, i64 i) <- i64 {
+    if i == 3 {
+        return pick(xs, i)
+    }
+    return xs[i] + sum(xs, i + 1)
+}
+
+rn main {
+    xs = [1, 2, 3]
+
+    spawn {
+        a = sum(xs, 0)
+    } catch (e) {
+        io.out("$e\n${e.trace}")
+        return
+    }
+    io.out("$a")
+}
