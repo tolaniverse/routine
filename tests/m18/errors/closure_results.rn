@@ -1,0 +1,18 @@
+import std.io
+
+rn plain[T](rn() <- T f) <- T {
+    return f()
+}
+
+rn only[T](rn() <- T | error f) <- T | error {
+    return f()
+}
+
+rn main {
+    a = plain(rn() -> error("x"))          # error: `T` can't be `error`
+    b = only(rn() -> none) catch -> 1      # error: expected
+    c = only(rn() -> error("x")) catch {   # error: can't tell what `T` is
+        return
+    }
+    io.out("x")
+}

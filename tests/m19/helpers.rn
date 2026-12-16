@@ -1,0 +1,34 @@
+# expect-output:
+# a! b! c!
+# worker: 3 done
+# fell back
+# spawned 2
+mod main
+
+import std.io
+import std.fs
+import lib.jobs
+
+rn note(str s) <- str uses fs.write("./build") {
+    fs.write("./build/tests/m19_$s.txt", s) catch {}
+    return "$s!"
+}
+
+rn main uses fs.write("./build") {
+    r = jobs.par_map(["a", "b", "c"], note)
+    io.out("${r[0]} ${r[1]} ${r[2]}")
+    q = inbox[rn() uses fs.write("./build")](size: 3)
+    for x in ["a", "b", "c"] {
+        q.send(rn() { note(x) })
+    }
+    q.close()
+    io.out("worker: ${jobs.drain(q)} done")
+    io.out(jobs.either(rn() -> error("no"), rn() -> "fell back") catch -> "?")
+    spawn {
+        a = jobs.either(rn() -> 1, rn() -> 2)
+        b = jobs.either(rn() -> 1, rn() -> 2)
+    } catch {
+        return
+    }
+    io.out("spawned ${a + b}")
+}

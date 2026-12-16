@@ -1,0 +1,25 @@
+import std.io
+import std.fs
+
+## `C` says nothing about what it is, so the body can't use files itself.
+rn sneaky[T, uses C](rn() <- T uses C f) <- T uses C {
+    fs.read("/etc/hosts") catch -> ""      # error: needs `fs.read("/etc/hosts")`, which `sneaky` doesn't have
+    return f()
+}
+
+rn forgets[T, uses C](rn() <- T uses C f) <- T {
+    return f()                             # error: needs `C`, which `forgets` doesn't have; add it to `uses`
+}
+
+rn swaps[uses A, uses B](rn() uses A a, rn() uses B b) uses A {
+    a()
+    b()                                    # error: needs `B`
+}
+
+rn stores[uses C](rn() uses C f) <- rn() {
+    return f                               # error: expected rn(), found rn() uses C
+}
+
+rn main {
+    io.out("x")
+}

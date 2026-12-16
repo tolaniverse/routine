@@ -1,0 +1,70 @@
+# expect-output:
+# pure: 2
+# file: hello
+# env: none
+# both: hello, 3 tries
+# list: hello hello
+import std.io
+import std.fs
+import std.env
+
+## `C` is whatever `f` needs, and that is what `retry` needs too.
+rn retry[T, uses C](i64 tries, rn(i64) <- T | error uses C f) <- T | error uses C {
+    for n in 1..tries {
+        got = f(n) catch {
+            continue
+        }
+        return got
+    }
+    return f(tries)
+}
+
+rn pure_caller <- i64 | error {
+    return retry(3, rn(i64 n) <- i64 | error {
+        if n == 1 {
+            return error("not yet")
+        }
+        return n
+    })
+}
+
+rn read_it(i64 n) <- str | error uses fs.read("./build") {
+    return fs.read("./build/tests/m19_caps.txt")
+}
+
+## Needs only what `read_it` needs.
+rn file_caller <- str | error uses fs.read("./build") {
+    return retry(2, read_it)
+}
+
+rn env_caller <- str | error uses env {
+    return retry(1, rn(i64 n) <- str | error {
+        match env.get("ROUTINE_NO_SUCH_$n") {
+            str s -> return s
+            none  -> return "none"
+        }
+    })
+}
+
+rn both[uses A, uses B](rn() <- str | error uses A a, rn() <- i64 uses B b) <- str | error uses A, B {
+    return "${a()?}, ${b()} tries"
+}
+
+## A path that's only known at run time is held to what this routine may read.
+rn many([]str names) <- []str | error uses fs.read("./build") {
+    mut []str out = []
+    for n in names {
+        out = out.push(retry(1, rn(i64 _try) <- str | error { return fs.read(n) })?)
+    }
+    return out
+}
+
+rn main <- void | error {
+    fs.write("./build/tests/m19_caps.txt", "hello")?
+    io.out("pure: ${pure_caller()?}")
+    io.out("file: ${file_caller()?}")
+    io.out("env: ${env_caller()?}")
+    io.out("both: ${both(rn() -> read_it(1), rn() -> 3)?}")
+    l = many(["./build/tests/m19_caps.txt", "./build/tests/m19_caps.txt"])?
+    io.out("list: ${l[0]} ${l[1]}")
+}

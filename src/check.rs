@@ -232,6 +232,16 @@ fn any_type(t: &Type) -> String {
     }
 }
 
+/// `rn() -> none` or `rn() -> error("no")`: says nothing about the value's type.
+fn gives_nothing(c: &Closure) -> bool {
+    let ClosureBody::Expr(e) = &c.body else { return false };
+    match &e.kind {
+        ExprKind::NoneLit => true,
+        ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Name(n) if n == "error"),
+        _ => false,
+    }
+}
+
 /// Every struct and union a type mentions.
 fn names_in(t: &Type, out: &mut Vec<String>) {
     match t {
@@ -394,7 +404,16 @@ impl Checker {
     fn need_kind(&mut self, kind: CapKind, line: usize, what: &str) {
         let Some(ctx) = self.caps.last_mut() else { return };
         match &ctx.declared {
-            None => ctx.inferred.push(Cap { kind, pattern: None }),
+            None => {
+                // A closure can't be allowed more than the code it's written
+                // in, so that's what the run-time check goes by.
+                let around = self.caps.iter().rev().find_map(|c| c.declared.as_ref()).into_iter().flatten();
+                let mut same: Vec<Cap> = around.filter(|c| c.kind == kind).cloned().collect();
+                if same.is_empty() {
+                    same.push(Cap { kind, pattern: None });
+                }
+                self.caps.last_mut().expect("there").inferred.extend(same);
+            }
             Some(have) => {
                 if !have.iter().any(|c| c.kind == kind || c.kind == CapKind::All) {
                     let who = ctx.who.clone();
@@ -498,7 +517,7 @@ impl Checker {
 
     /// Type parameters must not hide types.
     fn check_generics(&mut self, names: &[String], line: usize) {
-        for n in names {
+        for n in names.iter().filter(|n| !n.starts_with("uses ")) {
             if self.exists(&self.full(n)) {
                 self.error(line, format!("type parameter `{n}` has the name of something else in this module"));
             }
@@ -2106,7 +2125,7 @@ impl Checker {
         match &e.kind {
             ExprKind::NoneLit | ExprKind::Name(_) | ExprKind::Field(..) => false,
             ExprKind::List(items) => items.iter().any(|x| self.speaks(x)),
-            ExprKind::Closure(c) => c.params.iter().all(|p| p.1.is_some()),
+            ExprKind::Closure(c) => c.params.iter().all(|p| p.1.is_some()) && !gives_nothing(c),
             ExprKind::Call { args, .. } | ExprKind::Method { args, .. } => args.iter().any(|a| self.speaks(&a.value)),
             _ => true,
         }
@@ -2120,6 +2139,7 @@ impl Checker {
             self.solve_one(&mut h, e, &t);
         }
         let result = h.open(result);
+        h.learn_caps = false;
         if let Some(w) = want {
             match (&result, w) {
                 (Type::Maybe { .. }, w) => h.learn(&result, w),
@@ -2127,14 +2147,15 @@ impl Checker {
                 (_, w) => h.learn(&result, w),
             }
         }
+        h.learn_caps = true;
         // Each one may settle what the others need, so take the clearest first.
         let mut later = later;
         while !later.is_empty() {
             let rank = |(e, t): &(&mut Expr, Type)| {
-                let t = h.fill(&h.open(t));
+                let t = h.fill_types(&h.open(t));
                 match &t {
                     t if !generic::has_holes(t) => 0,
-                    Type::Func(ps, ..) if !ps.iter().any(generic::has_holes) => 1,
+                    Type::Func(ps, ..) if !ps.iter().any(generic::has_holes) && !matches!(&e.kind, ExprKind::Closure(c) if gives_nothing(c)) => 1,
                     _ if self.speaks(e) => 2,
                     _ => 3,
                 }
@@ -2149,13 +2170,20 @@ impl Checker {
 
     fn solve_one(&mut self, h: &mut Holes, e: &mut Expr, t: &Type) {
         let t = h.open(t);
-        let known = h.fill(&t);
-        if !generic::has_holes(&known) {
+        let known = h.fill_types(&t);
+        if !generic::has_holes(&known) && !generic::has_cap_holes(&known) {
             return self.expect_ty(e, &known);
         }
+        let known = generic::infer_caps(&known);
         let closed = |t: &Type| if generic::has_holes(t) { Type::Unknown } else { t.clone() };
+        let result = |t: &Type| match t {
+            // The closure works out `T`; it may also fail or give `none`.
+            Type::Maybe { inner, err, none } => Type::Maybe { inner: Box::new(closed(inner)), err: *err, none: *none },
+            t => closed(t),
+        };
         let hint = match &known {
-            Type::Func(ps, r, caps) => Some(Type::Func(ps.iter().map(closed).collect(), Box::new(closed(r)), caps.clone())),
+            Type::Func(ps, r, caps) => Some(Type::Func(ps.iter().map(closed).collect(), Box::new(result(r)), caps.clone())),
+            t if !generic::has_holes(t) => Some(t.clone()),
             _ => None,
         };
         let before = self.diags.len();
@@ -2173,7 +2201,7 @@ impl Checker {
         let known = h.fill(&t);
         if generic::has_holes(&known) {
             // `none` says nothing about `T`; anything else doesn't fit at all.
-            if got != Type::NoneVal && got != Type::ErrorVal {
+            if got != Type::NoneVal && got != Type::ErrorVal && !generic::has_errors(&got) {
                 self.error(e.line, format!("expected {}, found {got}", h.show(&known)));
                 h.bad = true;
             }
@@ -2184,9 +2212,10 @@ impl Checker {
 
     fn arguments_found(&mut self, h: &Holes, line: usize) -> Option<Vec<Type>> {
         let mut out = Vec::new();
-        for (name, found) in h.names.iter().zip(&h.found) {
+        for (i, (name, found)) in h.names.iter().zip(&h.found).enumerate() {
             match found {
                 _ if h.bad => return None,
+                _ if name.starts_with("uses ") => out.push(Type::Caps(h.caps(i))),
                 Some(t) if self.valid_argument(name, t, line) => out.push(t.clone()),
                 Some(_) => return None,
                 None => {
@@ -2223,8 +2252,9 @@ impl Checker {
         let wrong_count = params.len() != args.len();
         let pairs = args.iter_mut().zip(params).map(|(a, p)| (&mut a.value, p.clone())).collect();
         h.bad = wrong_count;
-        self.need_all(&sig.caps, line, &format!("calling {what}"));
         let Some((found, ret)) = self.solve(h, pairs, &sig.ret, want, line) else { return Type::Error };
+        let caps = generic::subst_caps(sig.caps.clone(), &sig.generics, &found);
+        self.need_all(&caps, line, &format!("calling {what}"));
         *res = CallRes::Generic(full.to_string(), found);
         ret
     }
@@ -2723,6 +2753,25 @@ impl Checker {
 
         let ret = match &mut c.body {
             ClosureBody::Expr(e) => match &declared_ret {
+                // `_ | error`: the body says what the value is.
+                Some(Type::Maybe { inner, err, none }) if **inner == Type::Unknown => {
+                    let t = self.expr(e, None);
+                    let t = self.untyped_to_i64(e, t);
+                    let value = match &t {
+                        Type::Maybe { inner, .. } => (**inner).clone(),
+                        Type::NoneVal | Type::ErrorVal => Type::Unknown,
+                        t => t.clone(),
+                    };
+                    let whole = Type::maybe(value, *err, *none);
+                    if t == Type::Error {
+                        Type::Error
+                    } else if t != whole && fits_into(&t, &whole) {
+                        e.coerce = Some(whole.clone());
+                        whole
+                    } else {
+                        t
+                    }
+                }
                 Some(r) => {
                     if *r == Type::Void {
                         self.expr(e, None);

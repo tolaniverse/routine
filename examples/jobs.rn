@@ -2,10 +2,11 @@ mod main
 
 import std.io
 
-## Generic helpers for background jobs. They work with any type.
+## Generic helpers for background jobs. They work with any type, and with jobs
+## that need any capability: `C` is whatever the job needs.
 
 ## Runs `f` on every item, all at the same time, and keeps the order.
-rn par_map[A, B]([]A xs, rn(A) <- B f) <- []B {
+rn par_map[A, B, uses C]([]A xs, rn(A) <- B uses C f) <- []B uses C {
     if len(xs) < 2 {
         return xs.map(f)
     }
@@ -18,7 +19,7 @@ rn par_map[A, B]([]A xs, rn(A) <- B f) <- []B {
 }
 
 ## Tries up to `tries` times, waiting in between.
-rn retry[T](i64 tries, duration wait, rn(i64) <- T | error f) <- T | error {
+rn retry[T, uses C](i64 tries, duration wait, rn(i64) <- T | error uses C f) <- T | error uses C {
     for n in 1..tries {
         got = f(n) catch {
             sleep(wait)

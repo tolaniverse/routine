@@ -1,0 +1,8 @@
+import std.io
+
+rn f[uses net](rn() uses net g) {      # error: `net` is a capability; call the parameter something else
+}
+
+rn main {
+    io.out("x")
+}

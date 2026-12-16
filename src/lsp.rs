@@ -735,7 +735,9 @@ impl Doc {
         (0..self.toks.len())
             .map(|i| {
                 match self.toks[i].text.as_str() {
-                    "{" | "->" => in_uses = false,
+                    "{" | "->" | "]" => in_uses = false,
+                    // `rn() uses net f`: the parameter's name.
+                    _ if i > 0 && self.toks[i - 1].kind == Kind::Variable && self.toks[i].kind == Kind::Variable && !["uses", "as"].contains(&self.toks[i - 1].text.as_str()) => in_uses = false,
                     _ if i > 0 && self.toks[i - 1].text == ")" && self.toks[i].kind == Kind::Variable => in_uses = false,
                     _ => {}
                 }
@@ -1441,6 +1443,11 @@ rn main {
         let labels = d.completion(l, c + 2).to_string();
         assert!(labels.contains("\"open\"") && labels.contains("i64 item"), "{labels}");
         assert_eq!(kind_of(&d, "T", 1), Kind::Type);
+        let d = doc("rn run[T, uses C](rn() <- T uses C job, i64 n) <- T uses C {\n    sleep(1ms)\n    return job()\n}\nrn main {\n}\n");
+        assert_eq!(kind_of(&d, "C", 0), Kind::Namespace);
+        assert_eq!(kind_of(&d, "C", 1), Kind::Namespace);
+        assert_eq!(kind_of(&d, "job", 0), Kind::Parameter);
+        assert_eq!(kind_of(&d, "i64", 0), Kind::Type);
     }
 
     #[test]

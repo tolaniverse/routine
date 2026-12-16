@@ -1,0 +1,9 @@
+import std.io
+
+type Job[uses C] {      # error: only routines can have capability parameters
+    rn() uses C run
+}
+
+rn main {
+    io.out("x")
+}

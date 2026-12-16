@@ -1,0 +1,57 @@
+import std.io
+import std.fs
+import std.net
+
+rn run[T, uses C](rn() <- T uses C f) <- T uses C {
+    return f()
+}
+
+rn read <- str uses fs.read("./data") {
+    return fs.read("./data/x") catch -> ""
+}
+
+rn get <- str uses net("example.com:443") {
+    return net.fetch("https://example.com/") catch -> ""
+}
+
+rn two[uses C](rn() <- str uses C a, rn() <- str uses C b) <- str uses C {
+    return a() + b()                # error: needs numbers
+}
+
+rn pure <- str {
+    return run(read)                # error: calling `run` needs `fs.read("./data")`, which `pure` doesn't have
+}
+
+rn narrow <- str uses fs.read("./other") {
+    return run(read)                # error: calling `run` needs `fs.read("./data")`
+}
+
+rn through_closure <- str {
+    return run(rn() -> get())       # error: calling `run` needs `net("example.com:443")`
+}
+
+rn needs_both <- str uses net("example.com:443") {
+    return two(read, get)           # error: calling `two` needs `fs.read("./data")`
+}
+
+rn nested <- str {
+    return run(rn() -> run(read))   # error: calling `run` needs `fs.read("./data")`
+}
+
+rn as_value <- str {
+    rn(rn() <- str uses fs.read("./data")) <- str uses fs.read("./data") f = run
+    return f(read)                  # error: calling this routine value needs `fs.read("./data")`
+}
+
+rn hidden_need <- str {
+    rn(rn() <- str uses fs.read("./data")) <- str f = run    # error: expected rn(rn() <- str uses fs.read("./data")) <- str, found
+    return f(read)
+}
+
+rn dynamic(str p) <- str {
+    return run(rn() -> fs.read(p) catch -> "")    # error: calling `run` needs `fs.read`
+}
+
+rn main {
+    io.out("x")
+}

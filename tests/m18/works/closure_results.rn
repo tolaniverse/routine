@@ -1,0 +1,46 @@
+# expect-output:
+# 5 7
+# none, then 3
+# no
+# 2
+# gave up
+import std.io
+
+## Closures may give a plain value where `T | error` or `T | none` is expected.
+rn attempt[T](rn() <- T | error f, T other) <- T {
+    return f() catch -> other
+}
+
+rn pick[T](rn() <- T | none a, rn() <- T | none b) <- T | none {
+    match a() {
+        T x  -> return x
+        none -> return b()
+    }
+}
+
+rn only[T](rn() <- T | error f) <- T | error {
+    return f()
+}
+
+rn fails <- i64 | error {
+    return error("no")
+}
+
+rn main {
+    io.out("${attempt(rn() -> 5, 6)} ${attempt(rn() -> error("x"), 7)}")
+    match pick(rn() -> none, rn() -> 3) {
+        i64 n -> io.out("none, then $n")
+        none  -> io.out("?")
+    }
+    x = only(rn() -> fails()) catch (e) {
+        io.out(e)
+        y = only(rn() -> 2) catch -> 0
+        io.out("$y")
+        i64 | error z = only(rn() -> error("gave up"))
+        z catch (why) {
+            io.out(why)
+        }
+        return
+    }
+    io.out("$x")
+}

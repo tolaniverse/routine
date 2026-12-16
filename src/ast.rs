@@ -32,6 +32,8 @@ pub enum Type {
     Param(String),
     /// A type argument being worked out (see generic.rs).
     Var(usize),
+    /// The argument for a capability parameter, `uses C`.
+    Caps(Vec<Cap>),
     /// `[]T`
     List(Box<Type>),
     /// `rn(A, B) <- R uses caps` (caps sorted; empty = pure)
@@ -166,6 +168,8 @@ impl fmt::Display for Type {
                 write!(f, "{n}[{}]", args.join(", "))
             }
             Type::Var(_) => f.write_str("_"),
+            Type::Caps(caps) if caps.is_empty() => f.write_str("uses nothing"),
+            Type::Caps(caps) => write!(f, "uses {}", caps_to_string(caps)),
             Type::List(t) => write!(f, "[]{t}"),
             Type::Inbox(t) => write!(f, "inbox[{t}]"),
             Type::Map(k, v) => write!(f, "map[{k}, {v}]"),
@@ -201,6 +205,11 @@ pub enum CapKind {
     Env,
     /// Internal: "work out the capabilities from the closure body".
     Infer,
+    /// `C` inside `rn f[uses C]`: whatever the caller's routine needs. The
+    /// name is in `pattern`.
+    Param,
+    /// A `C` being worked out (see generic.rs); its number is in `pattern`.
+    Hole,
 }
 
 /// `fs.read("./photos")`, `net("*.example.com:443")`, `proc("git")`, `env`.
@@ -216,6 +225,7 @@ impl fmt::Display for Cap {
         let name = match self.kind {
             CapKind::All => return f.write_str("all"),
             CapKind::Infer => return f.write_str("<inferred>"),
+            CapKind::Param | CapKind::Hole => return f.write_str(self.pattern.as_deref().unwrap_or("_")),
             CapKind::FsRead => "fs.read",
             CapKind::FsWrite => "fs.write",
             CapKind::Net => "net",
@@ -499,7 +509,7 @@ pub struct Routine {
     /// In full, like `shop.cart.total`.
     pub name: String,
     pub public: bool,
-    /// `T` in `rn first_of[T](...)`.
+    /// `T` and `uses C` in `rn retry[T, uses C](...)`.
     pub generics: Vec<String>,
     pub params: Vec<Param>,
     pub ret: Type,

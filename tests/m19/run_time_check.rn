@@ -1,0 +1,17 @@
+# expect-crash: capability denied: fs.read /etc/hosts (line 12)
+import std.io
+import std.fs
+
+rn run[T, uses C](rn() <- T uses C f) <- T uses C {
+    return f()
+}
+
+## The path isn't known while compiling. It's checked when it's used, against
+## what this routine may read, also inside the closure and inside `run`.
+rn look(str path) <- str uses fs.read("./build") {
+    return run(rn() -> fs.read(path) catch -> "")
+}
+
+rn main {
+    io.out(look("/etc/hosts"))
+}

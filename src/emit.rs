@@ -381,7 +381,7 @@ impl<'a> Emitter<'a> {
                 CapKind::NetListen => "RT_CAP_NET_LISTEN",
                 CapKind::Proc => "RT_CAP_PROC",
                 CapKind::Env => "RT_CAP_ENV",
-                CapKind::All | CapKind::Infer => continue,
+                CapKind::All | CapKind::Infer | CapKind::Param | CapKind::Hole => continue,
             };
             let pat = match &c.pattern {
                 Some(p) => {

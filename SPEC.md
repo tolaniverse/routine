@@ -427,8 +427,34 @@ full = q.put("a").put("b")
 - Every set of type arguments gets its own compiled version, so there's no cost
   at run time. Code that would need endless versions is an error. Measurements
   count all versions of a routine as one.
-- Capabilities are fixed in the signature, as everywhere: a parameter
-  `rn() <- T uses net f` takes routines that use at most `net`.
+
+**Capability parameters**
+
+A helper often needs whatever the routine it's given needs. `uses C` in the
+brackets names that:
+
+```
+rn retry[T, uses C](i64 tries, rn() <- T | error uses C f) <- T | error uses C {
+    for _ in 1..tries {
+        got = f() catch {
+            continue
+        }
+        return got
+    }
+    return f()
+}
+```
+
+- At each call, `C` is everything that the routines given for it need together,
+  and the caller must have that. `retry(3, rn() -> fs.read("./a"))` needs
+  `fs.read("./a")`; with a pure routine it needs nothing.
+- It's never written in the call.
+- Inside the helper, `C` only allows calling what came with it. Using a file or
+  the network directly still needs its own entry: `uses C, fs.write("./log")`.
+- A helper can have several (`[uses A, uses B]`). Only routines can have them,
+  not types.
+- A closure whose capabilities are worked out, and that uses a path or host only
+  known at run time, is held to what the routine it's written in may use.
 
 **Left out of v1:** classes, inheritance, interfaces/traits, operator
 overloading, null.

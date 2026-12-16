@@ -1,0 +1,28 @@
+mod jobs
+
+## Runs `f` on every item at the same time.
+pub rn par_map[A, B, uses C]([]A xs, rn(A) <- B uses C f) <- []B uses C {
+    if len(xs) < 2 {
+        return xs.map(f)
+    }
+    half = len(xs) / 2
+    spawn {
+        a = par_map(xs[..half], f)
+        b = par_map(xs[half..], f)
+    }
+    return a.concat(b)
+}
+
+## Runs queued jobs until the inbox closes.
+pub rn drain[uses C](inbox[rn() uses C] q) <- i64 uses C {
+    mut n = 0
+    for job in q {
+        job()
+        n = n + 1
+    }
+    return n
+}
+
+pub rn either[T, uses C](rn() <- T | error uses C a, rn() <- T | error uses C b) <- T | error uses C {
+    return a() catch -> b()?
+}

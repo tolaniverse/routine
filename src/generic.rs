@@ -28,12 +28,39 @@ pub fn map_type(t: &Type, f: &mut impl FnMut(Type) -> Type) -> Type {
     f(new)
 }
 
+/// Replace some capabilities in a list by others.
+fn map_caps(caps: Vec<Cap>, f: impl Fn(&Cap) -> Option<Vec<Cap>>) -> Vec<Cap> {
+    if !caps.iter().any(|c| matches!(c.kind, CapKind::Param | CapKind::Hole)) {
+        return caps;
+    }
+    normalize_caps(caps.into_iter().flat_map(|c| f(&c).unwrap_or(vec![c])).collect())
+}
+
+/// Put `args` in place of the parameters `names`, in a list of capabilities.
+pub fn subst_caps(caps: Vec<Cap>, names: &[String], args: &[Type]) -> Vec<Cap> {
+    map_caps(caps, |c| {
+        let name = format!("uses {}", c.pattern.as_deref()?);
+        let i = names.iter().position(|n| c.kind == CapKind::Param && *n == name)?;
+        match args.get(i)? {
+            Type::Caps(caps) => Some(caps.clone()),
+            Type::Var(i) => Some(vec![Cap { kind: CapKind::Hole, pattern: Some(i.to_string()) }]),
+            _ => None,
+        }
+    })
+}
+
 /// Put `args` in place of the parameters `names`.
 pub fn subst(t: &Type, names: &[String], args: &[Type]) -> Type {
-    map_type(t, &mut |t| match &t {
-        Type::Param(p) => names.iter().position(|n| n == p).and_then(|i| args.get(i)).cloned().unwrap_or(t),
-        _ => t,
+    map_type(t, &mut |t| match t {
+        Type::Param(p) => names.iter().position(|n| *n == p).and_then(|i| args.get(i)).cloned().unwrap_or(Type::Param(p)),
+        Type::Func(ps, r, caps) => Type::Func(ps, r, subst_caps(caps, names, args)),
+        Type::Caps(caps) => Type::Caps(subst_caps(caps, names, args)),
+        t => t,
     })
+}
+
+fn hole(c: &Cap) -> Option<usize> {
+    c.pattern.as_ref().filter(|_| c.kind == CapKind::Hole)?.parse().ok()
 }
 
 fn mentions(t: &Type, what: fn(&Type) -> bool) -> bool {
@@ -49,6 +76,21 @@ pub fn has_holes(t: &Type) -> bool {
     mentions(t, |t| matches!(t, Type::Var(_)))
 }
 
+/// Like `rn() uses C` with `C` not known yet.
+pub fn has_cap_holes(t: &Type) -> bool {
+    mentions(t, |t| matches!(t, Type::Func(_, _, caps) if caps.iter().any(|c| c.kind == CapKind::Hole)))
+}
+
+/// The type to check a closure against: its capabilities come from its body.
+pub fn infer_caps(t: &Type) -> Type {
+    map_type(t, &mut |t| match t {
+        Type::Func(ps, r, caps) if caps.iter().any(|c| c.kind == CapKind::Hole) => {
+            Type::Func(ps, r, vec![Cap { kind: CapKind::Infer, pattern: None }])
+        }
+        t => t,
+    })
+}
+
 pub fn has_errors(t: &Type) -> bool {
     mentions(t, |t| matches!(t, Type::Error | Type::Unknown))
 }
@@ -59,11 +101,14 @@ pub struct Holes {
     pub found: Vec<Option<Type>>,
     /// Something was wrong and has been reported.
     pub bad: bool,
+    /// Learn capabilities too? Not from what a result is used for: that says
+    /// what's allowed, not what's needed.
+    pub learn_caps: bool,
 }
 
 impl Holes {
     pub fn new(names: &[String]) -> Holes {
-        Holes { names: names.to_vec(), found: vec![None; names.len()], bad: false }
+        Holes { names: names.to_vec(), found: vec![None; names.len()], bad: false, learn_caps: true }
     }
 
     /// The callee's `T` becomes a hole, so it can't be mistaken for the caller's.
@@ -72,17 +117,37 @@ impl Holes {
         subst(t, &self.names, &holes)
     }
 
-    pub fn fill(&self, t: &Type) -> Type {
+    /// Put in the types found so far.
+    pub fn fill_types(&self, t: &Type) -> Type {
         map_type(t, &mut |t| match t {
             Type::Var(i) => self.found[i].clone().unwrap_or(t),
             t => t,
         })
     }
 
+    /// Put in everything found so far. A `C` that nothing needs is empty.
+    pub fn fill(&self, t: &Type) -> Type {
+        map_type(&self.fill_types(t), &mut |t| match t {
+            Type::Func(ps, r, caps) => Type::Func(ps, r, map_caps(caps, |c| Some(self.caps(hole(c)?)))),
+            t => t,
+        })
+    }
+
+    pub fn caps(&self, i: usize) -> Vec<Cap> {
+        match &self.found[i] {
+            Some(Type::Caps(caps)) => caps.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// For messages: holes by the name of their parameter.
     pub fn show(&self, t: &Type) -> Type {
         map_type(t, &mut |t| match t {
             Type::Var(i) => Type::Param(self.names[i].clone()),
+            Type::Func(ps, r, caps) => {
+                let name = |c: &Cap| Some(vec![Cap { kind: CapKind::Param, pattern: Some(self.names[hole(c)?].trim_start_matches("uses ").into()) }]);
+                Type::Func(ps, r, map_caps(caps, name))
+            }
             t => t,
         })
     }
@@ -107,7 +172,14 @@ impl Holes {
                 self.learn(wk, gk);
                 self.learn(wv, gv);
             }
-            (Type::Func(wp, wr, _), Type::Func(gp, gr, _)) if wp.len() == gp.len() => {
+            (Type::Func(wp, wr, wc), Type::Func(gp, gr, gc)) if wp.len() == gp.len() => {
+                // `C` is all that the routines given need together, beyond
+                // what the parameter allows anyway.
+                if let Some(i) = wc.iter().find_map(hole).filter(|_| self.learn_caps) {
+                    let mut caps = self.caps(i);
+                    caps.extend(gc.iter().filter(|c| !caps_cover(wc, c) && c.kind != CapKind::Infer).cloned());
+                    self.found[i] = Some(Type::Caps(normalize_caps(caps)));
+                }
                 wp.iter().zip(gp).for_each(|(w, g)| self.learn(w, g));
                 self.learn(wr, gr);
             }
@@ -132,7 +204,7 @@ pub fn takes(names: &[String], first: &Type, got: &Type) -> bool {
 // ---------- making the versions ----------
 
 /// Names longer than this, or more versions, mean that there's no end to it.
-const MAX_NAME: usize = 1000;
+const MAX_NAME: usize = 4000;
 const MAX_VERSIONS: usize = 10_000;
 
 struct Expander {
@@ -236,6 +308,7 @@ impl Expander {
         self.line = r.line;
         r.params.iter_mut().for_each(|p| self.ty(&mut p.ty));
         self.ty(&mut r.ret);
+        r.uses = r.uses.take().map(|u| subst_caps(u, &self.names, &self.args));
         self.block(&mut r.body);
     }
 
@@ -394,6 +467,7 @@ impl Expander {
                 c.params.iter_mut().filter_map(|p| p.1.as_mut()).for_each(|t| self.ty(t));
                 c.ret.iter_mut().for_each(|t| self.ty(t));
                 c.captures.iter_mut().for_each(|(_, t)| self.ty(t));
+                c.caps = subst_caps(std::mem::take(&mut c.caps), &self.names, &self.args);
                 match &mut c.body {
                     ClosureBody::Expr(x) => self.expr(x),
                     ClosureBody::Block(b) => self.block(b),

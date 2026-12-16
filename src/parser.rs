@@ -239,20 +239,27 @@ impl Parser {
         Ok(prog)
     }
 
-    /// An optional `[T, U]` after the name in a declaration.
-    fn generics(&mut self) -> PResult<Vec<String>> {
+    /// An optional `[T, uses C]` after the name in a declaration.
+    fn generics(&mut self, routine: bool) -> PResult<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
         if self.eat(&Tok::LBracket) {
             loop {
                 let line = self.line();
-                let name = self.ident("a type parameter, like `T`")?;
-                if out.contains(&name) {
+                let uses = self.eat(&Tok::Kw(Kw::Uses));
+                if uses && !routine {
+                    return err(line, "only routines can have capability parameters; write the capabilities in the type");
+                }
+                let name = self.ident(if uses { "a name, like `C`" } else { "a type parameter, like `T`" })?;
+                if uses && ["fs", "net", "proc", "env", "all"].contains(&name.as_str()) {
+                    return err(line, format!("`{name}` is a capability; call the parameter something else, like `C`"));
+                }
+                if out.iter().any(|o| o.trim_start_matches("uses ") == name) {
                     return err(line, format!("type parameter `{name}` is declared twice"));
                 }
                 if Type::from_name(&name).is_some() || name == "map" {
                     return err(line, format!("`{name}` is a type; call the type parameter something else, like `T`"));
                 }
-                out.push(name);
+                out.push(if uses { format!("uses {name}") } else { name });
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -287,7 +294,7 @@ impl Parser {
             }
         }
         let name = join_name(&self.names.module, &name);
-        let params = self.generics()?;
+        let params = self.generics(false)?;
         if self.eat(&Tok::Assign) {
             self.skip_newlines();
             self.eat(&Tok::Pipe);
@@ -522,7 +529,7 @@ impl Parser {
         self.bump(); // rn
         let name = self.ident("a routine name")?;
         let name = join_name(&self.names.module, &name);
-        let generics = self.generics()?;
+        let generics = self.generics(true)?;
         let params = if self.eat(&Tok::LParen) { self.params()? } else { Vec::new() };
         let ret = if self.eat(&Tok::LArrow) { self.parse_type()? } else { Type::Void };
         let save = self.pos;
@@ -565,6 +572,17 @@ impl Parser {
             } else {
                 None
             };
+            if self.names.generics.borrow().contains(&format!("uses {word}")) {
+                if sub.is_some() || pattern.is_some() {
+                    return err(line, format!("`{word}` stands for capabilities, so nothing can come after it"));
+                }
+                caps.push(Cap { kind: CapKind::Param, pattern: Some(word) });
+                if !self.eat(&Tok::Comma) {
+                    return Ok(normalize_caps(caps));
+                }
+                self.skip_newlines();
+                continue;
+            }
             let kinds: Vec<CapKind> = match (word.as_str(), sub.as_deref()) {
                 ("all", None) => vec![CapKind::All],
                 ("fs", None) => vec![CapKind::FsRead, CapKind::FsWrite],
