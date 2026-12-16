@@ -385,7 +385,7 @@ pub fn lex_from(src: &str, base: usize) -> Result<Vec<Token>, Diagnostic> {
 
 /// Lex a string body starting just after the opening quote.
 /// Returns the parts and the index just after the closing quote.
-fn lex_string(c: &[char], start: usize, line: usize) -> Result<(Vec<StrPart>, usize), Diagnostic> {
+pub fn lex_string(c: &[char], start: usize, line: usize) -> Result<(Vec<StrPart>, usize), Diagnostic> {
     let mut parts = Vec::new();
     let mut lit = String::new();
     let mut i = start;

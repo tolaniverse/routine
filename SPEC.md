@@ -974,6 +974,24 @@ text = json.text(u)              # str
   can't be used to inject fields.
 - No capability is needed.
 
+## 8f. `routine fmt`
+
+There is one way to lay out code, and `routine fmt` applies it. It changes files
+in place and prints their names; `--check` only lists files that aren't tidy, and
+fails if there are any. Without a path it does the current folder. `routine fmt -`
+reads from stdin and writes to stdout.
+
+- Four spaces per level. A line that goes on (`uses` or `|` at its start) is
+  indented one level more.
+- One space around operators, none inside brackets. Never more than one blank
+  line, and none next to the edges of a block.
+- The arrows of `match` and `first` arms on lines that follow each other line
+  up, and so do comments after code, two spaces from the longest line.
+- Line breaks, comments and the inside of strings stay as they are.
+
+A file with a syntax error isn't touched. The result always has the same tokens
+as the original; `fmt` checks that before writing.
+
 ## 9. Docs and `routine doc`
 
 - `##` comments directly above a routine or type are its documentation.

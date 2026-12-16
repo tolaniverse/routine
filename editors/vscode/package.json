@@ -17,6 +17,7 @@
     "grammars": [
       { "language": "routine", "scopeName": "source.routine", "path": "./syntaxes/routine.tmLanguage.json" }
     ],
+    "configurationDefaults": { "[routine]": { "editor.formatOnSave": true } },
     "configuration": {
       "title": "Routine",
       "properties": {

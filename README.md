@@ -82,6 +82,7 @@ See [tests/README.md](tests/README.md).
 | 18 | Generic routines and types | Done (40 tests) |
 | 19 | Capability parameters: `uses C` | Done (12 tests) |
 | 20 | `std.list` and `std.jobs`, written in Routine | Done (5 tests) |
+| 21 | `routine fmt`, and tidying files on save in editors | Done (unit tests) |
 
 ## Editors
 
@@ -128,6 +129,7 @@ Compiler: Rust. Output: C, built with the system C compiler. Runtime: C (`runtim
 | `src/emit.rs` | Syntax tree to C |
 | `src/doc.rs` | `routine doc` |
 | `src/lsp.rs`, `editors/` | `routine lsp` and editor plugins |
+| `src/fmt.rs` | `routine fmt` |
 | `src/testrun.rs` | `routine test` |
 | `src/netlib.rs`, `runtime/net.inc`, `runtime/icmp.inc` | `std.net` |
 | `runtime/json.inc` | `std.json` |

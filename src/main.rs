@@ -3,6 +3,7 @@ mod check;
 mod compiler;
 mod doc;
 mod emit;
+mod fmt;
 mod generic;
 mod lexer;
 mod load;
@@ -21,6 +22,7 @@ usage:
   routine run <file> [args]    compile and run a .rn file
   routine build <file>         compile to a binary in ./build
   routine check <file>         report errors without building
+  routine fmt [--check] [path] tidy .rn files (default: this folder)
   routine doc <file> [--run]   print documentation (--run measures it too)
   routine test [path]          run .rn tests (default: tests)
   routine lsp                  language server, for editors
@@ -50,6 +52,9 @@ fn start() -> ExitCode {
         Some("--help" | "-h" | "help") => {
             println!("{USAGE}");
             ExitCode::SUCCESS
+        }
+        Some("fmt") => {
+            if fmt::run(&args[1..]) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
         }
         Some("doc") => {
             let run = args.iter().any(|a| a == "--run");

@@ -172,7 +172,7 @@ fn scattered(one: &Path, others: &[Found], name: &str) -> Option<String> {
 }
 
 /// Every `import a.b.c` in a file, with its line.
-fn imports(toks: &[Token]) -> Vec<(Vec<String>, usize)> {
+pub fn imports(toks: &[Token]) -> Vec<(Vec<String>, usize)> {
     let mut out = Vec::new();
     for (i, t) in toks.iter().enumerate() {
         if t.tok != Tok::Kw(Kw::Import) {

@@ -12,6 +12,10 @@ cargo install routine-lang
 
 The plugins below come from this repository, so you need a copy of it.
 
+Files are tidied when you save them, as `routine fmt` does. To turn that off, use
+`vim.g.routine_format_on_save = false` in Neovim, or
+`"[routine]": { "editor.formatOnSave": false }` in VS Code.
+
 ## Neovim (0.11 or newer)
 
 Add this to your `init.lua`, with the path to your copy of the repo. Spaces in

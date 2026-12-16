@@ -37,6 +37,9 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
 
+      - name: Formatting
+        run: cargo run -q -- fmt --check examples src/std
+
       - name: Language tests (all cores)
         run: cargo run --locked -- test
 

@@ -1123,6 +1123,7 @@ impl Server {
                     "hoverProvider": true,
                     "definitionProvider": true,
                     "documentSymbolProvider": true,
+                    "documentFormattingProvider": true,
                     "completionProvider": { "triggerCharacters": ["."] },
                     "semanticTokensProvider": {
                         "legend": { "tokenTypes": TOKEN_TYPES, "tokenModifiers": ["documentation"] },
@@ -1159,6 +1160,15 @@ impl Server {
             "textDocument/hover" => doc.map_or(Value::Null, |d| d.hover(line, col)),
             "textDocument/definition" => doc.map_or(Value::Null, |d| d.definition(&uri, line, col, &self.open)),
             "textDocument/completion" => doc.map_or(Value::Null, |d| d.completion(line, col)),
+            // One edit for the whole text; nothing while there's a syntax error.
+            "textDocument/formatting" => doc.map_or(Value::Null, |d| match crate::fmt::format(&d.text) {
+                Ok(new) if new != d.text => {
+                    let end = json!({ "line": d.text.split('\n').count(), "character": 0 });
+                    json!([{ "range": { "start": { "line": 0, "character": 0 }, "end": end }, "newText": new }])
+                }
+                Ok(_) => json!([]),
+                Err(_) => Value::Null,
+            }),
             "textDocument/documentSymbol" => doc.map_or(json!([]), Doc::symbols),
             "textDocument/semanticTokens/full" => doc.map_or(json!({ "data": [] }), Doc::semantic_tokens),
             _ => {
@@ -1454,6 +1464,21 @@ rn main {
         assert_eq!(kind_of(&d, "C", 1), Kind::Namespace);
         assert_eq!(kind_of(&d, "job", 0), Kind::Parameter);
         assert_eq!(kind_of(&d, "i64", 0), Kind::Type);
+    }
+
+    #[test]
+    fn formatting() {
+        let (mut s, dir) = session("fmt", &[("main.rn", Some(""), "rn main{\n  sleep( 1ms )\n}")]);
+        let uri = uri_of(&dir.join("main.rn"));
+        let ask = |s: &mut Server| s.handle(&json!({ "id": 1, "method": "textDocument/formatting", "params": { "textDocument": { "uri": uri } } }))[0]["result"].clone();
+        let edit = ask(&mut s);
+        assert_eq!(edit[0]["newText"], "rn main {\n    sleep(1ms)\n}\n");
+        assert_eq!(edit[0]["range"]["start"], json!({ "line": 0, "character": 0 }));
+        change(&mut s, &uri, "rn main {\n    sleep(1ms)\n}\n");
+        assert_eq!(ask(&mut s), json!([]));
+        change(&mut s, &uri, "rn main {");
+        assert_eq!(ask(&mut s), Value::Null);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
