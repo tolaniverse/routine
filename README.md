@@ -1,7 +1,7 @@
 # Routine
 
-A compiled, memory-efficient systems language for background work, batch
-processing, network services, shells, and agent work that can be audited.
+Routine is a small compiled language for programs that run in the background:
+batch jobs, queue workers, network services and scripts.
 
 ```
 mod main
@@ -26,14 +26,15 @@ rn double(i8 x, i8 y) <- i8 | error {
 }
 ```
 
-- **Routines and subroutines.** `rn` defines code; `spawn` runs it isolated,
-  supervised by its parent.
-- **No leaks.** Every subroutine lives inside one supervision tree.
-- **Errors are values.** `catch`, `?`, and crashes handled by supervisors.
-- **No GC, no data races.** Each routine owns its memory; nothing writable is shared.
-- **Capabilities.** Routines declare what they may touch (`uses fs.read("./photos")`).
+- `spawn { }` runs its lines in parallel and waits for all of them.
+- If a subroutine crashes, the others keep running. Its parent can restart it.
+- Errors are ordinary values. The compiler rejects code that ignores one.
+- A routine can only use the files, hosts, commands and environment variables
+  that it declares, for example `uses fs.read("./photos")`.
+- There is no garbage collector. Each routine has its own memory, which is freed
+  when it ends.
 
-The full design is in [SPEC.md](SPEC.md).
+[SPEC.md](SPEC.md) describes the whole language.
 
 ## Install
 
@@ -57,8 +58,8 @@ routine run hello.rn
 
 ## Status
 
-Pre-alpha. The compiler is being built milestone by milestone, test-first.
-See [tests/README.md](tests/README.md).
+Early. The language can still change in ways that break programs. The table shows
+what works; [tests/README.md](tests/README.md) explains the tests.
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -101,7 +102,7 @@ other LSP editor, and compiler feedback for OpenCode's agent: see [editors/READM
 
 ## Building from source
 
-Needs Rust (1.85+) and a C compiler (`cc`; override with `ROUTINE_CC`).
+Needs Rust (1.88+) and a C compiler (`cc`; override with `ROUTINE_CC`).
 
 ```
 cargo build

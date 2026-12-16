@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} · Routine docs</title>
+<meta name="description" content="{{description}}">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body class="docs">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="bar">
+<a class="brand" href="../index.html">{{mark}}<b>routine</b><span class="mono">docs</span></a>
+<div class="search" role="search"><input type="search" placeholder="Search the docs" aria-label="Search the docs" aria-controls="found" autocomplete="off"><kbd>/</kbd><ul id="found" hidden></ul></div>
+<nav class="links" aria-label="Main"><span class="tag">{{version}}</span><a href="{{repo}}/tree/main/examples">Examples</a><a href="{{repo}}">GitHub</a></nav>
+</div></header>
+<div class="cols">
+<details class="side" open><summary>All pages</summary><nav aria-label="Docs">{{side}}</nav></details>
+<main id="main"><article>
+<p class="over">{{group}}</p>
+<h1>{{title}}</h1>
+{{content}}
+<nav class="near" aria-label="Previous and next">{{near}}</nav>
+</article></main>
+<aside>{{toc}}<p><a href="{{edit}}">Source of this page</a></p></aside>
+</div>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

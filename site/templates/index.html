@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Routine: a small language for background jobs</title>
+<meta name="description" content="Routine is a small compiled language for batch jobs, queue workers, network services and scripts. When one task crashes, the others keep running.">
+<meta property="og:title" content="Routine: a small language for background jobs">
+<meta property="og:description" content="For batch jobs, queue workers, network services and scripts.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+<nav class="wide" aria-label="Main">
+<a class="brand" href="./">{{mark}}<b>routine</b><span class="tag">.rn</span></a>
+<div class="links"><a href="docs/install.html">Docs</a><a href="docs/std.html">Standard library</a><a href="{{repo}}/tree/main/examples">Examples</a><a href="{{repo}}">GitHub</a></div>
+<span class="state"><i></i>version {{version}}</span>
+</nav>
+</header>
+<main id="main">
+
+<section class="wide hero">
+<div>
+<h1>A small language for background jobs</h1>
+<p class="lead">Routine compiles to native programs. Use it for batch jobs, queue workers, network services and scripts. When one task crashes, the others keep running, and you choose whether it restarts.</p>
+<div class="actions">
+<a class="button" href="docs/install.html">Read the docs</a>
+<button type="button" class="copy" data-copy="cargo install routine-lang"><span>$</span> cargo install routine-lang <em aria-live="polite">copy</em></button>
+</div>
+</div>
+<figure class="term tree" data-tree>
+<div class="bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>examples/service.rn</span><span>kill -USR1</span></div>
+<div class="stats" aria-hidden="true"><div>Jobs<b data-jobs>148</b></div><div>Running<b data-running>5</b></div><div>Restarts<b class="hot" data-restarts>2</b></div></div>
+<table><thead><tr><th>Routine</th><th>State</th><th>Restarts</th></tr></thead>
+<tbody>
+<tr data-r="main"><td>main</td><td><i></i><span>running</span></td><td>0</td></tr>
+<tr data-r="pool"><td><s>├── </s>pool</td><td><i></i><span>running</span></td><td>0</td></tr>
+<tr data-r="w0"><td><s>│   ├── </s>worker</td><td><i></i><span>running</span></td><td>1</td></tr>
+<tr data-r="w1"><td><s>│   └── </s>worker</td><td><i></i><span>running</span></td><td>1</td></tr>
+<tr data-r="ticker"><td><s>└── </s>ticker</td><td><i></i><span>running</span></td><td>0</td></tr>
+</tbody></table>
+<div class="log"><small>stderr</small><ol data-log><li>restart: crash: division by zero (line 21), restart 1 of 100</li><li>restart: crash: division by zero (line 21), restart 1 of 100</li></ol></div>
+<figcaption>A slowed-down replay of <a href="{{repo}}/blob/main/examples/service.rn">service.rn</a>. Every 50th job crashes a worker, and its parent restarts it. <button type="button" data-pause aria-pressed="false">Pause</button></figcaption>
+</figure>
+</section>
+
+<section class="wide">
+<h2>A first program</h2>
+<div class="reading">
+<pre class="code" tabindex="0"><code>{{hello}}</code></pre>
+<ol>
+<li><span>5</span><p>Comments that start with <code>##</code> become documentation when you run <code>routine doc</code>.</p></li>
+<li><span>7</span><p>Variables can't change unless you write <code>mut</code>. An unused variable is an error.</p></li>
+<li><span>10</span><p><code>double</code> can fail, so you have to handle the error. Without the <code>catch</code>, this doesn't compile.</p></li>
+<li><span>18</span><p>Types come before names. <code>&lt;- i8 | error</code> means it returns an <code>i8</code> or an error.</p></li>
+<li><span>19</span><p>If the result doesn't fit in an <code>i8</code>, <code>checked</code> gives an error. <code>?</code> returns that error to the caller.</p></li>
+</ol>
+</div>
+</section>
+
+<section class="wide half" data-caps data-good="{{good}}" data-bad="{{bad}}" data-denied="{{denied}}">
+<div>
+<h2>Routines declare what they can access</h2>
+<p>This routine can read <code>./photos</code> and write to <code>./backup</code>. It can't open other files, run commands or use the network. The compiler checks this, and if a path is only known while the program runs, it's checked then.</p>
+<p>Try reading another file:</p>
+<div class="picks" role="group" aria-label="File to read"><button type="button" data-v="good" aria-pressed="true">{{good}}</button><button type="button" data-v="bad" aria-pressed="false">{{bad}}</button></div>
+</div>
+<div class="term">
+<pre class="code" tabindex="0"><code>{{backup}}</code></pre>
+<div class="result ok" aria-live="polite" data-result><span>$ routine check backup.rn</span><p>No errors.</p></div>
+</div>
+</section>
+
+<section class="dark"><div class="wide">
+<h2>Running things in parallel</h2>
+<p>Each line in a <code>spawn</code> block runs as a separate task with its own memory. Tasks can't write to each other's memory, and that memory is freed when the task ends, so there is no garbage collector.</p>
+<div class="three">
+<div><code>spawn { }</code><p>Runs every line at the same time and waits for all of them.</p></div>
+<div><code>spawn first { }</code><p>Waits for the first line that succeeds and stops the others. Use it to ask two servers and take the faster answer.</p></div>
+<div><code>spawn restart(on-error) { }</code><p>Restarts a line that crashes or returns an error. You can set a delay and a maximum.</p></div>
+</div>
+<p><a href="docs/spawn.html">How spawn works</a></p>
+</div></section>
+
+<section class="wide half">
+<div>
+<h2>What's included</h2>
+<p>This program downloads three pages, two at a time, with up to three tries each.</p>
+<ul class="has">
+<li><a href="docs/std.html">std.jobs and std.list</a>: retry, time limits, parallel map, sorting, grouping</li>
+<li><a href="docs/std-net.html">std.net</a>: HTTP, TCP, UDP, TLS, DNS, ping</li>
+<li><a href="docs/std-json.html">std.json</a>: reads JSON into your own types</li>
+<li><a href="docs/editors.html">Editor support</a>: Neovim, VS Code and other editors with a language server</li>
+<li><a href="docs/fmt.html">routine fmt</a>: formats your code</li>
+</ul>
+</div>
+<pre class="code solo" tabindex="0"><code>{{pages}}</code></pre>
+</section>
+
+<section class="wide half start">
+<div><h2>Before you use it</h2>
+<p>Routine is new, and updates can still break your programs. There are no third-party packages.</p>
+<p>It runs on macOS and Linux. You need Rust {{rust}} or newer to install it, and a C compiler to build programs.</p>
+<p><a class="button" href="docs/hello.html">Write your first program</a></p></div>
+<pre class="code solo" tabindex="0"><code><span class="c">$</span> cargo install routine-lang
+<span class="c">$</span> routine run hello.rn      <span class="c"># compile and run</span>
+<span class="c">$</span> routine check hello.rn    <span class="c"># only report errors</span>
+<span class="c">$</span> routine fmt               <span class="c"># format your code</span>
+<span class="c">$</span> routine doc hello.rn      <span class="c"># make documentation</span></code></pre>
+</section>
+</main>
+<footer><div class="wide"><span class="brand">{{mark}}<b>routine</b> · MIT or Apache-2.0</span><span class="links"><a href="docs/install.html">Docs</a><a href="{{repo}}/blob/main/CONTRIBUTING.md">Contributing</a><a href="{{repo}}">GitHub</a></span></div></footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>

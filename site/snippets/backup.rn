@@ -1,0 +1,12 @@
+import std.fs
+
+rn backup <- void | error
+    uses fs.read("./photos"), fs.write("./backup")
+{
+    img = fs.read("./photos/lagos.jpg")?
+    fs.write("./backup/lagos.jpg", img)?
+}
+
+rn main <- void | error {
+    backup()?
+}

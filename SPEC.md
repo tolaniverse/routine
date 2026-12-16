@@ -1,9 +1,6 @@
-# Routine Language Spec (draft 0.1)
+# Routine language spec
 
-A compiled, memory-efficient systems language for background work, batch
-processing, network services, shells, and agent work that can be audited.
-
-Working name: **Routine**. Source files: `.rn` (proposed).
+How the language works. Source files end in `.rn`.
 
 ## Goals
 
@@ -11,11 +8,11 @@ Working name: **Routine**. Source files: `.rn` (proposed).
    routines and freed in bulk.
 2. **Built for background and batch work.** Concurrency, supervision and
    backpressure are part of the language, not a library.
-3. **Proven agent work.** Every running piece of code sits in one supervision
-   tree that can be inspected, limited and benchmarked.
+3. **You can see what runs.** Every running routine has a parent, and a running
+   program can print the whole tree.
 4. **Easy to write.** Few keywords, one way to do each thing.
 
-## Settled decisions
+## Decisions
 
 | # | Decision | Rule |
 |---|---|---|
@@ -23,7 +20,7 @@ Working name: **Routine**. Source files: `.rn` (proposed).
 | 2 | Results | A `spawn { }` block runs its lines in parallel. The closing brace waits for all of them. There is no `await`. |
 | 3 | Lifetime | Supervised tree. Every subroutine has exactly one parent and cannot outlive it. There is no `detached`. Long-lived work is started high in the tree and fed through inboxes. |
 | 4 | Errors | Errors are values. `catch` handles them, `?` passes them up, and ignoring one is a compile error. Crashes are separate and handled by the supervisor. |
-| 5 | Memory | Routines never share writable memory. Data crossing a boundary is lent read-only, moved, or copied. |
+| 5 | Memory | Routines never share writable memory. Data passed to another routine is read-only or copied. |
 | 6 | Syntax | One separator (`.`), types before names (`[mut] [type] name = value`), `#` comments, `##` docs. |
 | 7 | Variables | Immutable by default. `mut` marks a variable that can change. Unused variables are errors. |
 | 8 | Overflow | Plain integer math crashes on overflow. `checked(...)` turns it into an error value. `wrap(...)` wraps on purpose. Same in debug and release. |
@@ -41,11 +38,11 @@ Working name: **Routine**. Source files: `.rn` (proposed).
 - Strings interpolate `$name` and `${expr}`.
 - `.` is the only path separator: `std.io`, `io.out`, `conn.send`.
 
-Keywords (so far): `mod`, `import`, `pub`, `rn`, `spawn`, `restart`, `return`,
-`catch`, `if`, `else`, `for`, `in`, `error`, `inbox`, `mut`, `first`,
-`type`, `match`, `with`, `none`, `uses`.
+Keywords: `mod`, `import`, `pub`, `rn`, `spawn`, `restart`, `return`, `catch`,
+`if`, `else`, `for`, `in`, `break`, `continue`, `inbox`, `mut`, `first`, `type`,
+`match`, `with`, `none`, `uses`, `and`, `or`, `not`, `true`, `false`.
 
-Built-ins (so far): `checked`, `wrap`, `len`, `error`, `sleep`, `after`. Planned: `store`.
+Built-in routines: `checked`, `wrap`, `len`, `error`, `sleep`, `after`.
 
 ## 2. Modules
 
@@ -123,7 +120,7 @@ rn name(type param, type a, type b) <- return_type {
 - Calling a routine directly (`f(x)`) runs it inline, in the caller's memory.
   Plain recursion is an ordinary call.
 
-### Rules fixed by the milestone 1 tests
+### Details
 
 1. Whole-number literals with no type default to `i64`.
 2. No shadowing: a name already visible (outer block or parameter) cannot be
@@ -195,7 +192,7 @@ spawn {
 - There is no limit on waiting subroutines. They take no memory of their own
   until they run, and a parent that waits runs its own children first.
 
-### Rules fixed by the milestone 3 tests
+### Details
 
 1. Each line is `name = call`, `type name = call`, or a bare `call`, where the
    call is a routine, a routine value, or a method-style routine call.
@@ -268,10 +265,7 @@ match jobs.recv() {       # one message: Job | none
 ```
 
 - An inbox is a bounded, typed queue between routines; a size is required.
-- `send` copies the value into the inbox. **Changed from decision 5**: values
-  are immutable, so the sender keeping its own copy is safe, and the copy is
-  needed anyway because the sender's memory may be freed before the message
-  is read. There is no "use after send" error.
+- `send` copies the value into the inbox, so the sender can keep using its own.
 - A full inbox makes `send` wait (backpressure). `send` on a closed inbox
   crashes with `send on closed inbox`.
 - `recv()` returns `T | none`; `none` means closed and empty.
@@ -340,11 +334,11 @@ spawn first {
 
 | Kind | Example | Notes |
 |---|---|---|
-| Numbers | `i8 … i64`, `u8 … u64`, `f64` | Overflow follows decision 8 |
+| Numbers | `i8 … i64`, `u8 … u64`, `f64` | See section 7a |
 | Basics | `bool`, `str` | `str` is immutable UTF-8 |
 | List | `[]u8`, `[]Job` | Ordered, sliceable: `xs[..half]` |
 | Map | `map[str, i64]` | Key to value; see 7d |
-| Concurrency | `inbox[Job]`, `store[str, Page]` | See sections 6 and 8a |
+| Inbox | `inbox[Job]` | See section 6 |
 | Struct | `type Job { ... }` | Named fields, type first |
 | Union | `type Cmd = Stop \| Pause(duration d)` | One of several shapes |
 | Optional | `Page \| none` | There is no null |
@@ -480,11 +474,11 @@ port = parse_port(arg) catch (e) {
 - Every call that can fail must be `catch`ed or `?`ed. Otherwise it is a
   compile error.
 - `?` returns the error to the caller unchanged.
-- There is no exception unwinding and no `finally`. (`defer` may be added later.)
+- There are no exceptions and no `finally`.
 - **Crashes** (bugs, out of bounds, out of memory) are not errors. The
   subroutine dies, and its supervisor applies its restart policy.
 
-### Rules fixed by the milestone 2 tests
+### Details
 
 1. `catch` has two forms. `catch (e) { ... }` runs a block; when the value
    isn't `void`, the block must end with `return` (or, in a loop, `break` or
@@ -664,7 +658,7 @@ for name, age in more { io.out("$name $age") }
 | Where the data goes | What happens |
 |---|---|
 | Into a `spawn` block | Lent read-only (no copy) |
-| Through an inbox | Moved |
+| Through an inbox | Copied |
 | Result back to the parent | Copied into the parent |
 | Small values | Always copied |
 
@@ -674,36 +668,15 @@ for name, age in more { io.out("$name $age") }
 
 ## 8a. Shared data
 
-Data that many routines must read and write (caches, rate limits, dedupe sets):
+Routines can't write to the same memory. There are two ways to share data:
 
-1. **Read-only data** (config, lookup tables): a high-up parent lends it to
-   everyone. No extra feature needed.
-2. **Now: owner routine.** One routine owns the data; others send it requests
-   through an inbox and get copies back. Safe, but one routine serves all
-   requests, so it can become a bottleneck.
-3. **Later: built-in `store[K, V]`** in the standard library.
+- **Data that doesn't change** (settings, lookup tables): create it in a parent
+  and pass it to the routines it spawns. They read it without copying.
+- **Data that changes** (caches, counters, rate limits): let one routine own it.
+  The others send it requests through an inbox and get copies back. All requests
+  go through that one routine, so it can become the slowest part.
 
-```
-pages = store[str, Page](max: 10_000, ttl: 5m)
-
-match pages.get(req.path) {              # get returns Page | none
-    Page p -> return Response(200, p)
-    none   -> {
-        Page p = render(req.path)?
-        pages.set(req.path, p)
-        return Response(200, p)
-    }
-}
-counts.update("hits", rn(i64 n) -> n + 1) # atomic read-change-write
-```
-
-- A miss is `none`, not an error: a miss is normal.
-- `get` returns a copy and `set` stores a copy. No routine holds a pointer into
-  the store, so Decision 5 still holds.
-- `update` is atomic.
-- Internally sharded, one lock per shard; locks are never visible to user code.
-- Planned: `get_or_make(key, rn)` runs the maker once when several routines
-  miss the same key at the same time (request coalescing).
+A built-in `store[K, V]` for the second case is planned, but doesn't exist yet.
 
 ## 8b. Capabilities
 
@@ -1033,16 +1006,7 @@ rn double(i8 x, i8 y) <- i8 | error {
 
 ## Open questions
 
-1. ~~Reassignment vs declaration.~~ Settled: decision 7.
-2. ~~Integer overflow.~~ Settled: decision 8.
-3. ~~Shared caches.~~ Direction set: see "Shared data" below. `store` is
-   deferred until benchmarks show the owner routine is a bottleneck.
-4. ~~Selecting across inboxes.~~ Settled: decision 9.
-5. ~~Types.~~ Settled: decision 10. Interfaces deferred until real libraries
-   show what shape they need.
-6. ~~Capabilities.~~ Settled: decision 11. Still to design: the exact
-   pattern syntax for paths and hosts, and how capabilities pass through
-   inboxes and `store`.
-7. ~~Compiler target.~~ Settled: decision 12. Still to design: the runtime
-   scheduler (work-stealing across cores is the likely starting point).
-8. ~~`defer`.~~ Left out of v1. Add only if real programs need it.
+- `store[K, V]`: a map that many routines can read and write (see section 8a).
+- Interfaces: left out until real programs show what they need.
+- `defer`: left out unless real programs need it.
+- Starting very small subroutines is slow, about 17 microseconds each.

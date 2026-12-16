@@ -1,0 +1,22 @@
+import std.io
+import std.net
+import std.jobs
+
+rn size(str url) <- str uses net {
+    get = rn() -> net.fetch(url)
+    text = jobs.retry(3, 1s, get) catch (e) {
+        return "$url failed: $e"
+    }
+    return "$url: ${len(text)} bytes"
+}
+
+rn main {
+    urls = [
+        "https://github.com/",
+        "https://go.dev/",
+        "https://example.com/",
+    ]
+    for line in jobs.par_map_max(urls, 2, size) {
+        io.out(line)
+    }
+}

@@ -38,7 +38,10 @@ jobs:
         run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
 
       - name: Formatting
-        run: cargo run -q -- fmt --check examples src/std
+        run: cargo run -q -- fmt --check examples src/std site/snippets
+
+      - name: Website builds
+        run: python3 site/build.py "$PWD/target/debug/routine"
 
       - name: Language tests (all cores)
         run: cargo run --locked -- test

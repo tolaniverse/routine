@@ -2,7 +2,7 @@
 
 `routine lsp` is a language server: errors as you type (the compiler's own),
 colors, hover docs, completion, go to definition and a file outline. It works
-on single files, like the compiler does today.
+across files, also with changes you haven't saved yet.
 
 First install the `routine` command:
 
