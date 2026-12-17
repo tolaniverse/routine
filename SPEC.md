@@ -65,7 +65,8 @@ rn main {
 - `import shop.cart` is the file `shop/cart.rn`, or the folder `shop/cart/` with
   every file in it that starts with `mod cart`. Having both is an error, and so
   is `mod cart` in several files that aren't in a folder `cart/`. Paths start
-  from the main file's folder, in every file. There is no project file.
+  from the main file's folder, in every file. A project file is only needed
+  to use packages (section 2a).
 - Letter case must match exactly, on every system.
 - The main file can be split too: files next to it that say the same `mod` and
   have no `rn main` of their own belong to the program. So one folder can hold
@@ -97,6 +98,107 @@ needs what its `uses` line says.
 **Errors and crashes** name the file when it isn't the main one:
 `crash: overflow (shop/cart.rn line 47)`. `routine check` also accepts a file
 that belongs to a module, and then checks that module on its own.
+
+## 2a. Packages
+
+```
+# routine.mod
+package github.com/acme/billing
+
+need github.com/acme/shared            v1.4.2
+need gitlab.com/team/json-x            v0.3.0  as jsonx  uses net("api.team.io:443")
+need github.com/acme/platform/queue    v2.1.0
+need github.com/acme/tools             ../tools
+```
+
+```
+import shared.money     # money.rn in github.com/acme/shared
+import jsonx
+import queue
+```
+
+**Projects**
+
+- `routine.mod` makes its folder a project. A program belongs to the nearest
+  `routine.mod` in its folder or a folder above it. Without one, nothing
+  changes: there are no packages, and imports work as in section 2.
+- `routine init` writes `routine.mod`, `main.rn`, `tests/` and `.gitignore`. The
+  `package` line is taken from the git remote when there is one.
+- `package <path>` names this project, so other projects can need it.
+- `need <path> <version>` adds a package. `<version>` is a tag such as
+  `v1.4.2`, a full 40-character commit hash, or a folder (starting with `.` or
+  `/`) to use as it is, for working on two projects at once. Then come
+  `as <name>` and `uses ...`, both optional, in that order.
+- A path is `host/owner/repo`, optionally followed by a folder inside the repo:
+  `github.com/acme/platform/queue` is the folder `queue/` of
+  `github.com/acme/platform`. Any host reachable with git over https works:
+  `github.com`, `gitlab.com`, `bitbucket.org`, and self-hosted servers.
+- `#` starts a comment. Each `need` path appears once.
+
+**Names**
+
+- A package is imported by its name: the last part of its path, or the name
+  after `as`. Names must be valid identifiers (`json-x` needs `as`), must
+  differ from each other, from standard modules and from folders next to the
+  main file.
+- `import shared` is the module in the package's own folder (files that say
+  `mod shared` there). `import shared.money` is `money.rn` or `money/` in that
+  folder. Only `pub` names can be used, as with any module.
+- Inside a package, imports start from the package's folder, and its own
+  packages come from its own `routine.mod`. Files with `rn main` in a package
+  are its programs, not part of what others import. Its `tests/` folder is not
+  included.
+
+**Versions**
+
+- A version is a git tag `vMAJOR.MINOR.PATCH`. For a package in a folder of a
+  repo, the tag starts with the folder: `queue/v2.1.0`.
+- Every package is built once, at one version. When several packages need the
+  same one, the highest version that any of them asks for is used (the
+  lowest that satisfies all). Versions with different MAJOR numbers can't be
+  mixed: that is an error naming both packages that need it. Below `v1`, the
+  MINOR number counts as MAJOR: `v0.3.x` and `v0.4.x` can't be mixed.
+- `routine.lock` records, for each package, the version, the commit, and a
+  SHA-256 hash of its files. It is written by `routine add`, `remove`, `update`
+  and `fetch`, and by nothing else. Commit it.
+
+**Security**
+
+- A package may use only what its `need` line grants with `uses`, in the same
+  terms as section 8b. No `uses` means none: the package's routines must all be
+  pure, or only print. A routine in a package that declares more than its
+  grant is an error at that routine, naming the `need` line to change.
+- A package's own `need` lines can grant its packages no more than it was
+  granted itself. A package needed by several others gets what they grant it
+  together.
+- Every download is checked against the hash in `routine.lock`. A different
+  hash (a moved tag, changed files) stops the command and names the package.
+- Nothing in a package runs while it is fetched or built. Only `.rn` files,
+  `routine.mod`, and files whose names start with `LICENSE`, `COPYING` or
+  `README` are kept.
+- Packages are fetched with `git`, so private repos use your existing git
+  login (SSH keys, credential helpers). To use SSH instead of https, use git's
+  `url.<base>.insteadOf` setting. Routine stores no passwords or tokens.
+
+**Fetching and the cache**
+
+- `run`, `build`, `check`, `test` and the language server read packages from
+  the cache and never change `routine.lock`. A package missing from the cache is
+  downloaded at the commit in the lock. If `routine.mod` and `routine.lock`
+  disagree, they stop and say to run `routine fetch`.
+- The cache is shared by every project: `$ROUTINE_CACHE`, else
+  `$XDG_CACHE_HOME/routine`, else `~/.cache/routine`. Each package is stored
+  once per commit, read-only, and checked when stored.
+- Downloads run in parallel, one shallow fetch of one commit each, without
+  history.
+
+| Command | Does |
+|---|---|
+| `routine init [path]` | Starts a project |
+| `routine add <path>[@version]` | Adds a package, or changes its version. Without a version, the newest tag |
+| `routine remove <name>` | Removes a package |
+| `routine update [name]` | Moves packages to their newest version with the same MAJOR |
+| `routine fetch [--locked]` | Brings `routine.lock` in line with `routine.mod` and downloads what is missing. With `--locked`, fails instead of changing the lock (for CI) |
 
 ## 3. Routines
 
