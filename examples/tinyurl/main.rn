@@ -124,7 +124,7 @@ rn route(net.Conn c, net.Conn db, str method, str path, str body) <- void | erro
     }
     if method == "GET" and len(path) > 1 {
         match decode(path[1..]) {
-            none  -> {}
+            none   -> {}
             i64 id -> {
                 rows = pg.query(db, "select url from links where id = $id")?
                 if len(rows) == 1 {

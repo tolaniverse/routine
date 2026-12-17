@@ -47,7 +47,7 @@ pub rn query(net.Conn c, str sql) <- [][]str | error {
                 }
                 return rows
             }
-            _   -> {}
+            _ -> {}
         }
     }
 }
