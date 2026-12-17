@@ -1,4 +1,4 @@
-pub import std.io      # error: expected `rn` or `type` after `pub`, found `import`
+pub import std.io      # error: expected `rn`, `type` or `interface` after `pub`, found `import`
 
 rn main {
     io.out("x")
