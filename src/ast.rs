@@ -445,12 +445,24 @@ pub struct Program {
     pub problems: Vec<crate::compiler::Diagnostic>,
     /// A file has a syntax error, so only `problems` means anything.
     pub broken: bool,
+    /// Packages whose names inside the compiler aren't what their users call
+    /// them: (`util~`, `util`).
+    pub shown_as: Vec<(String, String)>,
 }
 
 impl Program {
     /// The text a line is in, and its number there.
     pub fn source(&self, line: usize) -> (&str, usize) {
         (self.files.get(line / FILE_LINES).map_or("", |f| f.text.as_str()), line % FILE_LINES)
+    }
+
+    /// A name or message as people should see it: `util~.money` -> `util.money`.
+    pub fn pretty(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for (key, name) in &self.shown_as {
+            out = out.replace(key.as_str(), name);
+        }
+        out
     }
 
     /// Turn program-wide lines into a file and a line in it.

@@ -1,0 +1,14 @@
+# expect-output:
+# mine: 5
+# pen: 2.50
+mod main
+
+import std.io
+import util
+import shared
+
+## The program's own `util` and the `util` that `shared` uses stay apart.
+rn main {
+    io.out(util.money(5))
+    io.out(shared.Item(name: "pen", cents: 250).label())
+}

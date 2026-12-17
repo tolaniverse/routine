@@ -177,7 +177,7 @@ fn add_update_remove() {
     files.sort();
     assert_eq!(files, ["LICENSE-MIT", "money/money.rn", "routine.mod", "shared.rn"]);
     assert_eq!(shared.key, "shared");
-    assert_eq!(p.packages[shared.deps["util"]].key, "util_pkg");
+    assert_eq!(p.packages[shared.deps["util"]].key, "util~");
 
     // Asking for a newer util than shared does wins; a different MAJOR can't mix.
     assert_eq!(w.add(&["example.test/acme/util@v0.1.1"]).unwrap(), ["  example.test/acme/util v0.1.0 -> v0.1.1"]);
@@ -279,8 +279,117 @@ fn starting_a_project() {
     std::fs::create_dir_all(&base).unwrap();
     sh(&base, &["init", "-q"]);
     sh(&base, &["remote", "add", "origin", "git@github.com:acme/billing.git"]);
-    assert_eq!(init(&base).unwrap(), ["routine.mod", "main.rn", "tests/sum.rn", ".gitignore"]);
+    assert_eq!(init(&base).unwrap(), ["created routine.mod", "created main.rn", "created tests/sum.rn", "created .gitignore"]);
     assert!(std::fs::read_to_string(base.join(MOD)).unwrap().starts_with("package github.com/acme/billing\n"));
     assert!(init(&base).unwrap_err().contains("already has a routine.mod"));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// From the review of packages: each of these got past the first version.
+#[test]
+fn no_file_lands_outside_the_package() {
+    let w = World::new("dots");
+    w.mod_file("");
+    w.publish("evil", "", &[("evil.rn", "mod evil\n")]);
+    let repo = w.base.join("remote/example.test/acme/evil");
+    // A tree with an entry named `..`, made by hand: git itself won't.
+    let blob = sh(&repo, &["hash-object", "-w", "evil.rn"]);
+    let mk = |input: &str| {
+        let mut c = Command::new("git").arg("-C").arg(&repo).args(["mktree", "--missing"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap().trim().to_string()
+    };
+    let inner = mk(&format!("100644 blob {blob}\tmain.rn\n"));
+    let top = mk(&format!("040000 tree {inner}\t..\n100644 blob {blob}\tevil.rn\n"));
+    let commit = sh(&repo, &["commit-tree", &top, "-m", "dots"]);
+    sh(&repo, &["tag", "v1.0.0", &commit]);
+    let e = w.add(&["example.test/acme/evil"]).unwrap_err();
+    assert!(e.contains("has a file named `../main.rn`, which Routine won't write"), "{e}");
+    assert!(!w.ctx.cache.join("pkg/example.test/acme/main.rn").exists());
+}
+
+#[test]
+fn packages_cant_grant_themselves() {
+    let w = World::new("self");
+    w.mod_file("");
+    w.publish("a", "v1.0.0", &[("a.rn", "mod a\n"), ("routine.mod", "need example.test/acme/b v1.0.0 uses proc\n")]);
+    w.publish("b", "v1.0.0", &[("b.rn", "mod b\n"), ("routine.mod", "need example.test/acme/a v1.0.0 uses proc\n")]);
+    let e = w.add(&["example.test/acme/a"]).unwrap_err();
+    assert!(e.contains("grants example.test/acme/b `proc`, but may only use nothing itself"), "{e}");
+    w.publish("c", "v1.0.0", &[("c.rn", "mod c\n"), ("routine.mod", "need example.test/acme/c v1.0.0 uses all\n")]);
+    let e = w.add(&["example.test/acme/c"]).unwrap_err();
+    assert!(e.contains("needs itself"), "{e}");
+    // Granted by the project, passed on: fine.
+    w.mod_file("need example.test/acme/a v1.0.0 uses proc\n");
+    sync(&w.ctx, &w.project, false).unwrap();
+    let p = open(&w.ctx, &w.project).unwrap();
+    assert!(p.packages.iter().all(|k| caps_to_string(&k.caps) == "proc"));
+}
+
+#[test]
+fn old_versions_need_nothing() {
+    let w = World::new("stale");
+    w.mod_file("");
+    w.publish("y", "v1.0.0", &[("y.rn", "mod y\n")]);
+    w.publish("y", "v2.0.0", &[]);
+    w.publish("x", "v1.1.0", &[("x.rn", "mod x\n"), ("routine.mod", "need example.test/acme/y v2.0.0\n")]);
+    w.publish("a", "v1.0.0", &[("a.rn", "mod a\n"), ("routine.mod", "need example.test/acme/x v1.1.0\n")]);
+    w.publish("a", "v1.1.0", &[("routine.mod", "")]);
+    w.publish("b", "v1.0.0", &[("b.rn", "mod b\n"), ("routine.mod", "need example.test/acme/a v1.1.0\n")]);
+    w.mod_file("need example.test/acme/a v1.0.0\nneed example.test/acme/b v1.0.0\nneed example.test/acme/y v1.0.0\n");
+    sync(&w.ctx, &w.project, false).unwrap();
+    let lock = w.read(LOCK);
+    assert!(!lock.contains("acme/x"), "{lock}");
+    assert!(lock.contains("acme/a v1.1.0"), "{lock}");
+}
+
+#[test]
+fn the_cache_is_checked_by_fetch() {
+    let w = World::new("cache");
+    w.mod_file("");
+    // Dotted names, fetched together.
+    for n in ["lib.a", "lib.b", "lib.c"] {
+        w.publish(n, "v1.0.0", &[(&format!("{n}.rn"), &format!("mod x\n# {n}\n"))]);
+    }
+    w.mod_file("need example.test/acme/lib.a v1.0.0 as a\nneed example.test/acme/lib.b v1.0.0 as b\nneed example.test/acme/lib.c v1.0.0 as c\n");
+    sync(&w.ctx, &w.project, false).unwrap();
+    let p = open(&w.ctx, &w.project).unwrap();
+    for k in &p.packages {
+        let name = k.path.rsplit('/').next().unwrap();
+        assert_eq!(walk(&k.dir), [format!("{name}.rn")]);
+    }
+    let f = p.packages[0].dir.join("lib.a.rn");
+    let tamper = || {
+        let mut perm = std::fs::metadata(&f).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(&f, perm).unwrap();
+        std::fs::write(&f, "mod x\n# changed\n").unwrap();
+    };
+    tamper();
+    let mut ctx = Ctx::new(w.ctx.cache.clone());
+    ctx.git_config = w.ctx.git_config.clone();
+    ctx.verify = true;
+    // fetch notices, and puts the real files back.
+    sync(&ctx, &w.project, true).unwrap();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "mod x\n# lib.a\n");
+    // Removing the lock line doesn't make it trust a changed copy either.
+    tamper();
+    let lock = w.read(LOCK);
+    std::fs::write(w.project.join(LOCK), lock.lines().filter(|l| !l.contains("lib.a")).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    sync(&ctx, &w.project, false).unwrap();
+    assert_eq!(w.read(LOCK), lock);
+}
+
+#[test]
+fn manifest_details() {
+    let dir = Path::new("/p");
+    let m = parse_manifest("\u{feff}need a.b/c/d v1.0.0\tuses\tnet\nneed a.b/c/e v1.0.0  as  e2   uses  env(\"HOME\")\n", dir).unwrap();
+    assert_eq!(caps_to_string(&m.needs[0].caps), "net");
+    assert_eq!(caps_to_string(&m.needs[1].caps), "env(\"HOME\")");
+    for bad in ["none", "true", "std"] {
+        assert!(parse_manifest(&format!("need a.b/c/d v1.0.0 as {bad}"), dir).is_err(), "{bad}");
+    }
+    assert!(!kept("queue/tests/a.rn"));
+    assert!(kept("queue/queue.rn"));
 }

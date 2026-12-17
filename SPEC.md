@@ -147,8 +147,8 @@ import queue
   any module.
 - Inside a package, imports start from the package's folder, and its own
   packages come from its own `routine.mod`. Files with `rn main` in a package
-  are its programs, not part of what others import. Its `tests/` folder is not
-  included.
+  are its programs, not part of what others import. Folders named `tests` are
+  not included.
 
 **Versions**
 
@@ -156,7 +156,8 @@ import queue
   repo, the tag starts with the folder: `queue/v2.1.0`.
 - Every package is built once, at one version. When several packages need the
   same one, the highest version that any of them asks for is used (the
-  lowest that satisfies all). Versions with different MAJOR numbers can't be
+  lowest that satisfies all). Only the versions that end up in the build
+  count: what an older version needed is forgotten. Versions with different MAJOR numbers can't be
   mixed: that is an error naming both packages that need it. Below `v1`, the
   MINOR number counts as MAJOR: `v0.3.x` and `v0.4.x` can't be mixed.
 - `routine.lock` records, for each package, the version, the commit, and a
@@ -170,13 +171,15 @@ import queue
   pure, or only print. A routine in a package that declares more than its
   grant is an error at that routine, naming the `need` line to change.
 - A package's own `need` lines can grant its packages no more than it was
-  granted itself. A package needed by several others gets what they grant it
+  granted itself, so grants only come from the project down. A package can't
+  need itself. A package needed by several others gets what they grant it
   together.
 - Every download is checked against the hash in `routine.lock`. A different
   hash (a moved tag, changed files) stops the command and names the package.
 - Nothing in a package runs while it is fetched or built. Only `.rn` files,
   `routine.mod`, and files whose names start with `LICENSE`, `COPYING` or
-  `README` are kept.
+  `README` are kept. A package with a file name that could point outside its
+  folder (`..`, `.git`), a file over 8 MB, or over 64 MB in all is refused.
 - Packages are fetched with `git`, so private repos use your existing git
   login (SSH keys, credential helpers). To use SSH instead of https, use git's
   `url.<base>.insteadOf` setting. Routine stores no passwords or tokens.
@@ -189,7 +192,9 @@ import queue
   disagree, they stop and say to run `routine fetch`.
 - The cache is shared by every project: `$ROUTINE_CACHE`, else
   `$XDG_CACHE_HOME/routine`, else `~/.cache/routine`. Each package is stored
-  once per commit, read-only, and checked when stored.
+  once per commit, read-only, and checked when stored. `routine add`,
+  `remove`, `update` and `fetch` check the stored files again, and fetch a
+  copy that was changed again.
 - Downloads run in parallel, one shallow fetch of one commit each, without
   history.
 

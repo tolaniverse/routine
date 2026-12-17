@@ -66,7 +66,7 @@ pub fn emit(prog: &Program) -> String {
     places.extend(prog.types.iter().filter(|d| d.line < STD_LINE).map(|d| (d.line, d.name.as_str())));
     places.sort();
     places.dedup_by_key(|p| p.0); // versions of a generic routine
-    let items: Vec<String> = places.iter().map(|(l, n)| format!("{{{l}, {}}}", c_quoted(shown(n)))).collect();
+    let items: Vec<String> = places.iter().map(|(l, n)| format!("{{{l}, {}}}", c_quoted(&prog.pretty(shown(n))))).collect();
     writeln!(c, "const rt_place rt_places[] = {{{}}};\nconst int rt_place_count = {};\n", items.join(", "), items.len()).unwrap();
     write!(c, "int main(int argc, char **argv) {{\n    rt_init(argc, argv);\n{main_call}    return 0;\n}}\n").unwrap();
     c

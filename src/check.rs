@@ -103,6 +103,9 @@ pub fn check(prog: &mut Program) -> Vec<Diagnostic> {
     diags.sort_by_key(|d| d.line);
     diags.dedup_by(|a, b| a.line == b.line && a.message == b.message);
     prog.locate(&mut diags);
+    for d in &mut diags {
+        d.message = prog.pretty(&d.message);
+    }
     diags
 }
 

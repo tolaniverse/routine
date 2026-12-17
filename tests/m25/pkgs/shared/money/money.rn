@@ -13,3 +13,7 @@ pub rn total([]i64 cents) <- str {
 pub rn split(i64 cents, i64 ways) <- i64 {
     return cents / ways
 }
+
+pub rn each(i64 cents, i64 ways) <- i64 {
+    return util.per(cents, ways)
+}

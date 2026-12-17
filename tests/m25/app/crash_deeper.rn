@@ -1,0 +1,11 @@
+# expect-crash: division by zero
+# expect-stderr: util.per           example.com/acme/util/util.rn line 11
+mod main
+
+import std.io
+import shared.money
+
+## `util` is a package that `shared` uses; the trace calls it what `shared` does.
+rn main {
+    io.out("${money.each(5, 0)}")
+}

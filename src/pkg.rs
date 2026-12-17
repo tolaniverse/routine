@@ -117,7 +117,20 @@ pub fn check_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The rest of `line` after its first `n` words.
+fn after_word(line: &str, n: usize) -> &str {
+    let mut rest = line.trim_start();
+    for _ in 0..n {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        rest = rest[end..].trim_start();
+    }
+    rest
+}
+
 fn is_name(s: &str) -> bool {
+    if ["none", "true", "false", "std"].contains(&s) {
+        return false;
+    }
     matches!(crate::lexer::lex(s).as_deref(), Ok([t, ..]) if t.tok == crate::lexer::Tok::Ident(s.to_string()))
 }
 
@@ -149,6 +162,7 @@ fn uncomment(line: &str) -> &str {
 
 pub fn parse_manifest(text: &str, dir: &Path) -> Result<Manifest, (usize, String)> {
     let mut m = Manifest { dir: dir.to_path_buf(), ..Default::default() };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (i, raw) in text.lines().enumerate() {
         let n = i + 1;
         let line = uncomment(raw).trim();
@@ -185,7 +199,7 @@ pub fn parse_manifest(text: &str, dir: &Path) -> Result<Manifest, (usize, String
                     None => {}
                     Some(&"uses") => {
                         // The rest of the line, spaces and all.
-                        let text = line.split_once(" uses ").map(|x| x.1.trim()).unwrap_or("");
+                        let text = after_word(line, 4 + at).trim();
                         if text.is_empty() {
                             return Err((n, "`uses` needs what the package may use, like `uses net(\"api.example.com:443\")`".into()));
                         }
@@ -287,6 +301,8 @@ pub struct Ctx {
     pub git_config: Vec<String>,
     /// Report what is downloaded.
     pub say: bool,
+    /// Hash cached packages again instead of trusting what was stored.
+    pub verify: bool,
     /// One download at a time per repo.
     pub busy: std::sync::Mutex<HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
 }
@@ -302,7 +318,7 @@ impl Ctx {
     }
 
     pub fn new(cache: PathBuf) -> Ctx {
-        Ctx { cache, git_config: Vec::new(), say: false, busy: Default::default() }
+        Ctx { cache, git_config: Vec::new(), say: false, verify: false, busy: Default::default() }
     }
 
     fn git(&self) -> Command {
@@ -329,8 +345,10 @@ impl Ctx {
             Ok(out.stdout)
         } else {
             let why = String::from_utf8_lossy(&out.stderr);
-            let why = why.lines().filter(|l| !l.trim().is_empty()).next_back().unwrap_or("git failed").trim().to_string();
-            Err(why.strip_prefix("fatal: ").unwrap_or(&why).to_string())
+            let lines: Vec<&str> = why.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            let first = lines.iter().find(|l| l.starts_with("fatal:") || l.starts_with("error:")).or(lines.last()).copied().unwrap_or("git failed");
+            let first = first.strip_prefix("fatal:").or_else(|| first.strip_prefix("error:")).unwrap_or(first).trim();
+            Err(first.trim_end_matches('.').to_string())
         }
     }
 
@@ -377,7 +395,7 @@ impl Ctx {
         }
         let url = Ctx::url(&parts[..3].join("/"));
         Err(format!(
-            "can't reach `{path}`: {}. If it's private, check that `git ls-remote {url}` works",
+            "can't reach `{path}` ({}). If it's private, check that `git ls-remote {url}` works",
             first.unwrap_or_default()
         ))
     }
@@ -393,10 +411,27 @@ impl Ctx {
         let dir = self.package_dir(&e.path, &e.commit);
         if let Some(hash) = std::fs::read_to_string(dir.join(".hash")).ok().filter(|_| dir.is_dir()) {
             let hash = hash.trim().to_string();
-            return match want {
-                Some(w) if w != hash => Err(changed(&e.path, &e.version)),
-                _ => Ok((dir, hash)),
-            };
+            // Package commands look at the files again: someone may have
+            // changed them. A changed copy is thrown away and fetched again.
+            let intact = !self.verify || hash_folder(&dir).is_ok_and(|h| h == hash);
+            if intact {
+                return match want {
+                    Some(w) if w != hash => Err(changed(&e.path, &e.version)),
+                    _ => Ok((dir, hash)),
+                };
+            }
+            {
+                let one = self.busy.lock().unwrap().entry(e.repo.clone()).or_default().clone();
+                let _held = one.lock().unwrap();
+                if self.say {
+                    eprintln!("the cached copy of {} {} was changed; fetching it again", e.path, e.version);
+                }
+                let aside = dir.with_file_name(format!(".old-{}", std::process::id()));
+                if dir.is_dir() {
+                    std::fs::rename(&dir, &aside).map_err(|err| format!("cannot replace {}: {err}", dir.display()))?;
+                    let _ = std::fs::remove_dir_all(&aside);
+                }
+            }
         }
         let repo_lock = self.busy.lock().unwrap().entry(e.repo.clone()).or_default().clone();
         let _one = repo_lock.lock().unwrap();
@@ -438,11 +473,18 @@ impl Ctx {
                     None => return Err(format!("can't fetch {} at {}: {why}", e.path, e.commit)),
                 }
                 if !have(&e.commit) {
-                    return Err(changed(&e.path, &e.version));
+                    return Err(format!(
+                        "{} has no commit {}, where routine.lock says {} {} is. The tag may have been moved, or routine.lock edited; \
+                         check the package before you trust it, then remove its line from routine.lock and run `routine fetch`",
+                        e.repo, e.commit, e.path, e.version
+                    ));
                 }
             }
         }
-        let files = self.files(&mirror, &e.commit, &e.sub)?;
+        if !have(&e.commit) {
+            return Err(format!("{} {} isn't a commit; its tag points at something else", e.path, e.version));
+        }
+        let files = self.files(&mirror, &e.commit, &e.sub).map_err(|why| format!("{} {}: {why}", e.path, e.version))?;
         if files.is_empty() && !e.sub.is_empty() {
             return Err(format!("`{}` has no folder `{}` at {}", e.repo, e.sub, e.version));
         }
@@ -450,7 +492,9 @@ impl Ctx {
         if want.is_some_and(|w| w != hash) {
             return Err(changed(&e.path, &e.version));
         }
-        let tmp = dir.with_extension(format!("tmp{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.with_file_name(format!(".tmp-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let write = || -> std::io::Result<()> {
             for (rel, bytes) in &files {
@@ -464,7 +508,10 @@ impl Ctx {
             std::fs::create_dir_all(&tmp)?;
             std::fs::write(tmp.join(".hash"), format!("{hash}\n"))
         };
-        write().map_err(|err| format!("cannot write {}: {err}", tmp.display()))?;
+        write().map_err(|err| {
+            let _ = std::fs::remove_dir_all(&tmp);
+            format!("cannot write {}: {err}", tmp.display())
+        })?;
         if std::fs::rename(&tmp, &dir).is_err() {
             let _ = std::fs::remove_dir_all(&tmp); // another process was first
         }
@@ -473,23 +520,42 @@ impl Ctx {
 
     /// The files of `sub` at `commit` that Routine keeps, by path inside `sub`.
     fn files(&self, mirror: &Path, commit: &str, sub: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
-        let mut args = vec!["ls-tree", "-r", "-z", commit];
+        let mut args = vec!["ls-tree", "-r", "-z", "-l", commit];
         if !sub.is_empty() {
             args.extend(["--", sub]);
         }
         let list = self.run(&args, Some(mirror), false)?;
-        let mut wanted = Vec::new();
+        let mut wanted: Vec<(String, String)> = Vec::new();
+        let mut total = 0;
         for entry in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
             let entry = String::from_utf8_lossy(entry);
             let Some((meta, path)) = entry.split_once('\t') else { continue };
-            let m: Vec<&str> = meta.split(' ').collect();
-            if m.len() != 3 || m[1] != "blob" || !(m[0] == "100644" || m[0] == "100755") {
+            let m: Vec<&str> = meta.split_whitespace().collect();
+            if m.len() != 4 || m[1] != "blob" || !(m[0] == "100644" || m[0] == "100755") {
                 continue; // links and submodules
             }
             let rel = if sub.is_empty() { path } else { path.strip_prefix(sub).and_then(|p| p.strip_prefix('/')).unwrap_or("") };
-            if !rel.is_empty() && kept(rel) {
-                wanted.push((rel.to_string(), m[2].to_string()));
+            if rel.is_empty() || !kept(rel) {
+                continue;
             }
+            // Only plain names: nothing may land outside the package's folder.
+            let odd = |part: &str| part.is_empty() || part == "." || part == ".." || part.eq_ignore_ascii_case(".git") || part.contains(['\\', ':', '\0']);
+            if rel.split('/').any(odd) {
+                return Err(format!("it has a file named `{rel}`, which Routine won't write"));
+            }
+            let size: u64 = m[3].parse().unwrap_or(u64::MAX);
+            total += size;
+            if size > MAX_FILE {
+                return Err(format!("`{rel}` is over {} MB, more than Routine accepts in a package", MAX_FILE >> 20));
+            }
+            if total > MAX_TOTAL {
+                return Err(format!("its files are over {} MB in all, more than Routine accepts in a package", MAX_TOTAL >> 20));
+            }
+            // Some systems ignore case in names, so `A.rn` and `a.rn` would be one file.
+            if wanted.iter().any(|(w, _)| w.eq_ignore_ascii_case(rel)) {
+                return Err(format!("it has two files named `{rel}` apart from letter case"));
+            }
+            wanted.push((rel.to_string(), m[2].to_string()));
         }
         let mut c = self.git();
         let mut child = c
@@ -532,12 +598,37 @@ fn changed(path: &str, v: &Version) -> String {
 /// Files Routine keeps from a package: code, its routine.mod, and licenses
 /// and readmes. Not its tests.
 fn kept(rel: &str) -> bool {
-    if rel.starts_with("tests/") {
+    if rel.split('/').rev().skip(1).any(|d| d == "tests") {
         return false;
     }
     let name = rel.rsplit('/').next().unwrap_or(rel);
     let upper = name.to_ascii_uppercase();
     name.ends_with(".rn") || rel == MOD || ["LICENSE", "LICENCE", "COPYING", "README"].iter().any(|p| upper.starts_with(p))
+}
+
+/// Limits on what a package may contain, in bytes.
+const MAX_FILE: u64 = 8 << 20;
+const MAX_TOTAL: u64 = 64 << 20;
+
+/// The hash of a package folder in the cache.
+fn hash_folder(dir: &Path) -> std::io::Result<String> {
+    fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            if e.file_type()?.is_dir() {
+                walk(&e.path(), &path, out)?;
+            } else if path != ".hash" {
+                out.push((path, std::fs::read(e.path())?));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, "", &mut files)?;
+    files.sort();
+    Ok(hash(&files))
 }
 
 fn hash(files: &[(String, Vec<u8>)]) -> String {
@@ -556,6 +647,8 @@ fn hash(files: &[(String, Vec<u8>)]) -> String {
 #[derive(Clone, Debug)]
 pub struct Package {
     pub path: String,
+    /// What the packages that need it call it.
+    pub name: String,
     /// The first part of the names of its modules inside the compiler.
     pub key: String,
     pub dir: PathBuf,
@@ -671,125 +764,150 @@ fn newest(tags: &[(String, String)], sub: &str, matching: Option<&dyn Fn(Semver)
         .max()
 }
 
-/// Pick a version of every package (SPEC 2a: the highest anyone asks for),
-/// download them, and work out their names and grants.
-fn resolve(ctx: &Ctx, root: &Manifest, lock: Vec<Locked>, mode: Mode) -> Result<(Project, Vec<Locked>), String> {
-    let r = Resolver { ctx, mode, lock, repos: Default::default() };
-    // path -> (version, who asked for it)
-    let mut chosen: BTreeMap<String, (Version, String)> = BTreeMap::new();
-    let mut got: HashMap<(String, Version), Got> = HashMap::new();
-    let mut todo: Vec<(Manifest, String)> = vec![(root.clone(), "this project".to_string())];
-    let mut seen: HashSet<(String, Version)> = HashSet::new();
-    let folder_first = |m: &Manifest, n: &Need| -> Version {
-        match &n.version {
-            Version::Folder(f) => Version::Folder(crate::load::canonical(&m.dir.join(f)).to_string_lossy().into_owned()),
-            v => v.clone(),
-        }
-    };
-    loop {
-        for (m, who) in std::mem::take(&mut todo) {
-            for n in &m.needs {
-                let v = folder_first(&m, n);
-                match chosen.get(&n.path) {
-                    None => {
-                        chosen.insert(n.path.clone(), (v, who.clone()));
+/// The version a `need` line asks for; folders become full paths.
+fn asked(m: &Manifest, n: &Need) -> Version {
+    match &n.version {
+        Version::Folder(f) => Version::Folder(crate::load::canonical(&m.dir.join(f)).to_string_lossy().into_owned()),
+        v => v.clone(),
+    }
+}
+
+type Chosen = BTreeMap<String, (Version, String)>;
+
+/// What `walk` found: versions, what to download, and a conflict.
+type Walked = (Chosen, Vec<(String, Version)>, Option<String>);
+
+/// One version of each package, starting from the project and following only
+/// the versions chosen, until that stops changing. Also what still has to be
+/// downloaded, and the first two versions that can't be mixed.
+fn walk(root: &Manifest, got: &HashMap<(String, Version), Got>) -> Result<Walked, String> {
+    let mut chosen = Chosen::new();
+    for _ in 0..200 {
+        let mut next = Chosen::new();
+        let mut conflict = None;
+        let mut missing = Vec::new();
+        let mut add = |n: &Need, v: Version, who: &str| match next.get(&n.path) {
+            None => {
+                next.insert(n.path.clone(), (v, who.to_string()));
+            }
+            Some((old, _)) if *old == v => {}
+            Some((Version::Folder(_), _)) if !matches!(v, Version::Folder(_)) => {} // a folder wins: someone is working on it
+            Some((old, other)) => {
+                let other = other.clone();
+                match (old, &v) {
+                    (Version::Tag(_), Version::Folder(_)) => {
+                        next.insert(n.path.clone(), (v, who.to_string()));
                     }
-                    Some((old, _)) if *old == v => {}
-                    Some((Version::Folder(_), _)) => {} // a folder wins: someone is working on it
-                    Some((old, other)) => match (old, &v) {
-                        (_, Version::Folder(_)) => {
-                            chosen.insert(n.path.clone(), (v, who.clone()));
+                    (Version::Tag(a), Version::Tag(b)) if a.line() == b.line() => {
+                        if b > a {
+                            next.insert(n.path.clone(), (v, who.to_string()));
                         }
-                        (Version::Tag(a), Version::Tag(b)) if a.line() == b.line() => {
-                            if b > a {
-                                chosen.insert(n.path.clone(), (v, who.clone()));
-                            }
+                    }
+                    (Version::Tag(a), Version::Tag(b)) => {
+                        conflict.get_or_insert(format!(
+                            "{} is needed at {a} by {other} and at {b} by {who}; versions {} and {} can't be mixed",
+                            n.path,
+                            a.line_name(),
+                            b.line_name()
+                        ));
+                        if b > a {
+                            next.insert(n.path.clone(), (v, who.to_string()));
                         }
-                        (Version::Tag(a), Version::Tag(b)) => {
-                            return Err(format!(
-                                "{} is needed at {} by {other} and at {} by {who}; versions {} and {} can't be mixed",
-                                n.path,
-                                a,
-                                b,
-                                a.line_name(),
-                                b.line_name()
-                            ));
-                        }
-                        _ => return Err(format!("{} is needed at {old} by {other} and at {v} by {who}; use one", n.path)),
-                    },
+                    }
+                    _ => {
+                        conflict.get_or_insert(format!("{} is needed at {old} by {other} and at {v} by {who}; use one", n.path));
+                    }
                 }
             }
+        };
+        for n in &root.needs {
+            if root.package.as_deref() == Some(n.path.as_str()) {
+                return Err(format!("{MOD} line {}: this project can't need itself", n.line));
+            }
+            add(n, asked(root, n), "this project");
         }
-        // Fetch what was newly chosen, all at once.
-        let new: Vec<(String, Version)> = chosen.iter().map(|(p, (v, _))| (p.clone(), v.clone())).filter(|k| !seen.contains(k)).collect();
-        if new.is_empty() {
-            break;
+        for (p, (v, _)) in &chosen {
+            match got.get(&(p.clone(), v.clone())) {
+                Some(g) => {
+                    for n in &g.manifest.needs {
+                        if n.path == *p {
+                            return Err(format!("{p} needs itself in its routine.mod"));
+                        }
+                        add(n, asked(&g.manifest, n), &format!("{p} {v}"));
+                    }
+                }
+                None => missing.push((p.clone(), v.clone())),
+            }
         }
-        let asked: HashMap<String, Manifest> = new
-            .iter()
-            .map(|(p, v)| {
-                // The manifest that asked for this version, for folder paths.
-                let m = if matches!(v, Version::Folder(_)) { Manifest { dir: PathBuf::from("/"), ..Default::default() } } else { root.clone() };
-                (p.clone(), m)
-            })
-            .collect();
+        if !missing.is_empty() || next == chosen {
+            return Ok((next, missing, conflict));
+        }
+        chosen = next;
+    }
+    Err("the versions that packages need keep changing; pick versions in routine.mod by hand".into())
+}
+
+/// Pick a version of every package (SPEC 2a: the highest anyone asks for,
+/// counting only the versions in the build), download them, and work out
+/// their names and grants.
+fn resolve(ctx: &Ctx, root: &Manifest, lock: Vec<Locked>, mode: Mode) -> Result<(Project, Vec<Locked>), String> {
+    let r = Resolver { ctx, mode, lock, repos: Default::default() };
+    let mut got: HashMap<(String, Version), Got> = HashMap::new();
+    let chosen = loop {
+        let (chosen, missing, conflict) = walk(root, &got)?;
+        if missing.is_empty() {
+            if let Some(e) = conflict {
+                return Err(e);
+            }
+            break chosen;
+        }
+        // Everything newly needed, all at once.
         let results: Vec<Result<Got, String>> = std::thread::scope(|s| {
-            let jobs: Vec<_> = new.iter().map(|(p, v)| s.spawn(|| r.get(p, v, &asked[p]))).collect();
+            let jobs: Vec<_> = missing.iter().map(|(p, v)| s.spawn(|| r.get(p, v, &Manifest::default()))).collect();
             jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err("a download stopped".into()))).collect()
         });
-        for ((p, v), res) in new.into_iter().zip(results) {
-            let g = res?;
-            seen.insert((p.clone(), v.clone()));
-            todo.push((g.manifest.clone(), format!("{p} {v}")));
-            got.insert((p, v), g);
+        for (k, res) in missing.into_iter().zip(results) {
+            got.insert(k, res?);
         }
-    }
+    };
+    let pick = |p: &str| &got[&(p.to_string(), chosen[p].0.clone())];
 
-    // Names inside the compiler: direct packages keep their names, others
-    // get one that nothing else has.
+    // Names inside the compiler: packages the project needs keep their names
+    // (load.rs makes sure no module of the program has them). Others get one
+    // that no Routine name can be.
     let paths: Vec<String> = chosen.keys().cloned().collect();
     let index: HashMap<&str, usize> = paths.iter().enumerate().map(|(i, p)| (p.as_str(), i)).collect();
-    let mut keys: Vec<Option<String>> = vec![None; paths.len()];
-    let mut taken: HashSet<String> = HashSet::new();
-    if let Ok(entries) = std::fs::read_dir(&root.dir) {
-        taken.extend(entries.flatten().map(|e| e.file_name().to_string_lossy().trim_end_matches(".rn").to_string()));
-    }
+    let mut keys: Vec<String> = vec![String::new(); paths.len()];
     for n in &root.needs {
-        let i = index[n.path.as_str()];
-        keys[i] = Some(n.name.clone());
-        taken.insert(n.name.clone());
+        keys[index[n.path.as_str()]] = n.name.clone();
     }
+    let mut taken: HashSet<String> = keys.iter().cloned().collect();
     for (i, p) in paths.iter().enumerate() {
-        if keys[i].is_none() {
+        if keys[i].is_empty() {
             let base = p.rsplit('/').next().unwrap().replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-            let mut k = format!("{base}_pkg");
+            let mut k = format!("{base}~");
             let mut n = 2;
             while taken.contains(&k) {
-                k = format!("{base}_pkg{n}");
+                k = format!("{base}~{n}");
                 n += 1;
             }
             taken.insert(k.clone());
-            keys[i] = Some(k);
+            keys[i] = k;
         }
     }
 
-    // Grants: a package gets what its users grant it together, and a user
-    // can't pass on more than it has. Only the chosen versions count.
-    let mut caps: Vec<Vec<Cap>> = vec![Vec::new(); paths.len()];
-    let mut granted_at: Vec<String> = vec![String::new(); paths.len()];
+    // Grants, from the project down: a `need` line counts only if whoever
+    // wrote it has what it grants. So a package can't grant itself, or
+    // another package, more than the project gave it.
     let all = vec![Cap { kind: CapKind::All, pattern: None }];
     let mut users: Vec<(&Manifest, Option<usize>)> = vec![(root, None)];
-    for (i, p) in paths.iter().enumerate() {
-        users.push((&got[&(p.clone(), chosen[p].0.clone())].manifest, Some(i)));
-    }
-    let file = |user: Option<usize>| match user {
-        None => MOD.to_string(),
-        Some(u) => format!("the routine.mod of {}", paths[u]),
-    };
+    users.extend(paths.iter().enumerate().map(|(i, p)| (&pick(p).manifest, Some(i))));
+    let mut caps: Vec<Vec<Cap>> = vec![Vec::new(); paths.len()];
     loop {
         let mut more = false;
-        for (m, _) in &users {
-            for n in &m.needs {
+        for (m, user) in &users {
+            let have = user.map_or(all.clone(), |u| caps[u].clone());
+            for n in m.needs.iter().filter(|n| caps_cover_all(&have, &n.caps)) {
                 let j = index[n.path.as_str()];
                 let wider = normalize_caps(caps[j].iter().chain(&n.caps).cloned().collect());
                 if wider != caps[j] {
@@ -802,14 +920,16 @@ fn resolve(ctx: &Ctx, root: &Manifest, lock: Vec<Locked>, mode: Mode) -> Result<
             break;
         }
     }
+    let file = |user: Option<usize>| match user {
+        None => MOD.to_string(),
+        Some(u) => format!("the routine.mod of {}", paths[u]),
+    };
+    let mut granted_at: Vec<String> = vec![String::new(); paths.len()];
     for (m, user) in &users {
-        let have = match user {
-            None => &all,
-            Some(u) => &caps[*u],
-        };
+        let have = user.map_or(all.clone(), |u| caps[u].clone());
         for n in &m.needs {
             let j = index[n.path.as_str()];
-            if !caps_cover_all(have, &n.caps) {
+            if !caps_cover_all(&have, &n.caps) {
                 return Err(format!(
                     "{} line {}: {} grants {} `{}`, but may only use {} itself",
                     file(*user),
@@ -817,7 +937,7 @@ fn resolve(ctx: &Ctx, root: &Manifest, lock: Vec<Locked>, mode: Mode) -> Result<
                     user.map_or("this project", |u| paths[u].as_str()),
                     n.path,
                     caps_to_string(&n.caps),
-                    if have.is_empty() { "nothing".to_string() } else { format!("`{}`", caps_to_string(have)) }
+                    if have.is_empty() { "nothing".to_string() } else { format!("`{}`", caps_to_string(&have)) }
                 ));
             }
             if granted_at[j].is_empty() || user.is_none() {
@@ -829,13 +949,13 @@ fn resolve(ctx: &Ctx, root: &Manifest, lock: Vec<Locked>, mode: Mode) -> Result<
     let mut packages = Vec::new();
     let mut lock = Vec::new();
     for (i, p) in paths.iter().enumerate() {
-        let v = chosen[p].0.clone();
-        let g = &got[&(p.clone(), v.clone())];
+        let g = pick(p);
         let deps = g.manifest.needs.iter().map(|n| (n.name.clone(), index[n.path.as_str()])).collect();
         lock.extend(g.lock.clone());
         packages.push(Package {
             path: p.clone(),
-            key: keys[i].clone().unwrap(),
+            name: users.iter().flat_map(|(m, _)| &m.needs).find(|n| n.path == *p).map_or_else(|| keys[i].clone(), |n| n.name.clone()),
+            key: keys[i].clone(),
             dir: g.dir.clone(),
             deps,
             caps: caps[i].clone(),
@@ -1048,7 +1168,7 @@ pub fn update(ctx: &Ctx, dir: &Path, only: Option<&str>) -> Result<Vec<String>, 
     change(ctx, &dir, |text| Ok(set_lines(text, |l| edits.iter().for_each(|(i, v)| l[*i] = with_version(&l[*i], v)))))
 }
 
-/// `routine init [folder]`: returns the files it made.
+/// `routine init [folder]`: returns what it did to which files.
 pub fn init(at: &Path) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(at).map_err(|e| format!("cannot make {}: {e}", at.display()))?;
     if at.join(MOD).exists() {
@@ -1071,7 +1191,7 @@ pub fn init(at: &Path) -> Result<Vec<String>, String> {
         }
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
         std::fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
-        made.push(name.to_string());
+        made.push(format!("created {name}"));
         Ok(())
     };
     write(MOD, &format!("{head}\n# Packages, like:\n# need github.com/owner/repo v1.0.0\n"))?;
@@ -1082,7 +1202,7 @@ pub fn init(at: &Path) -> Result<Vec<String>, String> {
     if !old.lines().any(|l| l.trim() == "build/" || l.trim() == "build") {
         let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
         std::fs::write(&ignore, format!("{old}{sep}build/\n")).map_err(|e| e.to_string())?;
-        made.push(".gitignore".into());
+        made.push(format!("{} .gitignore", if old.is_empty() { "created" } else { "updated" }));
     }
     Ok(made)
 }

@@ -1,0 +1,5 @@
+mod util
+
+pub rn money(i64 cents) <- str {
+    return "mine: $cents"
+}

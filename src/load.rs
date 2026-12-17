@@ -305,6 +305,9 @@ pub fn load_text(file: &Path, text: String, disk: &Disk) -> Program {
         Some((Ok(project), _)) => {
             l.scopes[0].deps = project.deps.iter().map(|(n, i)| (n.clone(), i + 1)).collect();
             for p in project.packages {
+                if p.key != p.name {
+                    l.prog.shown_as.push((p.key.clone(), p.name.clone()));
+                }
                 l.scopes.push(Scope {
                     root: p.dir.clone(),
                     prefix: p.key.clone(),
@@ -323,9 +326,11 @@ pub fn load_text(file: &Path, text: String, disk: &Disk) -> Program {
             });
             let (file, line, message) = at.unwrap_or((file, 0, e));
             l.prog.problems.push(Diagnostic { file: Some(file), line, message });
+            l.prog.broken = true; // imports of packages would only add noise
         }
         None => {}
     }
+    l.prog.shown_as.sort_by_key(|(k, _)| std::cmp::Reverse(k.len())); // `util~2` before `util~`
     l.queue.push((group, key, 0));
     while !l.queue.is_empty() {
         let (files, key, scope) = l.queue.remove(0);
@@ -514,6 +519,10 @@ impl Loader<'_> {
     }
 
     fn finish(mut self) -> Program {
+        if self.prog.broken {
+            self.prog.problems.retain(|d| d.file.is_some());
+            return self.prog;
+        }
         if !self.syntax.is_empty() {
             // Names from broken files are missing, so nothing else is reliable.
             self.prog.problems = self.syntax;

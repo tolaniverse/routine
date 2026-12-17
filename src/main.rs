@@ -79,9 +79,7 @@ fn start() -> ExitCode {
                 None => usage(),
             }
         }
-        Some("init") => packages(pkg::init(Path::new(args.get(1).map_or(".", String::as_str))).map(|made| {
-            made.iter().map(|m| format!("created {m}")).collect()
-        })),
+        Some("init") => packages(pkg::init(Path::new(args.get(1).map_or(".", String::as_str)))),
         Some("add") if args.len() > 1 => packages(pkg::here().and_then(|d| pkg::add(&ctx(), &d, &args[1..]))),
         Some("remove") if args.len() == 2 => packages(pkg::here().and_then(|d| pkg::remove(&ctx(), &d, &args[1]))),
         Some("update") if args.len() <= 2 => packages(pkg::here().and_then(|d| pkg::update(&ctx(), &d, args.get(1).map(String::as_str)))),
@@ -107,6 +105,7 @@ fn start() -> ExitCode {
 fn ctx() -> pkg::Ctx {
     let mut c = pkg::Ctx::from_env();
     c.say = true;
+    c.verify = true;
     c
 }
 

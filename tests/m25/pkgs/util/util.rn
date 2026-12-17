@@ -6,3 +6,7 @@ pub rn money(i64 cents) <- str {
     }
     return "${cents / 100}.${cents % 100}"
 }
+
+pub rn per(i64 cents, i64 ways) <- i64 {
+    return cents / ways
+}

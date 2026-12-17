@@ -238,7 +238,7 @@ pub fn expand(prog: &Program) -> Result<Program, Diagnostic> {
         line: 1,
         failed: None,
     };
-    let mut out = Program { files: prog.files.clone(), ..Program::default() };
+    let mut out = Program { files: prog.files.clone(), shown_as: prog.shown_as.clone(), ..Program::default() };
     for d in prog.types.iter().filter(|d| d.params.is_empty()) {
         let mut d = d.clone();
         x.type_decl(&mut d);
