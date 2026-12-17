@@ -419,6 +419,16 @@ pub struct SourceFile {
     /// Other modules it imports: `cart` -> (`shop.cart`, line).
     pub users: HashMap<String, (String, usize)>,
     pub text: String,
+    /// For a file of a package: what the package may use.
+    pub grant: Option<std::rc::Rc<Grant>>,
+}
+
+/// What a package may use, and where that's written (SPEC 2a).
+#[derive(Debug)]
+pub struct Grant {
+    pub path: String,
+    pub caps: Vec<Cap>,
+    pub at: String,
 }
 
 /// A whole program, or a module on its own. The first file is the one asked for.
@@ -446,6 +456,9 @@ impl Program {
     /// Turn program-wide lines into a file and a line in it.
     pub fn locate(&self, diags: &mut [crate::compiler::Diagnostic]) {
         for d in diags {
+            if d.file.is_some() {
+                continue; // routine.mod
+            }
             let file = d.line / FILE_LINES;
             d.file = (file > 0).then(|| self.files.get(file).map(|f| f.path.clone())).flatten();
             d.line %= FILE_LINES;

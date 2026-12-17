@@ -1,0 +1,10 @@
+# expect-crash: division by zero
+# expect-stderr: example.com/acme/shared/money/money.rn line 14
+mod main
+
+import std.io
+import shared.money
+
+rn main {
+    io.out("${money.split(5, 0)}")
+}

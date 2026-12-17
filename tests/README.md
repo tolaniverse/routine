@@ -63,6 +63,15 @@ with `io.in()`. Without one there's nothing to read.
 `expect-exit` checks the exit code (default 0); `expect-stderr` checks that
 stderr contains the text.
 
+**It must not compile, because of another file.** When the error is in a
+package's file or in `routine.mod`, a header line:
+
+```
+# expect-error: may use nothing
+```
+
+The compiler must fail with an error, anywhere, that contains the text.
+
 ## Folders
 
 | Folder | Milestone |
@@ -90,6 +99,7 @@ stderr contains the text.
 | `m22/` | Traces |
 | `m23/` | Reading stdin |
 | `m24/` | Interfaces, and routines that share a name |
+| `m25/` | Packages: routine.mod, names, grants (git fetching is tested in src/pkg/tests.rs) |
 | `net/` | `net.fetch` against a local server; run `tests/net/run.sh` (needs python3, openssl, internet) |
 
 When you find a bug, add a test file for it before it gets fixed.

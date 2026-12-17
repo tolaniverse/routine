@@ -14,6 +14,7 @@
 use crate::ast::*;
 use crate::check::STD_MODULES;
 use crate::compiler::Diagnostic;
+use crate::ast::Grant;
 use crate::lexer::{self, Kw, Tok, Token};
 use crate::parser::{self, Names};
 use std::cell::RefCell;
@@ -193,12 +194,26 @@ pub fn imports(toks: &[Token]) -> Vec<(Vec<String>, usize)> {
     out
 }
 
+/// Where imports start, and which packages they can name: the program's own
+/// (scope 0), or a package's (SPEC 2a).
+struct Scope {
+    root: PathBuf,
+    /// The start of its modules' names; empty for the program's own.
+    prefix: String,
+    /// How its files are named in messages: `github.com/acme/shared/`.
+    shown: String,
+    /// Package name -> scope.
+    deps: HashMap<String, usize>,
+    grant: Option<Rc<Grant>>,
+}
+
 struct Loader<'a> {
     disk: &'a Disk<'a>,
     root: PathBuf,
+    scopes: Vec<Scope>,
     /// Modules by where they are (a file or a folder) -> full name.
     modules: HashMap<PathBuf, String>,
-    queue: Vec<(Vec<Found>, String)>,
+    queue: Vec<(Vec<Found>, String, usize)>,
     syntax: Vec<Diagnostic>,
     prog: Program,
 }
@@ -215,9 +230,11 @@ pub fn load_text(file: &Path, text: String, disk: &Disk) -> Program {
     let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
     let (name, main) = header(&text);
     let full = canonical(file);
+    let project = crate::pkg::find_project(&dir).map(|p| (crate::pkg::open(&crate::pkg::Ctx::from_env(), &p), p));
     let mut l = Loader {
         disk,
         root: dir.clone(),
+        scopes: Vec::new(),
         modules: HashMap::new(),
         queue: Vec::new(),
         syntax: Vec::new(),
@@ -246,12 +263,16 @@ pub fn load_text(file: &Path, text: String, disk: &Disk) -> Program {
                 others.clear();
             }
             let place = if in_folder { full_dir.clone() } else { full.clone() };
+            let packages: HashSet<String> = match &project {
+                Some((Ok(p), _)) => p.deps.keys().cloned().collect(),
+                _ => HashSet::new(),
+            };
             let wanted: Vec<PathBuf> = group
                 .iter()
                 .chain(&others)
                 .filter_map(|f| lexer::lex(&f.text).ok())
                 .flat_map(|t| imports(&t))
-                .filter(|(p, _)| p[0] != "std")
+                .filter(|(p, _)| p[0] != "std" && !packages.contains(&p[0]))
                 .map(|(p, _)| p.iter().collect())
                 .collect();
             let has = |d: &Path| wanted.iter().all(|w| disk.spelled(d, &w.with_extension("rn")) || disk.spelled(d, w));
@@ -279,23 +300,51 @@ pub fn load_text(file: &Path, text: String, disk: &Disk) -> Program {
             l.modules.insert(canonical(&f.path), String::new());
         }
     }
-    l.queue.push((group, key));
+    l.scopes.push(Scope { root: l.root.clone(), prefix: String::new(), shown: String::new(), deps: HashMap::new(), grant: None });
+    match project {
+        Some((Ok(project), _)) => {
+            l.scopes[0].deps = project.deps.iter().map(|(n, i)| (n.clone(), i + 1)).collect();
+            for p in project.packages {
+                l.scopes.push(Scope {
+                    root: p.dir.clone(),
+                    prefix: p.key.clone(),
+                    shown: format!("{}/", p.path),
+                    deps: p.deps.iter().map(|(n, i)| (n.clone(), i + 1)).collect(),
+                    grant: Some(Rc::new(Grant { path: p.path, caps: p.caps, at: p.granted_at })),
+                });
+            }
+        }
+        Some((Err(e), dir)) => {
+            // `.../routine.mod line 3: ...` points at the line itself.
+            let file = dir.join(crate::pkg::MOD);
+            let at = e.split_once(": ").and_then(|(head, rest)| {
+                let (f, n) = head.rsplit_once(" line ")?;
+                Some((PathBuf::from(f), n.parse().ok()?, rest.to_string()))
+            });
+            let (file, line, message) = at.unwrap_or((file, 0, e));
+            l.prog.problems.push(Diagnostic { file: Some(file), line, message });
+        }
+        None => {}
+    }
+    l.queue.push((group, key, 0));
     while !l.queue.is_empty() {
-        let (files, key) = l.queue.remove(0);
+        let (files, key, scope) = l.queue.remove(0);
         for f in files {
-            l.add(f, &key);
+            l.add(f, &key, scope);
         }
     }
     l.finish()
 }
 
 impl Loader<'_> {
-    fn add(&mut self, f: Found, key: &str) {
+    fn add(&mut self, f: Found, key: &str, scope: usize) {
         let index = self.prog.files.len();
         let base = index * FILE_LINES;
-        let name = f.path.strip_prefix(&self.root).unwrap_or(&f.path).to_string_lossy().into_owned();
+        let sc = &self.scopes[scope];
+        let name = format!("{}{}", sc.shown, f.path.strip_prefix(&sc.root).unwrap_or(&f.path).to_string_lossy());
+        let grant = sc.grant.clone();
         let mut file =
-            SourceFile { path: f.path, name, module: key.to_string(), std: HashSet::new(), users: HashMap::new(), text: f.text };
+            SourceFile { path: f.path, name, module: key.to_string(), std: HashSet::new(), users: HashMap::new(), text: f.text, grant };
         let toks = if index >= MAX_FILES || file.text.lines().count() >= FILE_LINES {
             Err(Diagnostic::new(base + 1, "the program has too many files, or a file has too many lines"))
         } else {
@@ -310,7 +359,7 @@ impl Loader<'_> {
             }
         };
         for (path, line) in imports(&toks) {
-            if let Err(why) = self.import(&path, line, &mut file) {
+            if let Err(why) = self.import(&path, line, &mut file, scope) {
                 self.prog.problems.push(Diagnostic::new(line, why));
             }
         }
@@ -326,7 +375,7 @@ impl Loader<'_> {
         self.prog.files.push(file);
     }
 
-    fn import(&mut self, path: &[String], line: usize, file: &mut SourceFile) -> Result<(), String> {
+    fn import(&mut self, path: &[String], line: usize, file: &mut SourceFile, scope: usize) -> Result<(), String> {
         let full = path.join(".");
         let short = path.last().expect("not empty").clone();
         let clash = || format!("two imports are both called `{short}`");
@@ -336,7 +385,7 @@ impl Loader<'_> {
             }
             let path = PathBuf::from(format!("std/{short}.rn"));
             if self.modules.insert(PathBuf::from(format!("<{full}>")), full.clone()).is_none() {
-                self.queue.push((vec![Found { path, text: text.to_string(), main: false }], full.clone()));
+                self.queue.push((vec![Found { path, text: text.to_string(), main: false }], full.clone(), 0));
             }
             file.users.insert(short, (full, line));
             return Ok(());
@@ -354,16 +403,35 @@ impl Loader<'_> {
         if STD_MODULES.iter().any(|(_, s)| *s == full) {
             return Err(format!("`{full}` is the name of a standard module; write `import std.{full}`, or rename yours"));
         }
-        let rel: PathBuf = path.iter().collect();
-        let dir = self.root.join(&rel);
-        let single = self.root.join(rel.with_extension("rn"));
-        let is_file = !single.is_dir() && self.disk.spelled(&self.root, &rel.with_extension("rn"));
+        // A package, or a module of this scope.
+        let (root, rel, key_full, inner) = match self.scopes[scope].deps.get(&path[0]) {
+            Some(&p) => {
+                let here = &self.scopes[scope].root;
+                if scope == 0 && (self.disk.spelled(here, Path::new(&path[0])) || self.disk.spelled(here, &PathBuf::from(format!("{}.rn", path[0])))) {
+                    return Err(format!("`{}` is a package in routine.mod and also a module here; rename one, or give the package a name with `as`", path[0]));
+                }
+                let sc = &self.scopes[p];
+                let rel: PathBuf = path[1..].iter().collect();
+                if rel.as_os_str().is_empty() {
+                    return self.package_module(p, &short, line, file);
+                }
+                (sc.root.clone(), rel, format!("{}.{}", sc.prefix, path[1..].join(".")), p)
+            }
+            None => {
+                let sc = &self.scopes[scope];
+                let key = if sc.prefix.is_empty() { full.clone() } else { format!("{}.{full}", sc.prefix) };
+                (sc.root.clone(), path.iter().collect(), key, scope)
+            }
+        };
+        let dir = root.join(&rel);
+        let single = root.join(rel.with_extension("rn"));
+        let is_file = !single.is_dir() && self.disk.spelled(&root, &rel.with_extension("rn"));
         let text = match is_file.then(|| self.disk.read(&single)) {
             Some(Err(e)) => return Err(format!("cannot read `{}.rn`: {}", rel.display(), e.why)),
             Some(Ok(s)) => Some(s),
             None => None,
         };
-        let is_dir = self.disk.spelled(&self.root, &rel);
+        let is_dir = self.disk.spelled(&root, &rel);
         let (folder, bad) = if is_dir { self.disk.files_of(&dir, &short) } else { Default::default() };
         if let Some(bad) = bad.into_iter().next() {
             return Err(bad);
@@ -392,15 +460,56 @@ impl Loader<'_> {
         let key = match self.modules.get(&place) {
             Some(k) => k.clone(),
             None => {
-                self.modules.insert(place, full.clone());
-                self.queue.push((files, full.clone()));
-                full
+                self.modules.insert(place, key_full.clone());
+                self.queue.push((files, key_full.clone(), inner));
+                key_full
             }
         };
         if file.std.contains(&short) || file.users.get(&short).is_some_and(|u| u.0 != key) {
             return Err(clash());
         }
         file.users.insert(short, (key, line));
+        Ok(())
+    }
+
+    /// `import shared`: the files in the package's own folder with a `mod`
+    /// line, except its programs.
+    fn package_module(&mut self, p: usize, short: &str, line: usize, file: &mut SourceFile) -> Result<(), String> {
+        let sc = &self.scopes[p];
+        let (dir, key) = (sc.root.clone(), sc.prefix.clone());
+        let what = sc.shown.trim_end_matches('/').to_string();
+        let place = canonical(&dir);
+        if !self.modules.contains_key(&place) {
+            let mut files = Vec::new();
+            let mut names = Vec::new();
+            for n in self.disk.entries(&dir).iter() {
+                let path = dir.join(n);
+                if path.extension().is_none_or(|e| e != "rn") || path.is_dir() {
+                    continue;
+                }
+                match self.disk.read(&path) {
+                    Ok(s) if s.module.is_some() && !s.main => {
+                        names.push(s.module.clone().unwrap());
+                        files.push(Found { path, text: s.text.clone(), main: false });
+                    }
+                    Ok(_) => {}
+                    Err(e) => return Err(format!("cannot read `{}`: {}", path.display(), e.why)),
+                }
+            }
+            names.sort();
+            names.dedup();
+            match names.len() {
+                0 => return Err(format!("{what} has no module in its own folder; import one of its modules, like `{short}.<module>`")),
+                1 => {}
+                _ => return Err(format!("the files in {what}'s folder say different `mod` names ({}); they must be one module", names.join(", "))),
+            }
+            self.modules.insert(place, key.clone());
+            self.queue.push((files, key.clone(), p));
+        }
+        if file.std.contains(short) || file.users.get(short).is_some_and(|u| u.0 != key) {
+            return Err(format!("two imports are both called `{short}`"));
+        }
+        file.users.insert(short.to_string(), (key, line));
         Ok(())
     }
 

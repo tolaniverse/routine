@@ -1,0 +1,12 @@
+mod jsonx
+
+import wire
+
+pub rn quote(str s) <- str {
+    return "\"$s\""
+}
+
+## May use the network, as routine.mod allows.
+pub rn post(str body) <- str | error uses net("api.team.io:443") {
+    return wire.send(body)?
+}

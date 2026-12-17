@@ -27,6 +27,9 @@ impl Diagnostic {
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(file) = &self.file {
+            if self.line == 0 {
+                return write!(f, "{}: {}", file.display(), self.message);
+            }
             write!(f, "{} ", file.display())?;
         }
         write!(f, "line {}: {}", self.line, self.message)

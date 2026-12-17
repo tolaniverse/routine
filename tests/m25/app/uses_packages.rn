@@ -1,0 +1,19 @@
+# expect-output:
+# pen: 2.50
+# 3.05
+# 2
+# "hi"
+mod main
+
+import std.io
+import shared
+import shared.money
+import jsonx
+
+rn main {
+    pen = shared.Item(name: "pen", cents: 250)
+    io.out(pen.label())
+    io.out(money.total([250, 55]))
+    io.out("${money.split(5, 2)}")
+    io.out(jsonx.quote("hi"))
+}

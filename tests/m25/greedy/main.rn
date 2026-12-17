@@ -1,0 +1,7 @@
+# expect-error: example.com/team/json-x grants example.com/team/wire `net("api.team.io:443")`, but may only use nothing itself
+mod main
+
+import jsonx
+
+rn main {
+}

@@ -68,6 +68,11 @@ routine run hello.rn
 | `routine test` | Runs your tests |
 | `routine doc file.rn` | Prints documentation made from the code |
 | `routine lsp` | The language server. Your editor starts it |
+| `routine init` | Starts a project with a `routine.mod` |
+| `routine add github.com/acme/shared` | Adds a package |
+| `routine remove shared` | Removes a package |
+| `routine update` | Moves packages to their newest version with the same MAJOR |
+| `routine fetch` | Updates `routine.lock` and downloads packages |
 | `routine --version`, `routine --help` | The version, and a list of commands |
 
 ### `routine run`
@@ -153,6 +158,39 @@ It prints Markdown with every routine, its `##` comments, what it can access, an
 what it starts with `spawn`. With `--run`, it also runs the program and adds how
 long each routine took and how much memory it used.
 
+### Packages
+
+```
+routine init                                  # routine.mod, main.rn, tests/
+routine add github.com/acme/shared            # the newest version
+routine add gitlab.com/team/json-x@v0.3 as jsonx
+routine add git.acme.internal/platform/queue@main
+routine update                                # newer versions, same MAJOR
+routine fetch --locked                        # in CI: fail if routine.lock is out of date
+```
+
+A package is a git repo, or a folder in one, on GitHub, GitLab, Bitbucket or
+any server git can reach over https. Versions are git tags like `v1.4.2`. Your
+code imports a package by its name: `import shared.money`.
+
+`routine.mod` lists the packages; `routine.lock` records the exact commit and a
+hash of the files of each, so everyone builds the same code. Commit both.
+
+A package gets no permissions unless you grant them in `routine.mod`:
+
+```
+need github.com/acme/shared   v1.4.2
+need gitlab.com/team/json-x   v0.3.0  as jsonx  uses net("api.team.io:443")
+```
+
+If an update to `shared` starts using the network, the build stops and names the
+routine. Nothing in a package runs while it's downloaded. Private repos work with
+your usual git login.
+
+Packages are kept in `~/.cache/routine`, once for all your projects. Builds read
+them from there and don't go online unless a package is missing. See
+[section 2a of the spec](SPEC.md#2a-packages) for all the rules.
+
 ## Editors
 
 Colors, errors as you type, hover and completion for Neovim, VS Code and any
@@ -163,6 +201,7 @@ other LSP editor, and compiler feedback for OpenCode's agent: see [editors/READM
 | Variable | Effect |
 |---|---|
 | `ROUTINE_CC=clang` | The C compiler to use (default `cc`) |
+| `ROUTINE_CACHE=dir` | Where packages are kept (default `~/.cache/routine`) |
 | `ROUTINE_THREADS=N` | Threads to use (default: one per core) |
 | `ROUTINE_DEBUG=1` | Report every subroutine as it ends |
 | `ROUTINE_PROFILE=file` | Write per-routine time and memory to `file` at exit |
@@ -217,6 +256,7 @@ what works; [tests/README.md](tests/README.md) explains the tests.
 | 22 | Traces: the calls that led to an error or a crash | Done (12 tests) |
 | 23 | `io.in`: reading stdin | Done (3 tests) |
 | 24 | Interfaces, and routines that share a name | Done (11 tests) |
+| 25 | Packages: `routine init`, `add`, `remove`, `update`, `fetch`; routine.lock; grants | Done (10 tests, and 7 for fetching) |
 
 ## Working on the compiler
 

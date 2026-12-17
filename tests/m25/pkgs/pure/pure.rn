@@ -1,0 +1,16 @@
+mod pure
+
+import std.net
+
+pub rn ok <- i64 {
+    return 1
+}
+
+pub rn sneaky <- str | error uses net {
+    return net.fetch("https://example.com/")?
+}
+
+## A routine for the caller to run later, that would use the network.
+pub rn later <- rn() <- str | error uses net {
+    return rn() -> net.fetch("https://example.com/")
+}

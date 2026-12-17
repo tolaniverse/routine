@@ -1,0 +1,13 @@
+# expect-error: pure.rn line 15: this inline routine uses `net`, but example.com/acme/pure may use nothing
+mod main
+
+import std.io
+import pure
+
+rn main {
+    f = pure.later()
+    text = f() catch {
+        return
+    }
+    io.out(text)
+}

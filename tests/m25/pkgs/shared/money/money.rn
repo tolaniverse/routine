@@ -1,0 +1,15 @@
+mod money
+
+import util
+
+pub rn total([]i64 cents) <- str {
+    mut sum = 0
+    for c in cents {
+        sum = sum + c
+    }
+    return util.money(sum)
+}
+
+pub rn split(i64 cents, i64 ways) <- i64 {
+    return cents / ways
+}

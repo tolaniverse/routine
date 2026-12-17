@@ -1,0 +1,6 @@
+mod main
+
+import tools  # error: is a package in routine.mod and also a module here
+
+rn main {
+}

@@ -141,9 +141,10 @@ import queue
   after `as`. Names must be valid identifiers (`json-x` needs `as`), must
   differ from each other, from standard modules and from folders next to the
   main file.
-- `import shared` is the module in the package's own folder (files that say
-  `mod shared` there). `import shared.money` is `money.rn` or `money/` in that
-  folder. Only `pub` names can be used, as with any module.
+- `import shared` is the module in the package's own folder: the files there
+  with a `mod` line, which must all say the same name. `import shared.money` is
+  `money.rn` or `money/` in that folder. Only `pub` names can be used, as with
+  any module.
 - Inside a package, imports start from the package's folder, and its own
   packages come from its own `routine.mod`. Files with `rn main` in a package
   are its programs, not part of what others import. Its `tests/` folder is not

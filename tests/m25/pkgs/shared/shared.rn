@@ -1,0 +1,16 @@
+mod shared
+
+import util
+
+pub type Item {
+    str name
+    i64 cents
+}
+
+pub rn label(Item i) <- str {
+    return "${i.name}: ${util.money(i.cents)}"
+}
+
+rn hidden <- str {
+    return "hidden"
+}

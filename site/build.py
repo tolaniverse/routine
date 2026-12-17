@@ -266,6 +266,7 @@ GROUPS = [
     ("Language", [
         ("basics", "Comments, strings, keywords", "1", None),
         ("modules", "Modules", "2", None),
+        ("packages", "Packages", "2a", None),
         ("routines", "Routines", "3", None),
         ("closures", "Inline routines", "3a", None),
         ("spawn", "Subroutines and spawn", "4", None),

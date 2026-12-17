@@ -96,6 +96,7 @@
 <li><a href="docs/std-json.html">std.json</a>: reads JSON into your own types</li>
 <li><a href="docs/editors.html">Editor support</a>: Neovim, VS Code and other editors with a language server</li>
 <li><a href="docs/fmt.html">routine fmt</a>: formats your code</li>
+<li><a href="docs/packages.html">Packages</a>: from GitHub, GitLab, Bitbucket or your own git server, locked by hash, with no permissions unless you grant them</li>
 </ul>
 </div>
 <pre class="code solo" tabindex="0"><code>{{pages}}</code></pre>
@@ -103,13 +104,14 @@
 
 <section class="wide half start">
 <div><h2>Before you use it</h2>
-<p>Routine is new, and updates can still break your programs. There are no third-party packages.</p>
+<p>Routine is new, and updates can still break your programs.</p>
 <p>It runs on macOS and Linux. You need Rust {{rust}} or newer to install it, and a C compiler to build programs.</p>
 <p><a class="button" href="docs/hello.html">Write your first program</a></p><p><a href="docs/commands.html">All commands</a></p></div>
 <pre class="code solo" tabindex="0"><code><span class="c">$</span> cargo install routine-lang
 <span class="c">$</span> routine run hello.rn      <span class="c"># compile and run</span>
 <span class="c">$</span> routine check hello.rn    <span class="c"># only report errors</span>
 <span class="c">$</span> routine fmt               <span class="c"># format your code</span>
+<span class="c">$</span> routine add github.com/acme/shared  <span class="c"># add a package</span>
 <span class="c">$</span> routine doc hello.rn      <span class="c"># make documentation</span></code></pre>
 </section>
 </main>

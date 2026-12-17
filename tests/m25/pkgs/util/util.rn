@@ -1,0 +1,8 @@
+mod util
+
+pub rn money(i64 cents) <- str {
+    if cents % 100 < 10 {
+        return "${cents / 100}.0${cents % 100}"
+    }
+    return "${cents / 100}.${cents % 100}"
+}

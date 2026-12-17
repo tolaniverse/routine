@@ -1,0 +1,11 @@
+mod main
+
+import jsonx
+
+rn quiet <- str | error {
+    return jsonx.post("{}")?  # error: net
+}
+
+rn main {
+    quiet() catch {}
+}

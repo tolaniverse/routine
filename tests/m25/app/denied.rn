@@ -1,0 +1,9 @@
+# expect-error: `sneaky` uses `net`, but example.com/acme/pure may use nothing; to allow it, add `uses net` to its `need` line (routine.mod line 6)
+mod main
+
+import std.io
+import pure
+
+rn main {
+    io.out("${pure.ok()}")
+}

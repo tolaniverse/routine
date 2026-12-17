@@ -1,0 +1,7 @@
+mod wire
+
+import std.net
+
+pub rn send(str body) <- str | error uses net("api.team.io:443") {
+    return net.fetch("https://api.team.io/in")?
+}

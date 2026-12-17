@@ -1,0 +1,6 @@
+mod main
+
+import util  # error: unknown module `util`
+
+rn main {
+}

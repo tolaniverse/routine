@@ -23,6 +23,9 @@ struct Expect {
     stderr: Option<String>,
     /// `# stdin:` block: what the program can read. Nothing by default.
     stdin: String,
+    /// `# expect-error: text`: it must not compile, and an error anywhere
+    /// (another file, routine.mod) must contain this.
+    error: Option<String>,
 }
 
 fn parse_expect(source: &str) -> Expect {
@@ -54,6 +57,9 @@ fn parse_expect(source: &str) -> Expect {
         }
         if let Some(kind) = line.strip_prefix("# expect-crash:") {
             expect.crash = Some(kind.trim().to_string());
+        }
+        if let Some(text) = line.strip_prefix("# expect-error:") {
+            expect.error = Some(text.trim().to_string());
         }
         if let Some(code) = line.strip_prefix("# expect-exit:") {
             expect.exit = code.trim().parse().ok();
@@ -90,10 +96,23 @@ fn run_one(file: &Path, out_dir: &Path) -> Outcome {
         && expect.errors.is_empty()
         && expect.exit.is_none()
         && expect.stderr.is_none()
+        && expect.error.is_none()
     {
         return Outcome::Fail(
             "test has no expectations (expect-output, expect-crash, or # error:)".into(),
         );
+    }
+
+    if let Some(text) = &expect.error {
+        return match compiler::check(file) {
+            Ok(_) => Outcome::Fail("expected a compile error, but it compiled".into()),
+            Err(BuildFailure::Tool(msg)) => Outcome::Fail(msg),
+            Err(BuildFailure::Compile(diags)) if diags.iter().any(|d| d.to_string().contains(text.as_str())) => Outcome::Pass,
+            Err(BuildFailure::Compile(diags)) => {
+                let got: Vec<String> = diags.iter().map(|d| format!("got: {d}")).collect();
+                Outcome::Fail(format!("expected an error with: {text}\n{}", got.join("\n")))
+            }
+        };
     }
 
     if !expect.errors.is_empty() {

@@ -1,0 +1,11 @@
+# expect-output:
+# a program in a package: 1.50
+mod shared
+
+import std.io
+import util
+
+## A package's programs aren't part of what others import.
+rn main {
+    io.out("a program in a package: ${util.money(150)}")
+}

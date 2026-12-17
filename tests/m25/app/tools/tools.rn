@@ -1,0 +1,5 @@
+mod tools
+
+pub rn two <- i64 {
+    return 2
+}

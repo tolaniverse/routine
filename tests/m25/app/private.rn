@@ -1,0 +1,8 @@
+mod main
+
+import std.io
+import shared
+
+rn main {
+    io.out(shared.hidden())  # error: is private to `shared`
+}

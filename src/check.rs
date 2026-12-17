@@ -61,6 +61,8 @@ struct ClosureCtx {
 }
 
 struct FileNames {
+    /// For a package's file: what the package may use.
+    grant: Option<std::rc::Rc<Grant>>,
     module: String,
     std: HashSet<String>,
     users: HashMap<String, String>,
@@ -114,7 +116,7 @@ fn check_names(prog: &mut Program) -> Vec<Diagnostic> {
         type_params: HashMap::new(),
         variants: HashMap::new(),
         public: HashSet::new(),
-        files: prog.files.iter().map(|f| FileNames { module: f.module.clone(), std: f.std.clone(), users: f.users.iter().map(|(k, v)| (k.clone(), v.0.clone())).collect() }).collect(),
+        files: prog.files.iter().map(|f| FileNames { grant: f.grant.clone(), module: f.module.clone(), std: f.std.clone(), users: f.users.iter().map(|(k, v)| (k.clone(), v.0.clone())).collect() }).collect(),
         file: 0,
         scopes: Vec::new(),
         closures: Vec::new(),
@@ -153,6 +155,23 @@ fn check_names(prog: &mut Program) -> Vec<Diagnostic> {
             let short = split_name(&r.name).1;
             if ck.interfaces.get(n).is_some_and(|ms| ms.iter().any(|m| m.name == short)) {
                 ck.error(r.line, format!("`{n}` already has a routine `{short}`"));
+            }
+        }
+        if let Some(g) = prog.files.get(r.line / FILE_LINES).and_then(|f| f.grant.as_ref()) {
+            let used: Vec<Cap> = r.caps().into_iter().filter(|c| !matches!(c.kind, CapKind::Param | CapKind::Infer | CapKind::Hole)).collect();
+            if !caps_cover_all(&g.caps, &used) {
+                let may = if g.caps.is_empty() { "nothing".to_string() } else { format!("only `{}`", caps_to_string(&g.caps)) };
+                ck.error(
+                    r.line,
+                    format!(
+                        "`{}` uses `{}`, but {} may use {may}; to allow it, add `uses {}` to its `need` line ({})",
+                        split_name(&r.name).1,
+                        caps_to_string(&used),
+                        g.path,
+                        caps_to_string(&used),
+                        g.at
+                    ),
+                );
             }
         }
         if split_name(&r.name).1 == "main" && r.name != "main" {
@@ -3190,6 +3209,21 @@ impl Checker {
             Some(d) => d,
             None => normalize_caps(cctx.inferred),
         };
+        // A package can't hand out code that does more than it may.
+        if let Some(g) = self.files.get(self.file).and_then(|f| f.grant.clone()) {
+            let used: Vec<Cap> = caps.iter().filter(|c| !matches!(c.kind, CapKind::Param | CapKind::Infer | CapKind::Hole)).cloned().collect();
+            if !caps_cover_all(&g.caps, &used) {
+                let may = if g.caps.is_empty() { "nothing".to_string() } else { format!("only `{}`", caps_to_string(&g.caps)) };
+                let msg = format!(
+                    "this inline routine uses `{}`, but {} may use {may}; to allow it, add `uses {}` to its `need` line ({})",
+                    caps_to_string(&used),
+                    g.path,
+                    caps_to_string(&used),
+                    g.at
+                );
+                self.error(line_of_body, msg);
+            }
+        }
         c.caps = caps.clone();
         Type::Func(ptys, Box::new(ret), caps)
     }

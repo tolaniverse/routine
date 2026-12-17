@@ -1,0 +1,5 @@
+# expect-error: routine.mod line 3: `1.2` isn't a version
+mod main
+
+rn main {
+}
