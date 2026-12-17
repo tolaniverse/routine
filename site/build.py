@@ -294,6 +294,25 @@ GROUPS = [
 ]
 PAGES = [(group, *page) for group, pages in GROUPS for page in pages]
 
+def braille(scene, cols, rows, label, caption):
+    """A dot picture that site.js animates. The label is what screen readers get."""
+    return (f'<figure class="fig"><canvas class="braille" data-scene="{scene}" data-cols="{cols}" data-rows="{rows}" '
+            f'role="img" aria-label="{html.escape(label, quote=True)}"></canvas><figcaption>{caption}</figcaption></figure>')
+
+
+SPAWNS = '<div class="figs">' + braille(
+    "all", 30, 4, "Three lines start together and finish at different times. The block ends when the last one finishes.",
+    "<code>spawn { }</code> waits for every line.",
+) + braille(
+    "first", 30, 4, "Three lines start together. The first to succeed wins, and the other two are stopped.",
+    "<code>spawn first { }</code> keeps the first line that succeeds and stops the rest.",
+) + "</div>"
+
+RESTARTS = '<div class="figs">' + braille(
+    "restart", 30, 4, "A line crashes twice and is restarted each time. The third run finishes.",
+    "<code>restart(on-error)</code>: a line that crashes starts again, up to the maximum you set.",
+) + "</div>"
+
 POLICIES = """
 <div class="policy" data-policy>
 <p>Pick a policy to see when a subroutine comes back.</p>
@@ -351,7 +370,9 @@ def build_docs():
         body, edit = source() if source else spec(number)
         content, heads = markdown(body)
         if name == "supervision":
-            content = content.replace("</pre>", "</pre>" + POLICIES, 1)
+            content = content.replace("</pre>", "</pre>" + RESTARTS + POLICIES, 1)
+        if name == "spawn":
+            content = content.replace("</pre>", "</pre>" + SPAWNS, 1)
         routines = []
         if group == "Standard library":
             content, routines = index_routines(content, name, title, set())
