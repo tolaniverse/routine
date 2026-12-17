@@ -44,6 +44,38 @@ rn no_first(i64 n) <- i64 {             # error: `no_first` is already declared
     return n
 }
 
+interface A {
+    rn a
+}
+
+interface B {
+    rn b
+}
+
+rn maybe(i64 | none n) <- str {
+    return "int"
+}
+
+rn maybe(str | none s) <- str {         # error: `maybe` is already declared for this type
+    return "str"
+}
+
+rn either(A x) <- str {
+    return "a"
+}
+
+rn either(B x) <- str {                 # error: `either` is already declared for this type
+    return "b"
+}
+
+rn both(i64 | error n) <- str {
+    return "x"
+}
+
+rn both(str | none s) <- str {
+    return "y"
+}
+
 rn main {
     io.out(show(1.5))                   # error: no `show` takes f64 first; there are ones for Dog, str
     f = show                            # error: which `show`? There are ones for Dog, str

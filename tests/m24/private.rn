@@ -1,8 +1,12 @@
 mod main
 
+import std.io
 import lib.mail
 
 rn main <- void | error {
+    f = [3].map(mail.label)                   # error: `lib.mail.label` is private to `lib.mail`
+    rn(i64) <- str g = mail.label             # error: `lib.mail.label` is private to `lib.mail`
+    io.out(f[0] + g(1) + mail.label(mail.Post(to: "a")))
     mail.twice(mail.Secret(n: 1), "hi")?      # error: mail.Secret doesn't fit
     mail.send(mail.Secret(n: 1), "hi")?       # error: `lib.mail.send` is private to `lib.mail`
 }

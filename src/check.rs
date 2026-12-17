@@ -211,13 +211,16 @@ fn exits(block: &Block, loops: bool) -> bool {
     }
 }
 
-/// Could a value fit both of these first parameters?
-fn overlap(a: &Type, b: &Type) -> bool {
+/// Could a value fit both of these first parameters? `none` and `error(...)`
+/// fit every optional type, and a value may fit two interfaces.
+fn overlap(a: &Type, b: &Type, iface: &dyn Fn(&Type) -> bool) -> bool {
     match (a, b) {
+        (Type::Maybe { inner: x, err: e1, none: n1 }, Type::Maybe { inner: y, err: e2, none: n2 }) => (n1 & n2) || (e1 & e2) || overlap(x, y, iface),
+        (a, b) if iface(a) && iface(b) => true,
         (Type::Param(_), _) | (_, Type::Param(_)) => true,
         (Type::App(a, _), Type::App(b, _)) => a == b,
-        (Type::List(a), Type::List(b)) | (Type::Inbox(a), Type::Inbox(b)) => overlap(a, b),
-        (Type::Map(ak, av), Type::Map(bk, bv)) => overlap(ak, bk) && overlap(av, bv),
+        (Type::List(a), Type::List(b)) | (Type::Inbox(a), Type::Inbox(b)) => overlap(a, b, iface),
+        (Type::Map(ak, av), Type::Map(bk, bv)) => overlap(ak, bk, iface) && overlap(av, bv, iface),
         (Type::Func(..), Type::Func(..)) => true,
         (a, b) => a == b,
     }
@@ -362,6 +365,8 @@ impl Checker {
     /// Give routines with the same name in one module a full name each, if their
     /// first parameters can't be mixed up.
     fn share_names(&mut self, prog: &mut Program) {
+        let ifaces: HashSet<String> = prog.types.iter().filter(|d| matches!(d.kind, TypeDeclKind::Interface(_))).map(|d| d.name.clone()).collect();
+        let iface = |t: &Type| matches!(t, Type::Named(n) if ifaces.contains(n));
         let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, r) in prog.routines.iter().enumerate() {
             by_name.entry(r.name.clone()).or_default().push(i);
@@ -374,7 +379,7 @@ impl Checker {
             let mut names: Vec<String> = Vec::new();
             for (n, &i) in all.iter().enumerate() {
                 // The same as an earlier one: gets its name too, which is an error.
-                let same = all[..n].iter().position(|&j| overlap(&first(i).unwrap_or(Type::Error), &first(j).unwrap_or(Type::Error)));
+                let same = all[..n].iter().position(|&j| overlap(&first(i).unwrap_or(Type::Error), &first(j).unwrap_or(Type::Error), &iface));
                 let mark = |t: Type| t.to_string().replace('.', ":").replace('[', "<").replace(']', ">").replace(' ', "_");
                 names.push(same.map_or_else(|| format!("{name}@{}", first(i).map(mark).unwrap_or_default()), |j| names[j].clone()));
             }
@@ -2204,9 +2209,10 @@ impl Checker {
                     if !sig.generics.is_empty() {
                         return self.generic_call(&full, &name, &sig, None, args, res, want, line);
                     }
+                    let what = self.which(&full);
                     *res = CallRes::Routine(full);
                     self.check_args(&format!("`{name}`"), &sig.params, args, line);
-                    self.need_all(&sig.caps, line, &format!("calling `{name}`"));
+                    self.need_all(&sig.caps, line, &format!("calling {what}"));
                     return sig.ret;
                 }
                 if let Some(t) = Type::from_name(&name) {
@@ -2573,6 +2579,15 @@ impl Checker {
         self.visible(&found, line).then_some(found)
     }
 
+    /// A routine's name for messages: "`send` for Email" if several share it.
+    fn which(&self, full: &str) -> String {
+        let first = self.sigs.get(full).and_then(|s| s.params.first()).filter(|_| full.contains('@'));
+        match first {
+            Some(t) => format!("`{}` for {t}", shown(full)),
+            None => format!("`{}`", shown(full)),
+        }
+    }
+
     /// What the routines called `full` take first, for messages.
     fn firsts(&self, full: &str) -> String {
         let all: Vec<String> = self.versions(full).iter().filter_map(|v| Some(self.sigs.get(v)?.params.first()?.to_string())).collect();
@@ -2589,6 +2604,11 @@ impl Checker {
             Some(Type::Func(ps, ..)) if !ps.is_empty() && ps[0] != Type::Unknown => self.version_for(full, &ps[0]),
             _ => None,
         };
+        if let Some(f) = &found {
+            if !self.visible(f, line) {
+                return None;
+            }
+        }
         if found.is_none() {
             let (name, firsts) = (split_name(full).1, self.firsts(full));
             self.error(line, format!("which `{name}`? There are ones for {firsts}; call it in an inline routine, like `rn(x) -> {name}(x)`"));
@@ -2873,7 +2893,7 @@ impl Checker {
                 }
                 *res = CallRes::Routine(full.clone());
                 self.check_args(&format!("`{name}`"), &sig.params[1..], args, line);
-                self.need_all(&sig.caps, line, &format!("calling `{}`", shown(&full)));
+                self.need_all(&sig.caps, line, &format!("calling {}", self.which(&full)));
                 return sig.ret;
             }
         }

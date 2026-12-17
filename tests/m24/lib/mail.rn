@@ -27,3 +27,11 @@ pub rn twice(Sender s, str text) <- void | error {
     s.send(text)?
     s.send(text)?
 }
+
+pub rn label(Post p) <- str {
+    return p.to
+}
+
+rn label(i64 n) <- str {
+    return "private $n"
+}
