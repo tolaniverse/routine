@@ -1,0 +1,188 @@
+mod main
+
+import std.io
+import std.net
+import std.env
+import pg
+
+## tinyurl: short links stored in Postgres, with no cache in between. Every
+## request asks the database.
+##
+##   POST /shorten   body: a URL       -> 201, the short link
+##   GET  /<code>                      -> 301 to the URL, or 404
+##   GET  /health                      -> 200
+##
+## A fixed pool of workers accepts on one listener; each worker keeps its own
+## database connection and serves one client connection at a time.
+##
+##   routine build examples/tinyurl/main.rn
+##   ./build/examples_tinyurl_main 8080 256
+
+rn main <- void | error uses net.listen("127.0.0.1"), net, env {
+    args = env.args()
+    mut port = 8080
+    mut workers = 64
+    if len(args) > 0 {
+        port = i64(args[0])?
+    }
+    if len(args) > 1 {
+        workers = i64(args[1])?
+    }
+    db = pg.connect("127.0.0.1", 5433, "postgres", "tinyurl")?
+    pg.query(db, "create table if not exists links (id bigserial primary key, url text not null)")?
+    db.close()
+    l = net.listen("127.0.0.1", port)?
+    io.out("tinyurl on 127.0.0.1:${l.local()?.port} with $workers workers")
+    pool(l, workers)
+}
+
+## `n` workers, as a tree of spawn blocks: a block's lines are written out,
+## so a number chosen at run time needs recursion.
+rn pool(net.Listener l, i64 n) uses net {
+    if n <= 1 {
+        spawn restart(on-error, backoff: 10ms..1s, max: 1000) {
+            worker(l)
+        } catch (e) {
+            io.err("worker gave up: $e")
+        }
+        return
+    }
+    spawn {
+        pool(l, n / 2)
+        pool(l, n - n / 2)
+    }
+}
+
+rn worker(net.Listener l) <- void | error uses net {
+    db = pg.connect("127.0.0.1", 5433, "postgres", "tinyurl")?
+    for {
+        c = l.accept()?
+        serve(c, db) catch (e) {
+            if not "$e".contains("closed") {
+                io.err("request: $e")
+            }
+        }
+        c.close()
+    }
+}
+
+## Serves requests on one connection until the client closes it.
+rn serve(net.Conn c, net.Conn db) <- void | error {
+    for {
+        mut head = ""
+        match c.read_until("\r\n\r\n", 16384, 30s)? {
+            none   -> return
+            []u8 h -> head = h.text()?
+        }
+        lines = head.split("\r\n")
+        parts = lines[0].split(" ")
+        if len(parts) != 3 {
+            return reply(c, "400 Bad Request", "", "bad request\n")
+        }
+        mut size = 0
+        mut keep = true
+        for line in lines[1..] {
+            match line.find(":") {
+                none  -> {}
+                i64 i -> {
+                    name = lower(line[..i])
+                    value = line[i + 1..].trim()
+                    if name == "content-length" {
+                        size = i64(value)?
+                    } else if name == "connection" and lower(value) == "close" {
+                        keep = false
+                    }
+                }
+            }
+        }
+        if size < 0 or size > 4096 {
+            return reply(c, "413 Content Too Large", "", "too large\n")
+        }
+        mut body = ""
+        if size > 0 {
+            body = c.read_exact(size, 30s)?.text()?
+        }
+        route(c, db, parts[0], parts[1], body)?
+        if not keep {
+            return
+        }
+    }
+}
+
+rn route(net.Conn c, net.Conn db, str method, str path, str body) <- void | error {
+    if method == "POST" and path == "/shorten" {
+        url = body.trim()
+        if not (url.starts_with("http://") or url.starts_with("https://")) or len(url) > 2048 {
+            return reply(c, "400 Bad Request", "", "send an http:// or https:// URL\n")
+        }
+        rows = pg.query(db, "insert into links (url) values (${pg.quote(url)}) returning id")?
+        id = i64(rows[0][0])?
+        return reply(c, "201 Created", "", "http://127.0.0.1/${encode(id)}\n")
+    }
+    if method == "GET" and path == "/health" {
+        return reply(c, "200 OK", "", "ok\n")
+    }
+    if method == "GET" and len(path) > 1 {
+        match decode(path[1..]) {
+            none  -> {}
+            i64 id -> {
+                rows = pg.query(db, "select url from links where id = $id")?
+                if len(rows) == 1 {
+                    return reply(c, "301 Moved Permanently", "Location: ${rows[0][0]}\r\n", "")
+                }
+            }
+        }
+    }
+    return reply(c, "404 Not Found", "", "no such link\n")
+}
+
+rn reply(net.Conn c, str status, str headers, str body) <- void | error {
+    head = "HTTP/1.1 $status\r\nContent-Length: ${len(body)}\r\n$headers\r\n"
+    c.write("$head$body".bytes(), 10s)?
+}
+
+rn digits <- str {
+    return "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+}
+
+## Ids as short codes, in base 62.
+rn encode(i64 id) <- str {
+    if id == 0 {
+        return "0"
+    }
+    mut n = id
+    mut code = ""
+    for {
+        if n == 0 {
+            return code
+        }
+        code = "${digits()[n % 62..n % 62 + 1]}$code"
+        n = n / 62
+    }
+}
+
+rn decode(str code) <- i64 | none {
+    if len(code) > 10 {
+        return none
+    }
+    mut n = 0
+    for i in 0..len(code) {
+        match digits().find(code[i..i + 1]) {
+            none  -> return none
+            i64 d -> n = n * 62 + d
+        }
+    }
+    return n
+}
+
+rn lower(str s) <- str {
+    mut []u8 out = []
+    for b in s.bytes() {
+        if b >= 'A' and b <= 'Z' {
+            out = out.push(b + 32)
+        } else {
+            out = out.push(b)
+        }
+    }
+    return out.text() catch -> s
+}
