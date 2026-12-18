@@ -67,6 +67,52 @@ enum { CTX_FRAME = 56, CTX_RET = 6 };
 #error "Routine's runtime switches stacks on arm64 and x86-64 only"
 #endif
 
+/* ---- sanitizers ----
+ * Under AddressSanitizer and ThreadSanitizer, stack switches are announced,
+ * and stack copies are made without the sanitizers looking (the stack holds
+ * their redzones). Nothing here is compiled otherwise. */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define RT_ASAN 1
+#endif
+#if __has_feature(thread_sanitizer)
+#define RT_TSAN 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) && !defined(RT_ASAN)
+#define RT_ASAN 1
+#endif
+#if defined(__SANITIZE_THREAD__) && !defined(RT_TSAN)
+#define RT_TSAN 1
+#endif
+
+#ifdef RT_ASAN
+void __sanitizer_start_switch_fiber(void **fake_stack_save, const void *bottom, size_t size);
+void __sanitizer_finish_switch_fiber(void *fake_stack_save, const void **bottom_old, size_t *size_old);
+void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
+/* Fake stacks live outside the stack and can't follow it when it moves. */
+const char *__asan_default_options(void);
+const char *__asan_default_options(void) {
+    return "detect_stack_use_after_return=0";
+}
+#endif
+#ifdef RT_TSAN
+void *__tsan_get_current_fiber(void);
+void *__tsan_create_fiber(unsigned flags);
+void __tsan_destroy_fiber(void *fiber);
+void __tsan_switch_to_fiber(void *fiber, unsigned flags);
+#endif
+
+#if defined(RT_ASAN) || defined(RT_TSAN)
+__attribute__((no_sanitize("address", "thread"))) static void stack_copy(char *to, const char *from, size_t n) {
+    volatile char *t = to;
+    const volatile char *f = from;
+    for (size_t i = 0; i < n; i++) t[i] = f[i];
+}
+#else
+#define stack_copy memcpy
+#endif
+
 /* ---- conts and workers ---- */
 
 enum { C_RUNNING, C_ARMED, C_WOKEN, C_PARKED, C_QUEUED, C_FREE };
@@ -80,6 +126,7 @@ typedef struct rt_cont {
     size_t size, cap;
     struct rt_cont *next; /* ready list or free list */
     int yielding;  /* parked only to let others run: go to the back */
+    void *fiber;   /* ThreadSanitizer's name for the chain */
     struct rt_cont *fd_next; /* others waiting on the same socket (poll_lock) */
 } rt_cont;
 
@@ -93,6 +140,9 @@ struct worker {
     rt_cont *parking; /* set just before a chain switches away to park */
     int64_t slice;    /* when the running chain started or resumed */
     rt_task *start;   /* the task a new chain starts with */
+    void *fiber, *sched_fiber; /* ThreadSanitizer: the running chain, the scheduler */
+    const void *sched_lo;      /* AddressSanitizer: the scheduler's stack */
+    size_t sched_size;
     worker *next_idle;
 };
 
@@ -217,6 +267,41 @@ static void disarm(rt_cont *c) {
     if (cur_task) atomic_store(&cur_task->parked, NULL);
 }
 
+/* Around every switch between the scheduler and a chain. */
+static void to_chain(worker *w, void **fake) {
+    (void)w, (void)fake;
+#ifdef RT_ASAN
+    __sanitizer_start_switch_fiber(fake, w->lo, (size_t)(w->top - w->lo));
+#endif
+#ifdef RT_TSAN
+    __tsan_switch_to_fiber(w->fiber, 0);
+#endif
+}
+
+static void in_chain(worker *w, void *fake) {
+    (void)w, (void)fake;
+#ifdef RT_ASAN
+    __sanitizer_finish_switch_fiber(fake, &w->sched_lo, &w->sched_size);
+#endif
+}
+
+static void to_scheduler(worker *w, void **fake) {
+    (void)w, (void)fake;
+#ifdef RT_ASAN
+    __sanitizer_start_switch_fiber(fake, w->sched_lo, w->sched_size);
+#endif
+#ifdef RT_TSAN
+    __tsan_switch_to_fiber(w->sched_fiber, 0);
+#endif
+}
+
+static void in_scheduler(void *fake) {
+    (void)fake;
+#ifdef RT_ASAN
+    __sanitizer_finish_switch_fiber(fake, NULL, NULL);
+#endif
+}
+
 static void sock_home_set(rt_arena *a);
 static rt_arena *sock_home_get(void);
 
@@ -234,7 +319,11 @@ static void park(rt_cont *c) {
     atomic_int *flag = rt_cancel_flag;
     worker *w = cur_worker;
     w->parking = c;
+    c->fiber = w->fiber;
+    void *fake = NULL;
+    to_scheduler(w, &fake);
     rt_ctx_switch((void **)&c->sp, w->sched_sp);
+    in_chain(cur_worker, fake);
     inline_top = inl;
     cur_jmp = jmp;
     cur_task = task;
@@ -252,6 +341,10 @@ static void after_switch(worker *w) {
     if (!c) { /* the chain finished */
         rt_cont *done = w->cur;
         w->cur = NULL;
+#ifdef RT_TSAN
+        if (w->fiber) __tsan_destroy_fiber(w->fiber);
+        w->fiber = NULL;
+#endif
         if (done) {
             if (done->cap > (64u << 10)) {
                 free(done->saved);
@@ -275,7 +368,7 @@ static void after_switch(worker *w) {
         c->saved = p;
         c->cap = cap;
     }
-    memcpy(c->saved, c->sp, size);
+    stack_copy(c->saved, c->sp, size);
     c->size = size;
     int s = C_ARMED;
     if (!atomic_compare_exchange_strong(&c->state, &s, C_PARKED)) {
@@ -290,10 +383,17 @@ static void after_switch(worker *w) {
 
 static void resume(worker *w, rt_cont *c) {
     w->cur = c;
-    memcpy(c->sp, c->saved, c->size);
+    w->fiber = c->fiber;
+#ifdef RT_ASAN
+    __asan_unpoison_memory_region(c->sp, c->size); /* other chains' redzones were here */
+#endif
+    stack_copy(c->sp, c->saved, c->size);
     atomic_store(&c->state, C_RUNNING);
     w->slice = now_ns();
+    void *fake = NULL;
+    to_chain(w, &fake);
     rt_ctx_switch(&w->sched_sp, c->sp);
+    in_scheduler(fake);
     after_switch(w);
 }
 
@@ -304,13 +404,23 @@ static void start_chain(worker *w, rt_task *t) {
     void **sp = (void **)(void *)(w->top - CTX_FRAME);
     memset(sp, 0, CTX_FRAME);
     sp[CTX_RET] = (void *)rt_ctx_start;
+#ifdef RT_ASAN
+    __asan_unpoison_memory_region(w->lo, (size_t)(w->top - w->lo));
+#endif
+#ifdef RT_TSAN
+    w->fiber = __tsan_create_fiber(0);
+#endif
+    void *fake = NULL;
+    to_chain(w, &fake);
     rt_ctx_switch(&w->sched_sp, sp);
+    in_scheduler(fake);
     after_switch(w);
 }
 
 /* First function on a fresh run stack. Never returns. */
 void rt_chain_entry(void) {
     worker *w = cur_worker;
+    in_chain(w, NULL);
     /* Thread locals may still hold a chain that parked here. */
     inline_top = NULL;
     cur_jmp = NULL;
@@ -331,6 +441,7 @@ void rt_chain_entry(void) {
     }
     w = cur_worker;
     w->parking = NULL;
+    to_scheduler(w, NULL); /* this chain's stack is done with: no fake stack to keep */
     void *unused;
     rt_ctx_switch(&unused, w->sched_sp);
     abort();
@@ -740,6 +851,9 @@ static void rt_blocking(void (*fn)(void *), void *arg) {
 static void *worker_thread(void *arg) {
     worker *w = arg;
     cur_worker = w;
+#ifdef RT_TSAN
+    w->sched_fiber = __tsan_get_current_fiber();
+#endif
     stack_guard_run(w);
     schedule(w);
     return NULL;
@@ -771,6 +885,9 @@ int rt_run_main(int (*fn)(void)) {
         return 101;
     }
     cur_worker = main_worker;
+#ifdef RT_TSAN
+    main_worker->sched_fiber = __tsan_get_current_fiber();
+#endif
     stack_guard_run(main_worker);
     main_fn = fn;
     long n = sysconf(_SC_NPROCESSORS_ONLN);

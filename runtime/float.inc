@@ -41,7 +41,7 @@ rt_str rt_str_from_f64(double v) {
         *o++ = digits[0];
         if (n > 1) *o++ = '.';
         for (int i = 1; i < n; i++) *o++ = digits[i];
-        o += sprintf(o, "e%d", x);
+        o += snprintf(o, (size_t)(buf + sizeof buf - o), "e%d", x);
     } else {
         if (x < 0) *o++ = '0';
         for (int i = 0; i <= x; i++) *o++ = i < n ? digits[i] : '0';

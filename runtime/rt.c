@@ -1983,6 +1983,9 @@ static void on_fault(int sig, siginfo_t *info, void *ctx) {
 static pthread_once_t fault_once = PTHREAD_ONCE_INIT;
 
 static void install_fault_handler(void) {
+#ifdef RT_TSAN
+    return; /* ThreadSanitizer uses memory faults itself; stack overflows aren't tested under it */
+#endif
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = on_fault;
