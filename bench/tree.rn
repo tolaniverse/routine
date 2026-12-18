@@ -1,0 +1,17 @@
+import std.io
+
+## About n spawns, two per block, as a binary tree.
+rn tree(i64 n) <- i64 {
+    if n <= 1 {
+        return 1
+    }
+    spawn {
+        a = tree(n / 2)
+        b = tree(n - n / 2)
+    }
+    return a + b
+}
+
+rn main {
+    io.out("${tree(1000000)}")
+}

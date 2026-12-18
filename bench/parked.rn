@@ -1,0 +1,34 @@
+import std.io
+
+## n subroutines that all wait on one inbox, then are released together.
+rn wait(inbox[i64] go) {
+    match go.recv() {
+        none  -> {}
+        i64 _ -> {}
+    }
+}
+
+rn group(inbox[i64] go, i64 n) {
+    if n <= 1 {
+        wait(go)
+        return
+    }
+    spawn {
+        group(go, n / 2)
+        group(go, n - n / 2)
+    }
+}
+
+rn opener(inbox[i64] go) {
+    sleep(2s)
+    go.close()
+}
+
+rn main {
+    go = inbox[i64](size: 1)
+    spawn {
+        group(go, 10000)
+        opener(go)
+    }
+    io.out("done")
+}
