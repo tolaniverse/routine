@@ -135,6 +135,7 @@ struct worker {
     void *sched_sp; /* the scheduler's own stack, while a chain runs */
     pthread_cond_t cond;
     rt_cont *ready, *ready_tail; /* guarded by `lock` */
+    atomic_int nready;           /* how many are on it, for a look without the lock */
     int asleep;
     rt_cont *cur;     /* the running chain's cont, once it has parked */
     rt_cont *parking; /* set just before a chain switches away to park */
@@ -143,6 +144,7 @@ struct worker {
     void *fiber, *sched_fiber; /* ThreadSanitizer: the running chain, the scheduler */
     const void *sched_lo;      /* AddressSanitizer: the scheduler's stack */
     size_t sched_size;
+    char *dirty;               /* AddressSanitizer: frames left from here up */
     worker *next_idle;
 };
 
@@ -203,6 +205,7 @@ static void push_ready(worker *w, rt_cont *c, int back) {
         c->next = w->ready;
         w->ready = c;
     }
+    atomic_fetch_add_explicit(&w->nready, 1, memory_order_relaxed);
     if (w->asleep) wake_worker(w);
 }
 
@@ -265,6 +268,24 @@ static rt_cont *arm(void) {
 static void disarm(rt_cont *c) {
     atomic_store(&c->state, C_RUNNING);
     if (cur_task) atomic_store(&cur_task->parked, NULL);
+}
+
+/* AddressSanitizer marks frames' redzones and clears them when a function
+ * returns. Frames of a chain that parked or ended never return, so before the
+ * run stack is used again, what they left is cleared. */
+static void left_from(worker *w, char *sp) {
+    (void)w, (void)sp;
+#ifdef RT_ASAN
+    if (!w->dirty || sp < w->dirty) w->dirty = sp;
+#endif
+}
+
+static void clean_stack(worker *w) {
+    (void)w;
+#ifdef RT_ASAN
+    if (w->dirty) __asan_unpoison_memory_region(w->dirty, (size_t)(w->top - w->dirty));
+    w->dirty = NULL;
+#endif
 }
 
 /* Around every switch between the scheduler and a chain. */
@@ -360,6 +381,7 @@ static void after_switch(worker *w) {
         return;
     }
     w->cur = NULL;
+    left_from(w, c->sp);
     size_t size = (size_t)(w->top - c->sp);
     if (size > c->cap) {
         size_t cap = size < 256 ? 256 : size + size / 2;
@@ -384,9 +406,7 @@ static void after_switch(worker *w) {
 static void resume(worker *w, rt_cont *c) {
     w->cur = c;
     w->fiber = c->fiber;
-#ifdef RT_ASAN
-    __asan_unpoison_memory_region(c->sp, c->size); /* other chains' redzones were here */
-#endif
+    clean_stack(w);
     stack_copy(c->sp, c->saved, c->size);
     atomic_store(&c->state, C_RUNNING);
     w->slice = now_ns();
@@ -401,12 +421,10 @@ static void start_chain(worker *w, rt_task *t) {
     w->cur = NULL;
     w->start = t;
     w->slice = now_ns();
+    clean_stack(w);
     void **sp = (void **)(void *)(w->top - CTX_FRAME);
     memset(sp, 0, CTX_FRAME);
     sp[CTX_RET] = (void *)rt_ctx_start;
-#ifdef RT_ASAN
-    __asan_unpoison_memory_region(w->lo, (size_t)(w->top - w->lo));
-#endif
 #ifdef RT_TSAN
     w->fiber = __tsan_create_fiber(0);
 #endif
@@ -441,6 +459,7 @@ void rt_chain_entry(void) {
     }
     w = cur_worker;
     w->parking = NULL;
+    left_from(w, (char *)__builtin_frame_address(0) - 4096); /* this frame and what it calls next */
     to_scheduler(w, NULL); /* this chain's stack is done with: no fake stack to keep */
     void *unused;
     rt_ctx_switch(&unused, w->sched_sp);
@@ -457,6 +476,7 @@ static void schedule(worker *w) {
         if (c) {
             w->ready = c->next;
             if (!w->ready) w->ready_tail = NULL;
+            atomic_fetch_sub_explicit(&w->nready, 1, memory_order_relaxed);
             pthread_mutex_unlock(&lock);
             resume(w, c);
             pthread_mutex_lock(&lock);
@@ -495,7 +515,7 @@ static void wake_idle(void) {
 void rt_loop_tick(void) {
     rt_check_cancel();
     worker *w = cur_worker;
-    if (!w || !w->ready) return; /* a racy look; the next tick sees it */
+    if (!w || atomic_load_explicit(&w->nready, memory_order_relaxed) == 0) return;
     if (now_ns() - w->slice < 10 * 1000000LL) return;
     rt_cont *c = cont_here();
     c->yielding = 1;

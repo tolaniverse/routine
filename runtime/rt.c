@@ -896,7 +896,7 @@ void rt_inbox_send(rt_inbox *ib, rt_msg *m, rt_at line) {
             rt_msg_free(m);
             rt_cancelled();
         }
-        if (!w && !(w = malloc(sizeof *w))) {
+        if (!w && !(w = calloc(1, sizeof *w))) {
             pthread_mutex_unlock(&ilock);
             rt_crash("out of memory", line);
         }
