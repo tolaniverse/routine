@@ -115,6 +115,8 @@ typedef struct rt_task {
     int64_t live_bytes, peak_bytes;
     /* The result may hold a socket: leave those open for the parent. */
     int keep_sockets;
+    /* Where it is parked, so stopping it can wake it. */
+    _Atomic(struct rt_cont *) parked;
     rt_arena arena;
 } rt_task;
 
@@ -126,11 +128,27 @@ struct rt_group {
     int winner;
     rt_task *owner;
     rt_group *next_group;
+    struct rt_cont *waiter; /* the owner, parked at the closing brace */
+    /* The owner's trace, kept before it parks: its stack may be reused then. */
+    rt_step *snap;
+    int snap_n;
 };
+
+/* The frame a spawned call starts from: its line in the parent, and the group,
+ * whose owner's frames come next in a trace. First in every spawn's arguments. */
+typedef struct {
+    rt_frame at;
+    rt_group *group;
+} rt_spawn_frame;
 
 enum { RT_NEVER = 0, RT_ON_ERROR = 1, RT_ALWAYS = 2 };
 
-void rt_group_init(rt_group *g, rt_task *tasks, int n);
+/* A spawn block of n lines, with its tasks. rt_group_free frees it. */
+rt_group *rt_group_new(int n);
+/* Runs the program's `main` as the first routine; returns the exit code. */
+int rt_run_main(int (*fn)(void));
+/* Once per 1024 loop passes: stops if stopped, and lets others run. */
+void rt_loop_tick(void);
 /* Supervision for task i; call before rt_spawn. */
 void rt_set_restart(rt_group *g, int i, int policy, int64_t max, int64_t backoff_min, int64_t backoff_max);
 void rt_set_name(rt_group *g, int i, const char *name);
@@ -211,6 +229,7 @@ typedef struct rt_inbox {
     int64_t cap, count;
     rt_msg *head, *tail;
     int closed;
+    void *receivers, *senders; /* parked routines (rt.c) */
 } rt_inbox;
 
 rt_inbox *rt_inbox_new(int64_t cap, rt_at line);

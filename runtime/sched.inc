@@ -1,0 +1,788 @@
+/* ---------------------------------------------------------------------------
+ * Scheduler (design/subroutines.md)
+ *
+ * Every worker thread runs routines on one big stack of its own, the run
+ * stack. Subroutines run on it like calls. One that has to wait parks: the
+ * part of the run stack in use, from its stack pointer to the top, is copied
+ * aside, and the thread goes on with other work. When it is woken, the bytes
+ * are copied back to the same addresses and it goes on, so it always goes on
+ * on the thread where it parked. Routines that never wait never get a copy.
+ *
+ * What runs on a run stack at once is a chain: a subroutine and the children
+ * it runs inline at its `}`. A chain parks and resumes as a whole.
+ *
+ * Waking and parking race; a cont's state settles it:
+ *   ARMED   the routine is about to park (it registered with someone)
+ *   WOKEN   it was woken before it finished parking: don't sleep
+ *   PARKED  its stack is saved; a waker queues it
+ *   QUEUED  on its thread's ready list
+ *   RUNNING
+ * Every wait checks its condition again after waking, so extra wakes (late
+ * timers, a cont that was reused) do no harm. Conts are never freed.
+ * ------------------------------------------------------------------------- */
+
+#include <sys/mman.h>
+#ifdef __APPLE__
+#include <sys/event.h>
+#else
+#include <sys/epoll.h>
+#endif
+
+/* ---- switching stacks ----
+ * rt_ctx_switch(from, to): save the callee-saved registers on this stack, store
+ * the stack pointer in *from, load `to`, restore that stack's registers, return
+ * there. A new stack starts in rt_ctx_start, which calls chain_entry(). */
+void rt_ctx_switch(void **from, void *to);
+void rt_ctx_start(void);
+
+#if defined(__APPLE__)
+#define RT_SYM(s) "_" #s
+#else
+#define RT_SYM(s) #s
+#endif
+
+#if defined(__aarch64__)
+__asm__(".text\n.p2align 4\n.globl " RT_SYM(rt_ctx_switch) "\n" RT_SYM(rt_ctx_switch) ":\n"
+        "    sub sp, sp, #160\n"
+        "    stp x19, x20, [sp, #0]\n    stp x21, x22, [sp, #16]\n    stp x23, x24, [sp, #32]\n"
+        "    stp x25, x26, [sp, #48]\n    stp x27, x28, [sp, #64]\n    stp x29, x30, [sp, #80]\n"
+        "    stp d8, d9, [sp, #96]\n    stp d10, d11, [sp, #112]\n    stp d12, d13, [sp, #128]\n    stp d14, d15, [sp, #144]\n"
+        "    mov x9, sp\n    str x9, [x0]\n    mov sp, x1\n"
+        "    ldp x19, x20, [sp, #0]\n    ldp x21, x22, [sp, #16]\n    ldp x23, x24, [sp, #32]\n"
+        "    ldp x25, x26, [sp, #48]\n    ldp x27, x28, [sp, #64]\n    ldp x29, x30, [sp, #80]\n"
+        "    ldp d8, d9, [sp, #96]\n    ldp d10, d11, [sp, #112]\n    ldp d12, d13, [sp, #128]\n    ldp d14, d15, [sp, #144]\n"
+        "    add sp, sp, #160\n    ret\n"
+        ".globl " RT_SYM(rt_ctx_start) "\n" RT_SYM(rt_ctx_start) ":\n"
+        "    mov x29, #0\n    bl " RT_SYM(rt_chain_entry) "\n    brk #0\n");
+enum { CTX_FRAME = 160, CTX_RET = 88 / 8 };
+#elif defined(__x86_64__)
+__asm__(".text\n.p2align 4\n.globl " RT_SYM(rt_ctx_switch) "\n" RT_SYM(rt_ctx_switch) ":\n"
+        "    pushq %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    pushq %r15\n"
+        "    movq %rsp, (%rdi)\n    movq %rsi, %rsp\n"
+        "    popq %r15\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n"
+        ".globl " RT_SYM(rt_ctx_start) "\n" RT_SYM(rt_ctx_start) ":\n"
+        "    xorl %ebp, %ebp\n    call " RT_SYM(rt_chain_entry) "\n    ud2\n");
+enum { CTX_FRAME = 56, CTX_RET = 6 };
+#else
+#error "Routine's runtime switches stacks on arm64 and x86-64 only"
+#endif
+
+/* ---- conts and workers ---- */
+
+enum { C_RUNNING, C_ARMED, C_WOKEN, C_PARKED, C_QUEUED, C_FREE };
+
+typedef struct worker worker;
+typedef struct rt_cont {
+    atomic_int state;
+    worker *home;
+    char *sp;      /* where the chain's frames start on the home run stack */
+    char *saved;   /* the frames, while parked */
+    size_t size, cap;
+    struct rt_cont *next; /* ready list or free list */
+    int yielding;  /* parked only to let others run: go to the back */
+    struct rt_cont *fd_next; /* others waiting on the same socket (poll_lock) */
+} rt_cont;
+
+struct worker {
+    char *lo, *top; /* run stack, with a guard page below lo */
+    void *sched_sp; /* the scheduler's own stack, while a chain runs */
+    pthread_cond_t cond;
+    rt_cont *ready, *ready_tail; /* guarded by `lock` */
+    int asleep;
+    rt_cont *cur;     /* the running chain's cont, once it has parked */
+    rt_cont *parking; /* set just before a chain switches away to park */
+    int64_t slice;    /* when the running chain started or resumed */
+    rt_task *start;   /* the task a new chain starts with */
+    worker *next_idle;
+};
+
+static _Thread_local worker *cur_worker;
+static worker *idle_workers; /* asleep with nothing to do; guarded by `lock` */
+static rt_cont *free_conts;  /* guarded by cont_lock (cont_here runs with `lock` held too) */
+static pthread_mutex_t cont_lock = PTHREAD_MUTEX_INITIALIZER;
+static int (*main_fn)(void);
+static int main_code, main_done;
+static size_t run_stack_size = 8u << 20;
+
+static int64_t now_ns(void);
+static void run_task(rt_task *t);
+static void wake_idle(void);
+static void stack_guard_run(worker *w);
+
+static char *map_stack(size_t size) {
+    long page = sysconf(_SC_PAGESIZE);
+    size_t guard = (size_t)page * 4;
+    char *p = mmap(NULL, size + guard, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) return NULL;
+    mprotect(p, guard, PROT_NONE);
+    return p + guard;
+}
+
+static worker *new_worker(size_t size) {
+    worker *w = calloc(1, sizeof *w);
+    if (!w) return NULL;
+    w->lo = map_stack(size);
+    if (!w->lo) {
+        free(w);
+        return NULL;
+    }
+    w->top = (char *)(((uintptr_t)(w->lo + size)) & ~(uintptr_t)63);
+    pthread_cond_init(&w->cond, NULL);
+    return w;
+}
+
+/* Call with `lock` held. Wakes a sleeping worker, and takes it off the idle
+ * list at once, so nobody counts on it for other work: its signals could merge
+ * and it would do only one of them. */
+static void wake_worker(worker *w) {
+    worker **p = &idle_workers;
+    while (*p && *p != w) p = &(*p)->next_idle;
+    if (*p) *p = w->next_idle;
+    w->asleep = 0;
+    pthread_cond_signal(&w->cond);
+}
+
+/* Call with `lock` held. */
+static void push_ready(worker *w, rt_cont *c, int back) {
+    c->next = NULL;
+    if (back || !w->ready) {
+        if (w->ready_tail) w->ready_tail->next = c;
+        else w->ready = c;
+        w->ready_tail = c;
+    } else {
+        c->next = w->ready;
+        w->ready = c;
+    }
+    if (w->asleep) wake_worker(w);
+}
+
+/* Call with `lock` held. */
+static void wake_locked(rt_cont *c) {
+    if (!c) return;
+    for (;;) {
+        int s = atomic_load(&c->state);
+        if (s == C_ARMED) {
+            if (atomic_compare_exchange_weak(&c->state, &s, C_WOKEN)) return;
+        } else if (s == C_PARKED) {
+            if (atomic_compare_exchange_weak(&c->state, &s, C_QUEUED)) {
+                push_ready(c->home, c, 1);
+                return;
+            }
+        } else {
+            return; /* running, already woken or queued, or free */
+        }
+    }
+}
+
+static void rt_wake(rt_cont *c) {
+    if (!c) return;
+    int s = atomic_load(&c->state);
+    if (s != C_ARMED && s != C_PARKED) return;
+    pthread_mutex_lock(&lock);
+    wake_locked(c);
+    pthread_mutex_unlock(&lock);
+}
+
+/* The running chain's cont, made the first time it is needed. */
+static rt_cont *cont_here(void) {
+    worker *w = cur_worker;
+    if (!w->cur) {
+        pthread_mutex_lock(&cont_lock);
+        rt_cont *c = free_conts;
+        if (c) free_conts = c->next;
+        pthread_mutex_unlock(&cont_lock);
+        if (!c) c = calloc(1, sizeof *c);
+        if (!c) rt_crash("out of memory", RT_NOWHERE);
+        c->home = w;
+        c->next = NULL;
+        c->yielding = 0;
+        atomic_store(&c->state, C_RUNNING);
+        w->cur = c;
+    }
+    return w->cur;
+}
+
+/* Arm before registering anywhere, then check the condition, then park. */
+static rt_cont *arm(void) {
+    rt_cont *c = cont_here();
+    atomic_store(&c->state, C_ARMED);
+    if (cur_task) atomic_store(&cur_task->parked, c);
+    atomic_thread_fence(memory_order_seq_cst); /* before the caller looks at its condition again */
+    return c;
+}
+
+/* Stand down without parking (the condition held after all). */
+static void disarm(rt_cont *c) {
+    atomic_store(&c->state, C_RUNNING);
+    if (cur_task) atomic_store(&cur_task->parked, NULL);
+}
+
+static void sock_home_set(rt_arena *a);
+static rt_arena *sock_home_get(void);
+
+/* Give up the thread until woken. Per-routine state that lives in thread
+ * locals goes with the stack. */
+static void park(rt_cont *c) {
+    /* Parents running children inline on this chain are about to leave with
+     * it: their children elsewhere need their traces from now on. */
+    for (inline_run *n = inline_top; n; n = n->next)
+        if (!n->g->snap) snapshot(n->g);
+    inline_run *inl = inline_top;
+    sigjmp_buf *jmp = cur_jmp;
+    rt_task *task = cur_task, *mem = cur_task_for_mem;
+    rt_arena *arena = cur_arena, *home = sock_home_get();
+    atomic_int *flag = rt_cancel_flag;
+    worker *w = cur_worker;
+    w->parking = c;
+    rt_ctx_switch((void **)&c->sp, w->sched_sp);
+    inline_top = inl;
+    cur_jmp = jmp;
+    cur_task = task;
+    cur_task_for_mem = mem;
+    cur_arena = arena;
+    sock_home_set(home);
+    rt_cancel_flag = flag;
+    if (task) atomic_store(&task->parked, NULL);
+}
+
+/* Back on the scheduler's stack after a chain switched away. */
+static void after_switch(worker *w) {
+    rt_cont *c = w->parking;
+    w->parking = NULL;
+    if (!c) { /* the chain finished */
+        rt_cont *done = w->cur;
+        w->cur = NULL;
+        if (done) {
+            if (done->cap > (64u << 10)) {
+                free(done->saved);
+                done->saved = NULL;
+                done->cap = 0;
+            }
+            atomic_store(&done->state, C_FREE);
+            pthread_mutex_lock(&cont_lock);
+            done->next = free_conts;
+            free_conts = done;
+            pthread_mutex_unlock(&cont_lock);
+        }
+        return;
+    }
+    w->cur = NULL;
+    size_t size = (size_t)(w->top - c->sp);
+    if (size > c->cap) {
+        size_t cap = size < 256 ? 256 : size + size / 2;
+        char *p = realloc(c->saved, cap);
+        if (!p) rt_crash("out of memory", RT_NOWHERE);
+        c->saved = p;
+        c->cap = cap;
+    }
+    memcpy(c->saved, c->sp, size);
+    c->size = size;
+    int s = C_ARMED;
+    if (!atomic_compare_exchange_strong(&c->state, &s, C_PARKED)) {
+        /* Woken while parking, or yielding: run it again later. */
+        atomic_store(&c->state, C_QUEUED);
+        pthread_mutex_lock(&lock);
+        push_ready(w, c, c->yielding);
+        c->yielding = 0;
+        pthread_mutex_unlock(&lock);
+    }
+}
+
+static void resume(worker *w, rt_cont *c) {
+    w->cur = c;
+    memcpy(c->sp, c->saved, c->size);
+    atomic_store(&c->state, C_RUNNING);
+    w->slice = now_ns();
+    rt_ctx_switch(&w->sched_sp, c->sp);
+    after_switch(w);
+}
+
+static void start_chain(worker *w, rt_task *t) {
+    w->cur = NULL;
+    w->start = t;
+    w->slice = now_ns();
+    void **sp = (void **)(void *)(w->top - CTX_FRAME);
+    memset(sp, 0, CTX_FRAME);
+    sp[CTX_RET] = (void *)rt_ctx_start;
+    rt_ctx_switch(&w->sched_sp, sp);
+    after_switch(w);
+}
+
+/* First function on a fresh run stack. Never returns. */
+void rt_chain_entry(void) {
+    worker *w = cur_worker;
+    /* Thread locals may still hold a chain that parked here. */
+    inline_top = NULL;
+    cur_jmp = NULL;
+    cur_task = NULL;
+    cur_task_for_mem = NULL;
+    rt_cancel_flag = NULL;
+    sock_home_set(NULL);
+    if (w->start) {
+        rt_task *t = w->start;
+        w->start = NULL;
+        run_task(t);
+    } else {
+        main_code = main_fn();
+        fflush(stdout);
+        pthread_mutex_lock(&lock);
+        main_done = 1;
+        pthread_mutex_unlock(&lock);
+    }
+    w = cur_worker;
+    w->parking = NULL;
+    void *unused;
+    rt_ctx_switch(&unused, w->sched_sp);
+    abort();
+}
+
+/* The scheduler loop of one thread: resume its own parked chains first, then
+ * start new subroutines, else sleep. */
+static void schedule(worker *w) {
+    pthread_mutex_lock(&lock);
+    for (;;) {
+        if (main_done && !cur_task && w == main_worker) break;
+        rt_cont *c = w->ready;
+        if (c) {
+            w->ready = c->next;
+            if (!w->ready) w->ready_tail = NULL;
+            pthread_mutex_unlock(&lock);
+            resume(w, c);
+            pthread_mutex_lock(&lock);
+            continue;
+        }
+        if (head) {
+            rt_task *t = head;
+            unlink_task(t);
+            t->state = RUNNING;
+            if (head) wake_idle(); /* more for others */
+            pthread_mutex_unlock(&lock);
+            start_chain(w, t);
+            pthread_mutex_lock(&lock);
+            continue;
+        }
+        w->asleep = 1;
+        idle++;
+        w->next_idle = idle_workers;
+        idle_workers = w;
+        while (w->asleep) pthread_cond_wait(&w->cond, &lock);
+        idle--;
+        worker **p = &idle_workers; /* still on the list if woken for its own work */
+        while (*p && *p != w) p = &(*p)->next_idle;
+        if (*p) *p = w->next_idle;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+/* Call with `lock` held: there is new work anyone can do. */
+static void wake_idle(void) {
+    if (idle_workers) wake_worker(idle_workers);
+}
+
+/* ---- loops give up the thread now and then ---- */
+
+void rt_loop_tick(void) {
+    rt_check_cancel();
+    worker *w = cur_worker;
+    if (!w || !w->ready) return; /* a racy look; the next tick sees it */
+    if (now_ns() - w->slice < 10 * 1000000LL) return;
+    rt_cont *c = cont_here();
+    c->yielding = 1;
+    atomic_store(&c->state, C_WOKEN); /* parks, and goes straight to the back */
+    park(c);
+}
+
+/* ---- timers ---- */
+
+typedef struct {
+    int64_t at;
+    rt_cont *c;
+} timer;
+
+static pthread_mutex_t timer_lock = PTHREAD_MUTEX_INITIALIZER;
+static timer *timers;
+static int timer_n, timer_cap;
+static int poll_fd = -1, poll_pipe[2] = {-1, -1};
+static pthread_once_t poller_once = PTHREAD_ONCE_INIT;
+static void start_poller(void);
+
+static void poller_nudge(void) {
+    char b = 1;
+    ssize_t r = write(poll_pipe[1], &b, 1);
+    (void)r;
+}
+
+static void timer_add(int64_t at, rt_cont *c) {
+    pthread_once(&poller_once, start_poller);
+    pthread_mutex_lock(&timer_lock);
+    if (timer_n == timer_cap) {
+        int cap = timer_cap ? timer_cap * 2 : 64;
+        timer *t = realloc(timers, sizeof *t * (size_t)cap);
+        if (!t) {
+            pthread_mutex_unlock(&timer_lock);
+            rt_crash("out of memory", RT_NOWHERE);
+        }
+        timers = t;
+        timer_cap = cap;
+    }
+    int i = timer_n++;
+    while (i > 0 && timers[(i - 1) / 2].at > at) {
+        timers[i] = timers[(i - 1) / 2];
+        i = (i - 1) / 2;
+    }
+    timers[i] = (timer){at, c};
+    int first = i == 0;
+    pthread_mutex_unlock(&timer_lock);
+    if (first) poller_nudge();
+}
+
+/* Wakes what is due; returns ms until the next timer, or -1. */
+static int timers_fire(void) {
+    int64_t now = now_ns();
+    for (;;) {
+        pthread_mutex_lock(&timer_lock);
+        if (timer_n == 0) {
+            pthread_mutex_unlock(&timer_lock);
+            return -1;
+        }
+        if (timers[0].at > now) {
+            int64_t ms = (timers[0].at - now) / 1000000 + 1;
+            pthread_mutex_unlock(&timer_lock);
+            return ms > 1000000 ? 1000000 : (int)ms;
+        }
+        rt_cont *c = timers[0].c;
+        timer last = timers[--timer_n];
+        int i = 0;
+        for (;;) {
+            int k = 2 * i + 1;
+            if (k >= timer_n) break;
+            if (k + 1 < timer_n && timers[k + 1].at < timers[k].at) k++;
+            if (timers[k].at >= last.at) break;
+            timers[i] = timers[k];
+            i = k;
+        }
+        if (timer_n > 0) timers[i] = last;
+        pthread_mutex_unlock(&timer_lock);
+        rt_wake(c);
+    }
+}
+
+/* Sleep until `at` (now_ns) or a wake; returns 1 if the routine was stopped. */
+static int sleep_until(int64_t at) {
+    for (;;) {
+        if (rt_is_cancelled()) return 1;
+        if (now_ns() >= at) return 0;
+        rt_cont *c = arm();
+        timer_add(at, c);
+        if (rt_is_cancelled() || now_ns() >= at) {
+            disarm(c);
+            continue;
+        }
+        park(c);
+    }
+}
+
+/* ---- the poller: sockets and timers ---- */
+
+/* Who waits on each descriptor, to read and to write: lists through fd_next.
+ * Several may wait on one listener; an event wakes one of them. */
+typedef struct {
+    rt_cont *r, *w;
+} fd_wait;
+
+static rt_cont *fd_pop(rt_cont **list) {
+    rt_cont *c = *list;
+    if (c) *list = c->fd_next;
+    return c;
+}
+
+static void fd_drop(rt_cont **list, rt_cont *c) {
+    while (*list && *list != c) list = &(*list)->fd_next;
+    if (*list) *list = c->fd_next;
+}
+
+static pthread_mutex_t poll_lock = PTHREAD_MUTEX_INITIALIZER;
+static fd_wait *fd_waits;
+static int fd_cap;
+
+static void *poller(void *unused);
+
+static void start_poller(void) {
+    if (pipe(poll_pipe) != 0) abort();
+    fcntl(poll_pipe[0], F_SETFL, O_NONBLOCK);
+    fcntl(poll_pipe[0], F_SETFD, FD_CLOEXEC);
+    fcntl(poll_pipe[1], F_SETFD, FD_CLOEXEC);
+#ifdef __APPLE__
+    poll_fd = kqueue();
+    struct kevent ev;
+    EV_SET(&ev, poll_pipe[0], EVFILT_READ, EV_ADD, 0, 0, NULL);
+    kevent(poll_fd, &ev, 1, NULL, 0, NULL);
+#else
+    poll_fd = epoll_create1(EPOLL_CLOEXEC);
+    struct epoll_event ev = {.events = EPOLLIN, .data.fd = poll_pipe[0]};
+    epoll_ctl(poll_fd, EPOLL_CTL_ADD, poll_pipe[0], &ev);
+#endif
+    if (poll_fd < 0) abort();
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&th, &attr, poller, NULL);
+    pthread_attr_destroy(&attr);
+}
+
+/* Call with poll_lock held. Ask the system to tell us about `fd` again. */
+static void poll_arm(int fd) {
+    fd_wait *f = &fd_waits[fd];
+#ifdef __APPLE__
+    struct kevent ev[2];
+    int n = 0;
+    if (f->r) EV_SET(&ev[n++], fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, NULL);
+    if (f->w) EV_SET(&ev[n++], fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, NULL);
+    if (n) kevent(poll_fd, ev, n, NULL, 0, NULL);
+#else
+    struct epoll_event ev = {.events = (f->r ? EPOLLIN | EPOLLRDHUP : 0) | (f->w ? EPOLLOUT : 0) | EPOLLONESHOT, .data.fd = fd};
+    if (!f->r && !f->w) return;
+    if (epoll_ctl(poll_fd, EPOLL_CTL_MOD, fd, &ev) != 0 && errno == ENOENT) epoll_ctl(poll_fd, EPOLL_CTL_ADD, fd, &ev);
+#endif
+}
+
+/* `fd` is ready: wake one waiter for each direction, and ask again for the
+ * ones still waiting (the events are one-shot). With `all`, wake everyone. */
+static void fd_event(int fd, int readable, int writable, int all) {
+    rt_cont *wake[64];
+    int n = 0;
+    pthread_mutex_lock(&poll_lock);
+    if (fd < fd_cap) {
+        fd_wait *f = &fd_waits[fd];
+        do {
+            rt_cont *r = readable ? fd_pop(&f->r) : NULL, *w = writable ? fd_pop(&f->w) : NULL;
+            if (r) wake[n++] = r;
+            if (w) wake[n++] = w;
+            if (!r && !w) break;
+        } while (all && n < 62);
+        if (all && (f->r || f->w) && n >= 62) {
+            pthread_mutex_unlock(&poll_lock);
+            for (int i = 0; i < n; i++) rt_wake(wake[i]);
+            fd_event(fd, readable, writable, all);
+            return;
+        }
+        poll_arm(fd);
+    }
+    pthread_mutex_unlock(&poll_lock);
+    for (int i = 0; i < n; i++) rt_wake(wake[i]);
+}
+
+/* A socket was closed: wake whoever waits on it. */
+static void poller_closed(int fd) {
+    if (fd >= 0) fd_event(fd, 1, 1, 1);
+}
+
+static void *poller(void *unused) {
+    (void)unused;
+    for (;;) {
+        int ms = timers_fire();
+#ifdef __APPLE__
+        struct kevent evs[256];
+        struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000};
+        int n = kevent(poll_fd, NULL, 0, evs, 256, ms < 0 ? NULL : &ts);
+        for (int i = 0; i < n; i++) {
+            int fd = (int)evs[i].ident;
+            if (fd == poll_pipe[0]) {
+                char buf[256];
+                while (read(fd, buf, sizeof buf) > 0) {}
+                continue;
+            }
+            fd_event(fd, evs[i].filter == EVFILT_READ, evs[i].filter == EVFILT_WRITE, 0);
+        }
+#else
+        struct epoll_event evs[256];
+        int n = epoll_wait(poll_fd, evs, 256, ms);
+        for (int i = 0; i < n; i++) {
+            int fd = evs[i].data.fd;
+            if (fd == poll_pipe[0]) {
+                char buf[256];
+                while (read(fd, buf, sizeof buf) > 0) {}
+                continue;
+            }
+            uint32_t e = evs[i].events, bad = EPOLLERR | EPOLLHUP;
+            fd_event(fd, (e & (EPOLLIN | EPOLLRDHUP | bad)) != 0, (e & (EPOLLOUT | bad)) != 0, 0);
+        }
+#endif
+    }
+    return NULL;
+}
+
+/* Wait until `fd` is ready for `events` (POLLIN or POLLOUT), it is closed, the
+ * deadline passes (now_ns; -1 for none) or the routine is stopped. */
+static int park_fd(int fd, atomic_int *closed, short events, int64_t deadline) {
+    pthread_once(&poller_once, start_poller);
+    for (;;) {
+        if (rt_is_cancelled()) return WAIT_CANCELLED;
+        if (closed && atomic_load(closed)) return WAIT_CLOSED;
+        struct pollfd p = {fd, events, 0};
+        if (poll(&p, 1, 0) > 0) return WAIT_READY;
+        if (deadline >= 0 && now_ns() >= deadline) return WAIT_TIMEOUT;
+        rt_cont *c = arm();
+        pthread_mutex_lock(&poll_lock);
+        if (fd >= fd_cap) {
+            int cap = fd_cap ? fd_cap : 256;
+            while (cap <= fd) cap *= 2;
+            fd_wait *n = realloc(fd_waits, sizeof *n * (size_t)cap);
+            if (!n) {
+                pthread_mutex_unlock(&poll_lock);
+                rt_crash("out of memory", RT_NOWHERE);
+            }
+            memset(n + fd_cap, 0, sizeof *n * (size_t)(cap - fd_cap));
+            fd_waits = n;
+            fd_cap = cap;
+        }
+        rt_cont **list = events & POLLIN ? &fd_waits[fd].r : &fd_waits[fd].w;
+        fd_drop(list, c);
+        c->fd_next = *list;
+        *list = c;
+        poll_arm(fd);
+        pthread_mutex_unlock(&poll_lock);
+        if (deadline >= 0) timer_add(deadline, c);
+        /* Look again now that we are registered: what happened in between counts. */
+        if (rt_is_cancelled() || (closed && atomic_load(closed)) || poll(&p, 1, 0) > 0) {
+            disarm(c);
+        } else {
+            park(c);
+        }
+        pthread_mutex_lock(&poll_lock);
+        fd_drop(&fd_waits[fd].r, c);
+        fd_drop(&fd_waits[fd].w, c);
+        pthread_mutex_unlock(&poll_lock);
+    }
+}
+
+/* ---- helper threads for calls that block inside the system ----
+ * The routine parks while a helper makes the call. `fn` and `arg` must not
+ * point into the routine's stack: it is reused while the routine is parked. */
+
+typedef struct job {
+    void (*fn)(void *);
+    void *arg;
+    rt_cont *c;
+    atomic_int done;
+    struct job *next;
+} job;
+
+static pthread_mutex_t job_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t job_cond = PTHREAD_COND_INITIALIZER;
+static job *jobs, *jobs_tail;
+static int helpers, helpers_idle;
+
+static void *helper(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&job_lock);
+    for (;;) {
+        while (!jobs) {
+            helpers_idle++;
+            pthread_cond_wait(&job_cond, &job_lock);
+            helpers_idle--;
+        }
+        job *j = jobs;
+        jobs = j->next;
+        if (!jobs) jobs_tail = NULL;
+        pthread_mutex_unlock(&job_lock);
+        j->fn(j->arg);
+        rt_cont *c = j->c;
+        atomic_store(&j->done, 1);
+        rt_wake(c);
+        pthread_mutex_lock(&job_lock);
+    }
+    return NULL;
+}
+
+/* Run fn(arg) on a helper thread and wait for it. Can't be stopped half-way. */
+static void rt_blocking(void (*fn)(void *), void *arg) {
+    if (!cur_worker) {
+        fn(arg);
+        return;
+    }
+    job *j = calloc(1, sizeof *j);
+    if (!j) rt_crash("out of memory", RT_NOWHERE);
+    j->fn = fn;
+    j->arg = arg;
+    rt_cont *c = arm();
+    j->c = c;
+    pthread_mutex_lock(&job_lock);
+    if (jobs_tail) jobs_tail->next = j;
+    else jobs = j;
+    jobs_tail = j;
+    if (helpers_idle == 0 && helpers < 64) {
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&th, &attr, helper, NULL) == 0) helpers++;
+        pthread_attr_destroy(&attr);
+    }
+    pthread_cond_signal(&job_cond);
+    pthread_mutex_unlock(&job_lock);
+    for (;;) {
+        if (atomic_load(&j->done)) {
+            disarm(c);
+            break;
+        }
+        park(c);
+        if (atomic_load(&j->done)) break;
+        c = arm();
+        j->c = c; /* the same cont; re-armed for the next wait */
+    }
+    free(j);
+}
+
+/* ---- threads ---- */
+
+static void *worker_thread(void *arg) {
+    worker *w = arg;
+    cur_worker = w;
+    stack_guard_run(w);
+    schedule(w);
+    return NULL;
+}
+
+/* Call with `lock` held. */
+static void start_worker(void) {
+    worker *w = new_worker(run_stack_size);
+    if (!w) return;
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 1u << 20);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &attr, worker_thread, w) == 0) threads++;
+    pthread_attr_destroy(&attr);
+}
+
+/* Runs `main` as the first chain on this thread, with every other worker
+ * started; returns its exit code once it is done. */
+int rt_run_main(int (*fn)(void)) {
+    struct rlimit rl;
+    size_t size = 8u << 20;
+    if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > size) size = (size_t)rl.rlim_cur;
+    if (size > (1u << 30)) size = 1u << 30;
+    main_worker = new_worker(size);
+    if (!main_worker) {
+        fprintf(stderr, "crash: out of memory\n");
+        return 101;
+    }
+    cur_worker = main_worker;
+    stack_guard_run(main_worker);
+    main_fn = fn;
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    const char *env = getenv("ROUTINE_THREADS");
+    if (env && atoi(env) > 0) n = atoi(env);
+    if (n < 1) n = 1;
+    pthread_mutex_lock(&lock);
+    cores = (int)n;
+    threads = 1;
+    for (long i = 1; i < n; i++) start_worker();
+    pthread_mutex_unlock(&lock);
+    start_chain(main_worker, NULL);
+    schedule(main_worker);
+    return main_code;
+}

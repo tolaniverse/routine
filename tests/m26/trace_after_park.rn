@@ -1,0 +1,40 @@
+# expect-output:
+# crash: division by zero (line 13)
+# boom    trace_after_park.rn line 13
+# outer   trace_after_park.rn line 22 (spawn)
+# middle  trace_after_park.rn line 29
+# main    trace_after_park.rn line 34 (spawn)
+import std.io
+
+## The child crashes after its parent has parked at `}`: the trace still goes
+## through the parent's calls.
+rn boom(i64 d) <- i64 {
+    sleep(100ms)
+    return 1 / d
+}
+
+rn other <- i64 {
+    return 1
+}
+
+rn outer <- i64 {
+    spawn {
+        a = boom(0)
+        b = other()
+    }
+    return a + b
+}
+
+rn middle <- i64 {
+    return outer()
+}
+
+rn main {
+    spawn {
+        x = middle()
+    } catch (e) {
+        io.out("$e\n${e.trace}")
+        return
+    }
+    io.out("$x")
+}

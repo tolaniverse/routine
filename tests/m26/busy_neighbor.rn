@@ -1,0 +1,36 @@
+# expect-output:
+# ticks: true
+# busy: done
+import std.io
+
+## A routine that computes for a long time without waiting doesn't keep the
+## ones parked on its thread from going on: loops give up the thread now and
+## then. With one thread, the ticker only gets to run because of that.
+rn busy <- str {
+    mut x = 0
+    for i in 0..400000000 {
+        x = wrap(x + i)
+    }
+    if x == 7 {
+        return "unlikely"
+    }
+    return "done"
+}
+
+rn ticker <- i64 {
+    mut n = 0
+    for _ in 0..10 {
+        sleep(10ms)
+        n = n + 1
+    }
+    return n
+}
+
+rn main {
+    spawn {
+        b = busy()
+        t = ticker()
+    }
+    io.out("ticks: ${t == 10}")
+    io.out("busy: $b")
+}

@@ -1,0 +1,29 @@
+# expect-output:
+# 20000 deep, then waited
+import std.io
+
+## A subroutine that waits from deep in a recursion saves a big stack, and it
+## comes back right.
+rn down(i64 n, inbox[i64] gate) <- i64 {
+    if n == 0 {
+        match gate.recv() {
+            none  -> return 0
+            i64 _ -> return 0
+        }
+    }
+    return down(n - 1, gate) + 1
+}
+
+rn opener(inbox[i64] gate) {
+    sleep(100ms)
+    gate.send(1)
+}
+
+rn main {
+    gate = inbox[i64](size: 1)
+    spawn {
+        d = down(20000, gate)
+        opener(gate)
+    }
+    io.out("$d deep, then waited")
+}

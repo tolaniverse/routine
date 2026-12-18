@@ -1,0 +1,34 @@
+# expect-output:
+# 100000 round trips
+import std.io
+
+## Two subroutines hand a number back and forth: every message parks one and
+## wakes the other.
+rn ping(inbox[i64] to, inbox[i64] from, i64 n) <- i64 {
+    mut got = 0
+    for i in 0..n {
+        to.send(i)
+        match from.recv() {
+            none  -> return got
+            i64 _ -> got = got + 1
+        }
+    }
+    to.close()
+    return got
+}
+
+rn pong(inbox[i64] from, inbox[i64] to) {
+    for x in from {
+        to.send(x)
+    }
+}
+
+rn main {
+    a = inbox[i64](size: 1)
+    b = inbox[i64](size: 1)
+    spawn {
+        n = ping(a, b, 100000)
+        pong(a, b)
+    }
+    io.out("$n round trips")
+}

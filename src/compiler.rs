@@ -87,6 +87,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("json.inc", include_str!("../runtime/json.inc")),
     ("float.inc", include_str!("../runtime/float.inc")),
     ("map.inc", include_str!("../runtime/map.inc")),
+    ("sched.inc", include_str!("../runtime/sched.inc")),
 ];
 
 fn no_compiler(e: std::io::Error) -> BuildFailure {

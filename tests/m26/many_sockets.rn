@@ -1,0 +1,59 @@
+# expect-output:
+# 300 answers, 300 served
+import std.io
+import std.net
+
+## A server and 300 clients in one program. Every connection is a parked
+## subroutine on the poller, not a thread.
+rn serve(net.Listener l, i64 n) <- i64 | error {
+    if n == 1 {
+        c = l.accept()?
+        match c.read_until("\n", 100, 10s)? {
+            none       -> return 0
+            []u8 line -> c.write(line, 10s)?
+        }
+        return 1
+    }
+    spawn {
+        a = serve(l, n / 2)
+        b = serve(l, n - n / 2)
+    } catch (e) {
+        return e
+    }
+    return a + b
+}
+
+rn ask(i64 port, i64 n) <- i64 | error uses net("127.0.0.1") {
+    if n == 1 {
+        c = net.dial("127.0.0.1", port, 10s)?
+        c.write("hello\n".bytes(), 10s)?
+        match c.read_until("\n", 100, 10s)? {
+            none       -> return 0
+            []u8 back -> {
+                if back.text()? == "hello\n" {
+                    return 1
+                }
+                return 0
+            }
+        }
+    }
+    spawn {
+        a = ask(port, n / 2)
+        b = ask(port, n - n / 2)
+    } catch (e) {
+        return e
+    }
+    return a + b
+}
+
+rn main <- void | error uses net("127.0.0.1"), net.listen("127.0.0.1") {
+    l = net.listen("127.0.0.1", 0)?
+    port = l.local()?.port
+    spawn {
+        served = serve(l, 300)
+        answers = ask(port, 300)
+    } catch (e) {
+        return e
+    }
+    io.out("$answers answers, $served served")
+}

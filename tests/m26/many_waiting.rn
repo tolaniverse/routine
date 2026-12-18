@@ -1,0 +1,38 @@
+# expect-output:
+# 20000 waited
+import std.io
+
+## 20,000 subroutines wait on one inbox at the same time (each used to hold a
+## thread, and only about 4,000 could), then are let go together.
+rn wait(inbox[i64] gate) <- i64 {
+    match gate.recv() {
+        none  -> return 1
+        i64 _ -> return 1
+    }
+}
+
+rn group(inbox[i64] gate, i64 n) <- i64 {
+    if n <= 1 {
+        return wait(gate)
+    }
+    spawn {
+        a = group(gate, n / 2)
+        b = group(gate, n - n / 2)
+    }
+    return a + b
+}
+
+rn opener(inbox[i64] gate) <- i64 {
+    sleep(300ms)
+    gate.close()
+    return 0
+}
+
+rn main {
+    gate = inbox[i64](size: 1)
+    spawn {
+        n = group(gate, 20000)
+        o = opener(gate)
+    }
+    io.out("${n + o} waited")
+}

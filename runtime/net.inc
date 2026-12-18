@@ -11,7 +11,6 @@
  */
 
 enum { SOCK_CONN = 1, SOCK_LISTENER, SOCK_UDP };
-enum { WAIT_READY = 1, WAIT_TIMEOUT, WAIT_CLOSED, WAIT_CANCELLED };
 
 typedef struct sock {
     int fd, kind;
@@ -110,9 +109,10 @@ static size_t fetch_write(char *data, size_t size, size_t n, void *arg) {
 }
 
 /* Called by curl about once a second, or more: stops when the routine is. */
+/* Runs on a helper thread: `arg` is the routine's cancel flag. */
 static int fetch_progress(void *arg, int64_t a, int64_t b, int64_t c, int64_t d) {
-    (void)arg, (void)a, (void)b, (void)c, (void)d;
-    return rt_is_cancelled();
+    (void)a, (void)b, (void)c, (void)d;
+    return arg && atomic_load((atomic_int *)arg);
 }
 
 /* Must accept exactly what `parse_url` in src/ast.rs accepts. Returns the
@@ -203,6 +203,7 @@ static void slot_close(slot *sl) {
     sl->gen = (sl->gen + 1) & 0x7fffffff;
     atomic_fetch_sub(&rt_live_sockets, 1);
     atomic_store(&s->closed, 1);
+    poller_closed(s->fd); /* whoever waits on it notices now */
     if (s->refs == 0) sock_free(s);
     else if (!s->tls) shutdown(s->fd, SHUT_RDWR);
 }
@@ -255,6 +256,14 @@ static int64_t sock_add(int fd, int kind, void *tls) {
 }
 
 static _Thread_local rt_arena *sock_home;
+
+static void sock_home_set(rt_arena *a) {
+    sock_home = a;
+}
+
+static rt_arena *sock_home_get(void) {
+    return sock_home;
+}
 
 void rt_sock_home(rt_arena *home) {
     sock_home = home;
@@ -339,33 +348,10 @@ static int64_t deadline_after(int64_t timeout) {
     return timeout > INT64_MAX - now ? INT64_MAX : now + timeout;
 }
 
-/* Wait until `fd` is ready. deadline < 0 waits for ever. */
+/* Wait until `fd` is ready. deadline < 0 waits for ever. The routine parks
+ * meanwhile (sched.inc), so waiting costs no thread. */
 static int wait_fd(int fd, atomic_int *closed, short events, int64_t deadline) {
-    int result = 0;
-    block_begin();
-    while (!result) {
-        if (rt_is_cancelled()) {
-            result = WAIT_CANCELLED;
-            break;
-        }
-        if (closed && atomic_load(closed)) {
-            result = WAIT_CLOSED;
-            break;
-        }
-        int slice = 100;
-        if (deadline >= 0) {
-            int64_t left = deadline - now_ns();
-            if (left <= 0) slice = 0;
-            else if (left < 100 * 1000000LL) slice = (int)(left / 1000000) + 1;
-        }
-        struct pollfd p = {fd, events, 0};
-        int n = poll(&p, 1, slice);
-        if (n > 0 && rt_is_cancelled()) result = WAIT_CANCELLED; /* don't take what nobody wants */
-        else if (n > 0) result = closed && atomic_load(closed) ? WAIT_CLOSED : WAIT_READY;
-        else if (slice == 0) result = WAIT_TIMEOUT;
-    }
-    block_end();
-    return result;
+    return park_fd(fd, closed, events, deadline);
 }
 
 static const char *wait_text(int w) {
@@ -389,17 +375,44 @@ static char *host_arg(rt_str host_s, rt_error *err) {
     return cstr(host_s);
 }
 
+typedef struct {
+    char *host, port[16];
+    struct addrinfo hints, *res;
+    int rc;
+} lookup_job;
+
+static void lookup_on_helper(void *arg) {
+    lookup_job *j = arg;
+    j->rc = getaddrinfo(j->host, j->port, &j->hints, &j->res);
+}
+
+typedef struct {
+    struct sockaddr_storage addr;
+    socklen_t len;
+    char name[NI_MAXHOST];
+    int rc;
+} name_job;
+
+static void name_on_helper(void *arg) {
+    name_job *j = arg;
+    j->rc = getnameinfo((struct sockaddr *)&j->addr, j->len, j->name, sizeof j->name, NULL, 0, NI_NAMEREQD);
+}
+
 static int resolve(const char *host, int64_t port, int family, int type, int flags, struct addrinfo **res, const char *what,
                    rt_error *err) {
     char portstr[16];
     snprintf(portstr, sizeof portstr, "%lld", (long long)port);
-    struct addrinfo hints = {0};
-    hints.ai_family = family;
-    hints.ai_socktype = type;
-    hints.ai_flags = flags;
-    block_begin();
-    int rc = getaddrinfo(host, portstr, &hints, res);
-    block_end();
+    lookup_job *j = calloc(1, sizeof *j);
+    if (!j || !(j->host = strdup(host))) rt_crash("out of memory", RT_NOWHERE);
+    snprintf(j->port, sizeof j->port, "%s", portstr);
+    j->hints.ai_family = family;
+    j->hints.ai_socktype = type;
+    j->hints.ai_flags = flags;
+    rt_blocking(lookup_on_helper, j);
+    int rc = j->rc;
+    *res = j->res;
+    free(j->host);
+    free(j);
     if (rc != 0) *err = error_text("cannot resolve %s: %s", what, gai_strerror(rc));
     return rc;
 }
@@ -445,12 +458,15 @@ int rt_net_reverse(rt_str ip_s, rt_str *out, rt_error *err, const rt_caps *caps,
     struct addrinfo *res;
     int failed = resolve(ip, 0, AF_UNSPEC, SOCK_STREAM, AI_NUMERICHOST, &res, ip, err);
     if (!failed) {
-        char name[NI_MAXHOST];
-        block_begin();
-        int rc = getnameinfo(res->ai_addr, res->ai_addrlen, name, sizeof name, NULL, 0, NI_NAMEREQD);
-        block_end();
+        name_job *j = calloc(1, sizeof *j);
+        if (!j) rt_crash("out of memory", line);
+        memcpy(&j->addr, res->ai_addr, res->ai_addrlen);
+        j->len = (socklen_t)res->ai_addrlen;
+        rt_blocking(name_on_helper, j);
+        int rc = j->rc;
         if (rc != 0) *err = error_text("no name for %s: %s", ip, gai_strerror(rc));
-        else *out = copy_out(name, (int64_t)strlen(name));
+        else *out = copy_out(j->name, (int64_t)strlen(j->name));
+        free(j);
         failed = rc != 0;
         freeaddrinfo(res);
     }
@@ -953,7 +969,8 @@ static CURL *curl_open(const char *url) {
               curl.setopt(c, 52 /* FOLLOWLOCATION */, 0L) | curl.setopt(c, 10004 /* PROXY */, "") |
               curl.setopt(c, 64 /* SSL_VERIFYPEER */, 1L) | curl.setopt(c, 81 /* SSL_VERIFYHOST */, 2L) |
               curl.setopt(c, 99 /* NOSIGNAL */, 1L) | curl.setopt(c, 43 /* NOPROGRESS */, 0L) |
-              curl.setopt(c, 20219 /* XFERINFOFUNCTION */, fetch_progress);
+              curl.setopt(c, 20219 /* XFERINFOFUNCTION */, fetch_progress) |
+              curl.setopt(c, 10057 /* XFERINFODATA */, (void *)rt_cancel_flag);
     if (bad) {
         curl.cleanup(c);
         return NULL;
@@ -961,12 +978,26 @@ static CURL *curl_open(const char *url) {
     return c;
 }
 
-static int curl_perform(CURL *c) {
-    block_begin();
+typedef struct {
+    CURL *c;
+    int rc;
+} perform_job;
+
+static void perform_on_helper(void *arg) {
+    perform_job *j = arg;
     pipe_guard g = pipe_guard_begin();
-    int rc = curl.perform(c);
+    j->rc = curl.perform(j->c);
     pipe_guard_end(g);
-    block_end();
+}
+
+/* Everything curl writes to must be on the heap: the routine parks meanwhile. */
+static int curl_perform(CURL *c) {
+    perform_job *j = malloc(sizeof *j);
+    if (!j) rt_crash("out of memory", RT_NOWHERE);
+    j->c = c;
+    rt_blocking(perform_on_helper, j);
+    int rc = j->rc;
+    free(j);
     return rc;
 }
 
@@ -1223,51 +1254,56 @@ static const char *http_run(const rt_request *r, const rt_caps *caps, rt_at line
 }
 
 int rt_net_request(rt_request req, rt_response *out, rt_error *err, const rt_caps *caps, rt_at line) {
-    exchange x = {0};
+    exchange *x = calloc(1, sizeof *x);
+    if (!x) rt_crash("out of memory", line);
     char what[300] = "", *url = NULL;
-    const char *why = http_run(&req, caps, line, &x, &url, what, sizeof what, err);
+    const char *why = http_run(&req, caps, line, x, &url, what, sizeof what, err);
     if (why) {
         if (*why) *err = error_text("request to %s failed: %s", what, why);
         free(url);
-        exchange_free(&x);
+        exchange_free(x);
+        free(x);
         return 1;
     }
-    const char *v = x.version == 1 ? "1.0" : x.version == 2 ? "1.1" : x.version == 3 ? "2" : x.version >= 30 ? "3" : "";
-    rt_str body = copy_out(x.body.buf ? x.body.buf : "", (int64_t)x.body.len);
-    out->f_status = x.status;
+    const char *v = x->version == 1 ? "1.0" : x->version == 2 ? "1.1" : x->version == 3 ? "2" : x->version >= 30 ? "3" : "";
+    rt_str body = copy_out(x->body.buf ? x->body.buf : "", (int64_t)x->body.len);
+    out->f_status = x->status;
     out->f_version = copy_out(v, (int64_t)strlen(v));
-    out->f_headers = parse_headers(x.head.buf ? x.head.buf : "", x.head.len);
+    out->f_headers = parse_headers(x->head.buf ? x->head.buf : "", x->head.len);
     out->f_body = (rt_bytes){(uint8_t *)body.ptr, body.len};
     out->f_url = copy_out(url, (int64_t)strlen(url));
-    out->f_remote = (rt_addr){copy_out(x.ip, (int64_t)strlen(x.ip)), x.port};
+    out->f_remote = (rt_addr){copy_out(x->ip, (int64_t)strlen(x->ip)), x->port};
     /* curl counts from the start; report each phase by itself. */
-    out->f_timing = (rt_timing){x.dns * 1000, (x.connect > x.dns ? x.connect - x.dns : 0) * 1000,
-                                (x.tls > x.connect ? x.tls - x.connect : 0) * 1000, x.first * 1000, x.total * 1000};
+    out->f_timing = (rt_timing){x->dns * 1000, (x->connect > x->dns ? x->connect - x->dns : 0) * 1000,
+                                (x->tls > x->connect ? x->tls - x->connect : 0) * 1000, x->first * 1000, x->total * 1000};
     free(url);
-    exchange_free(&x);
+    exchange_free(x);
+    free(x);
     return 0;
 }
 
 int rt_net_fetch(rt_str url_s, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line) {
     rt_request r = {.f_url = url_s, .f_method = RT_STR("GET", 3), .f_timeout = INT64_MAX,
                     .f_connect_timeout = 30000000000LL, .f_max_bytes = INT64_MAX};
-    exchange x = {0};
+    exchange *x = calloc(1, sizeof *x);
+    if (!x) rt_crash("out of memory", line);
     char what[300] = "", *url = NULL;
-    const char *why = http_run(&r, caps, line, &x, &url, what, sizeof what, err);
+    const char *why = http_run(&r, caps, line, x, &url, what, sizeof what, err);
     int failed = 1;
     if (why) {
         if (*why) *err = error_text("cannot fetch %s: %s", what, why);
-    } else if (x.status < 200 || x.status >= 300) {
+    } else if (x->status < 200 || x->status >= 300) {
         char code[64];
-        snprintf(code, sizeof code, "%ld%s", x.status,
-                 x.status >= 300 && x.status < 400 ? " (redirects are not followed)" : "");
+        snprintf(code, sizeof code, "%ld%s", x->status,
+                 x->status >= 300 && x->status < 400 ? " (redirects are not followed)" : "");
         *err = error_text("%s answered HTTP %s", what, code);
     } else {
-        *out = copy_out(x.body.buf ? x.body.buf : "", (int64_t)x.body.len);
+        *out = copy_out(x->body.buf ? x->body.buf : "", (int64_t)x->body.len);
         failed = 0;
     }
     free(url);
-    exchange_free(&x);
+    exchange_free(x);
+    free(x);
     return failed;
 }
 

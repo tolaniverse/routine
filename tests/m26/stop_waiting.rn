@@ -1,0 +1,45 @@
+# expect-output:
+# fast won
+# stopped waiting in: sleep, inbox, socket
+import std.io
+import std.net
+
+## The losers of `spawn first` are parked (on a timer, an inbox, a socket) and
+## are stopped at once: the block ends long before any of them would.
+rn slow_sleep <- str {
+    sleep(1h)
+    return "sleep"
+}
+
+rn slow_inbox(inbox[str] never) <- str {
+    match never.recv() {
+        none  -> return "closed"
+        str s -> return s
+    }
+}
+
+rn slow_socket(net.Listener l) <- str | error {
+    c = l.accept()?
+    c.close()
+    return "accepted"
+}
+
+rn fast <- str {
+    sleep(50ms)
+    return "fast won"
+}
+
+rn main <- void | error uses net.listen("127.0.0.1") {
+    never = inbox[str](size: 1)
+    l = net.listen("127.0.0.1", 0)?
+    spawn first {
+        r = slow_sleep()
+        r = slow_inbox(never)
+        r = slow_socket(l)
+        r = fast()
+    } catch (e) {
+        return e
+    }
+    io.out(r)
+    io.out("stopped waiting in: sleep, inbox, socket")
+}
