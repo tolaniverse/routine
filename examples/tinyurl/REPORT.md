@@ -1,10 +1,39 @@
-# tinyurl under load: Routine 0.8.0, Postgres, no cache
+# TinyURL under load: Postgres, no application cache
 
 December 2026. MacBook (8 cores, 8 GB), Postgres 17 in Docker (OrbStack) on the same
-machine, 100,000 links. k6 on the same machine: 90% redirects (`GET /<code>`),
+machine. k6 on the same machine selects redirects from the first 100,000 links:
+90% redirects (`GET /<code>`),
 10% new links (`POST /shorten`). Every request is one Postgres query.
 
-## Summary
+## One subroutine per client connection (`5327d49`)
+
+With 200 keep-alive clients, TinyURL handled **9,487 requests/s with no
+observed failures**, using 52.1 MB of server memory and 64 Postgres connections.
+With 1,000 keep-alive clients, it handled 6,989 requests/s with 0.85% failures.
+Opening a new connection per request at that load still failed 15.97% of the time.
+
+`start` lets the accept loop take the next client while the previous handler
+waits. Handlers borrow a database connection from an inbox for each request.
+All six runs used the same 64 database connections.
+
+| Clients | Keep-alive | Requests/s (including failures) | Median ms | p95 ms | p99 ms | Failed % | Peak server RSS MB |
+|---:|:---:|---:|---:|---:|---:|---:|---:|
+| 50 | yes | 9,981 | 1.7 | 11.1 | 73.8 | 0 | 22.7 |
+| 50 | no | 7,250 | 2.0 | 15.3 | 202.3 | 0 | 17.3 |
+| 200 | yes | 9,487 | 3.2 | 45.5 | 263.5 | 0 | 52.1 |
+| 200 | no | 6,208 | 6.4 | 177.5 | 485.4 | 0.33 | 59.2 |
+| 1,000 | yes | 6,989 | 5.0 | 206.4 | 5,085.7 | 0.85 | 120.5 |
+| 1,000 | no | 3,633 | 18.8 | 885.9 | 7,854.6 | 15.97 | 120.5 |
+
+At 200 keep-alive clients, the old 64-worker server counted 14,107 requests/s,
+but only about 3,950/s succeeded. The old **256-worker** server handled 12,139/s
+without failures, faster than `start` at that load, using four times as many
+database connections. The gain here is serving more clients with a fixed
+database pool. These are individual runs; the benchmark changes both the
+runtime and the server and does not isolate the cost of starting a subroutine.
+RSS excludes Postgres and k6.
+
+## Routine 0.8.0 baseline: fixed workers
 
 - **Up to about 13,000 requests per second, all correct**, when clients reuse
   connections and there are no more clients than workers. Median under 2 ms.
@@ -124,6 +153,15 @@ messages, which said what to do each time.
 docker run -d --name tinyurl-pg -p 127.0.0.1:5433:5432 \
   -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=tinyurl postgres:17 -c max_connections=2000
 routine build examples/tinyurl/main.rn
-./build/examples_tinyurl_main 8080 64          # port, workers
+./build/examples_tinyurl_main 8080             # for the old server: 8080 64
+```
+
+Use a `routine` CLI built from `5327d49` for the `start` server. On a fresh
+database, once the server has created its table, seed the IDs the load script
+will request. Run k6 from a second terminal:
+
+```
+docker exec tinyurl-pg psql -U postgres -d tinyurl -c \
+  "insert into links (url) select 'https://example.com/' || i from generate_series(1,100000) as i"
 k6 run -e VUS=50 -e REUSE=1 examples/tinyurl/load.js
 ```
