@@ -1,0 +1,20 @@
+# expect-output:
+# went on
+# expect-stderr: outer  trace.rn line 14 (start)
+import std.io
+
+rn boom(i64 d) {
+    sleep(30ms)
+    io.out("${10 / d}")
+}
+
+## The trace of a started routine goes through the line that started it,
+## though that routine has moved on.
+rn outer {
+    start boom(0)
+    io.out("went on")
+}
+
+rn main {
+    outer()
+}

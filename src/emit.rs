@@ -79,6 +79,19 @@ fn concrete(t: &Type) -> Type {
     }
 }
 
+/// Does this body use `start` (not counting inline routines, which can't)?
+fn has_start(b: &Block) -> bool {
+    b.iter().any(|s| match &s.kind {
+        StmtKind::Start { .. } => true,
+        StmtKind::If { then, els, .. } => has_start(then) || els.as_ref().is_some_and(|e| has_start(e)),
+        StmtKind::For { body, .. } | StmtKind::Forever(body, _) => has_start(body),
+        StmtKind::First(arms) => arms.iter().any(|a| has_start(&a.body)),
+        StmtKind::Match { arms, .. } => arms.iter().any(|a| has_start(&a.body)),
+        StmtKind::Spawn { catch, .. } => catch.as_ref().is_some_and(|c| has_start(&c.body)),
+        _ => false,
+    })
+}
+
 /// `net.Addr` -> `net$Addr` and `Box[i64]` -> `Box$5bi64$5d`, which no Routine
 /// name can clash with.
 fn c_ident(name: &str) -> String {
@@ -441,9 +454,40 @@ impl<'a> Emitter<'a> {
 
     fn routine(&mut self, r: &'a Routine) {
         let sig = self.signature(&r.name, &r.params, &r.ret);
+        let starts = has_start(&r.body);
         let table = self.cap_table(&r.caps());
         self.cap_stack.push(table);
         self.rets.push(r.ret.clone());
+        if starts {
+            // The body, and around it what waits for the subroutines it started.
+            let id = c_ident(&r.name);
+            let body = sig.replacen(&format!("rn_{id}(const rt_frame *_up"), &format!("rn_{id}$body(const rt_frame *_up, rt_started *_st"), 1);
+            let ps: Vec<String> = r.params.iter().map(|p| format!("v_{}", p.name)).collect();
+            let args = std::iter::once("_up").chain(std::iter::once("&_st")).map(str::to_string).chain(ps).collect::<Vec<_>>().join(", ");
+            let ret = self.ct(&r.ret);
+            let mut wrap = format!("{body};\n{sig} {{\n    rt_started _st = {{0}};\n");
+            if r.ret == Type::Void {
+                write!(wrap, "    rn_{id}$body({args});\n    rt_started_wait(&_st);\n}}\n\n").unwrap();
+            } else {
+                write!(wrap, "    {ret} r = rn_{id}$body({args});\n    rt_started_wait(&_st);\n    return r;\n}}\n\n").unwrap();
+            }
+            self.line(&format!("{body} {{"));
+            self.indent += 1;
+            self.line("rt_frame _fr = {_up, 0, 0};");
+            self.line("_again:;");
+            self.current = Some(r);
+            self.last = r.ret == Type::Void;
+            self.block(&r.body);
+            self.current = None;
+            self.function_end(&r.ret, r.line);
+            self.indent -= 1;
+            self.line("}");
+            self.out.push('\n');
+            self.out.push_str(&wrap);
+            self.rets.pop();
+            self.cap_stack.pop();
+            return;
+        }
         self.line(&format!("{sig} {{"));
         self.indent += 1;
         self.line("rt_frame _fr = {_up, 0, 0};");
@@ -592,6 +636,7 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("goto {cont};"));
             }
             StmtKind::First(arms) => self.first_stmt(arms),
+            StmtKind::Start { call, restart } => self.start_stmt(call, restart.as_ref(), s.line),
             StmtKind::If { cond, then, els } => {
                 let c = self.expr(cond);
                 self.line(&format!("if ({c}) {{"));
@@ -1035,6 +1080,126 @@ impl<'a> Emitter<'a> {
 
     // ---------- spawn ----------
 
+    /// A call run as a subroutine: the fields of its argument record (field,
+    /// type, value now) and the call, made from a record `s`.
+    fn lower_call(&mut self, call: &Expr) -> (Vec<(String, Type, String)>, String) {
+        let mut fields: Vec<(String, Type, String)> = Vec::new(); // (field, type, atom)
+        let call_expr: String;
+        match &call.kind {
+            ExprKind::Call { callee, args, res } => {
+                let mut atoms = Vec::new();
+                if *res == CallRes::Closure {
+                    let f = self.expr(callee);
+                    fields.push(("f".into(), concrete(&callee.ty), f));
+                }
+                for (i, a) in args.iter().enumerate() {
+                    let at = self.expr(&a.value);
+                    let ty = a.value.coerce.clone().unwrap_or_else(|| concrete(&a.value.ty));
+                    fields.push((format!("a{i}"), ty, at));
+                    atoms.push(format!("s->a{i}"));
+                }
+                call_expr = match res {
+                    CallRes::Routine(name) => format!("rn_{}({})", c_ident(name), with_frame("&s->at.at", &atoms)),
+                    _ => {
+                        let Type::Func(ps, r, _) = concrete(&callee.ty) else { unreachable!() };
+                        let rc = self.ct(&r);
+                        let mut sig = format!("{rc} (*)(void *, const rt_frame *");
+                        for p in &ps {
+                            let pc = self.ct(p);
+                            write!(sig, ", {pc}").unwrap();
+                        }
+                        sig.push(')');
+                        let mut all = vec!["s->f.env".to_string(), "&s->at.at".to_string()];
+                        all.extend(atoms);
+                        format!("(({sig})s->f.fn)({})", all.join(", "))
+                    }
+                };
+            }
+            ExprKind::Method { recv, args, res: res @ (CallRes::Routine(_) | CallRes::Interface(..)), .. } => {
+                let r = self.expr(recv);
+                fields.push(("a0".into(), concrete(&recv.ty), r));
+                let mut atoms = vec!["s->a0".to_string()];
+                for (i, a) in args.iter().enumerate() {
+                    let at = self.expr(&a.value);
+                    let ty = a.value.coerce.clone().unwrap_or_else(|| concrete(&a.value.ty));
+                    fields.push((format!("a{}", i + 1), ty, at));
+                    atoms.push(format!("s->a{}", i + 1));
+                }
+                call_expr = match res {
+                    CallRes::Interface(name, i) => self.interface_call(name, *i, "s->a0", "&s->at.at", &atoms[1..]),
+                    CallRes::Routine(name) => format!("rn_{}({})", c_ident(name), with_frame("&s->at.at", &atoms)),
+                    _ => unreachable!("just matched"),
+                };
+            }
+            _ => unreachable!("checker only allows routine calls in spawn"),
+        }
+        (fields, call_expr)
+    }
+
+    /// `start f(x)`: the arguments are copied out of this routine's memory
+    /// (it goes on, and may free it), and copied again into the subroutine's
+    /// own when it runs, so sockets end up owned by it.
+    fn start_stmt(&mut self, call: &Expr, restart: Option<&Restart>, line: usize) {
+        self.line("{");
+        self.indent += 1;
+        let id = self.fresh("st").trim_start_matches('_').to_string();
+        let (fields, call_expr) = self.lower_call(call);
+        let mut def = format!("struct {id} {{\n    rt_spawn_frame at;\n");
+        for (f, t, _) in &fields {
+            let c = self.ct(t);
+            writeln!(def, "    {c} {f};").unwrap();
+        }
+        def.push_str("};\n");
+        let mut copies = String::new();
+        for (f, t, _) in &fields {
+            let v = self.copy_value(t, &format!("m->{f}"));
+            writeln!(copies, "    s->{f} = {v};").unwrap();
+        }
+        writeln!(
+            def,
+            "static int {id}_run(void *p) {{\n    struct {id} *m = p;\n    struct {id} *s = rt_alloc(sizeof *s);\n    s->at = m->at;\n{copies}    (void)({call_expr});\n    return 0;\n}}\n"
+        )
+        .unwrap();
+        self.lifted.push_str(&def);
+        let (msg, prev, a) = (self.fresh("msg"), self.fresh("prev"), self.fresh("args"));
+        self.line(&format!("rt_msg *{msg} = rt_msg_new();"));
+        self.line(&format!("rt_arena *{prev} = rt_arena_swap(&{msg}->arena);"));
+        self.line(&format!("struct {id} *{a} = rt_alloc(sizeof *{a});"));
+        self.line(&format!("{a}->at = (rt_spawn_frame){{{{_up, {line}, RT_IN_START}}, NULL}};"));
+        for (f, t, atom) in &fields {
+            let v = self.copy_value(t, atom);
+            self.line(&format!("{a}->{f} = {v};"));
+        }
+        self.line(&format!("rt_arena_swap({prev});"));
+        let (policy, max, lo, hi) = match restart {
+            Some(r) => {
+                let policy = match r.policy {
+                    Policy::Never => "RT_NEVER",
+                    Policy::OnError => "RT_ON_ERROR",
+                    Policy::Always => "RT_ALWAYS",
+                };
+                let max = match &r.max {
+                    Some(m) => self.expr(m),
+                    None => "5".to_string(),
+                };
+                let (lo, hi) = match &r.backoff {
+                    Some((lo, hi)) => (self.expr(lo), self.expr(hi)),
+                    None => ("0".to_string(), "0".to_string()),
+                };
+                (policy, max, lo, hi)
+            }
+            None => ("RT_NEVER", "0".to_string(), "0".to_string(), "0".to_string()),
+        };
+        let name = match &call.kind {
+            ExprKind::Call { res: CallRes::Routine(n), .. } | ExprKind::Method { res: CallRes::Routine(n), .. } => shown(n).to_string(),
+            ExprKind::Method { res: CallRes::Interface(n, _), name, .. } => format!("{n}.{name}"),
+            _ => "<closure>".to_string(),
+        };
+        self.line(&format!("rt_start(_st, \"{name}\", {id}_run, {a}, {msg}, {policy}, {max}, {lo}, {hi});"));
+        self.indent -= 1;
+        self.line("}");
+    }
+
     fn spawn_stmt(&mut self, lines: &[SpawnLine], catch: Option<&SpawnCatch>, first: bool, restart: Option<&Restart>) {
         // Result variables live after the block.
         let mut declared = HashSet::new();
@@ -1062,56 +1227,7 @@ impl<'a> Emitter<'a> {
         for sl in lines {
             let id = self.fresh("sp").trim_start_matches('_').to_string();
             let ret = concrete(&sl.call.ty);
-            let mut fields: Vec<(String, Type, String)> = Vec::new(); // (field, type, atom)
-            let call_expr: String;
-            match &sl.call.kind {
-                ExprKind::Call { callee, args, res } => {
-                    let mut atoms = Vec::new();
-                    if *res == CallRes::Closure {
-                        let f = self.expr(callee);
-                        fields.push(("f".into(), concrete(&callee.ty), f));
-                    }
-                    for (i, a) in args.iter().enumerate() {
-                        let at = self.expr(&a.value);
-                        let ty = a.value.coerce.clone().unwrap_or_else(|| concrete(&a.value.ty));
-                        fields.push((format!("a{i}"), ty, at));
-                        atoms.push(format!("s->a{i}"));
-                    }
-                    call_expr = match res {
-                        CallRes::Routine(name) => format!("rn_{}({})", c_ident(name), with_frame("&s->at.at", &atoms)),
-                        _ => {
-                            let Type::Func(ps, r, _) = concrete(&callee.ty) else { unreachable!() };
-                            let rc = self.ct(&r);
-                            let mut sig = format!("{rc} (*)(void *, const rt_frame *");
-                            for p in &ps {
-                                let pc = self.ct(p);
-                                write!(sig, ", {pc}").unwrap();
-                            }
-                            sig.push(')');
-                            let mut all = vec!["s->f.env".to_string(), "&s->at.at".to_string()];
-                            all.extend(atoms);
-                            format!("(({sig})s->f.fn)({})", all.join(", "))
-                        }
-                    };
-                }
-                ExprKind::Method { recv, args, res: res @ (CallRes::Routine(_) | CallRes::Interface(..)), .. } => {
-                    let r = self.expr(recv);
-                    fields.push(("a0".into(), concrete(&recv.ty), r));
-                    let mut atoms = vec!["s->a0".to_string()];
-                    for (i, a) in args.iter().enumerate() {
-                        let at = self.expr(&a.value);
-                        let ty = a.value.coerce.clone().unwrap_or_else(|| concrete(&a.value.ty));
-                        fields.push((format!("a{}", i + 1), ty, at));
-                        atoms.push(format!("s->a{}", i + 1));
-                    }
-                    call_expr = match res {
-                        CallRes::Interface(name, i) => self.interface_call(name, *i, "s->a0", "&s->at.at", &atoms[1..]),
-                        CallRes::Routine(name) => format!("rn_{}({})", c_ident(name), with_frame("&s->at.at", &atoms)),
-                        _ => unreachable!("just matched"),
-                    };
-                }
-                _ => unreachable!("checker only allows routine calls in spawn"),
-            }
+            let (fields, call_expr) = self.lower_call(&sl.call);
 
             // The argument block and the trampoline that runs inside the subroutine.
             let mut def = format!("struct {id} {{\n    rt_spawn_frame at;\n");

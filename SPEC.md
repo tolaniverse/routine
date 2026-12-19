@@ -320,6 +320,40 @@ spawn {
 8. Plain calls share the caller's memory. Memory of `main` (and of anything
    it calls directly) lives until the program ends.
 9. `ROUTINE_THREADS=N` sets the number of threads; the default is one per core.
+10. A subroutine that waits (an inbox, a socket, `sleep`, the end of a `spawn`
+    block) gives up its thread meanwhile, keeping only the stack it was using
+    (usually under 2 KB). It goes on on the thread where it started waiting.
+    A loop gives up its thread now and then if others there are ready, so a
+    long computation delays them by about 10 ms at most.
+
+### `start`
+
+```
+rn accept_all(net.Listener l) <- void | error {
+    for {
+        c = l.accept()?
+        start serve(c)
+    }
+}
+```
+
+- `start f(x)` runs `f(x)` as a subroutine and goes on at once. A routine
+  value or a method call works too: `start c.serve()`.
+- **The subroutine belongs to the routine that started it.** That routine waits
+  for everything it started before it returns. If it is stopped or crashes,
+  what it started is stopped too. So nothing outlives the routine that started
+  it, and `kill -USR1` shows started subroutines under it.
+- Nobody sees the result, so the routine can't return an error: it handles its
+  own. A crash is printed to stderr with its trace (`crash in serve, run with
+  start: ...`) and doesn't stop the routine that started it.
+- `start restart(on-error) f(x)` restarts it as in `spawn` (section 5).
+- The arguments are copied, since the routine that started it goes on and may
+  free its memory. A socket passed to it moves to it.
+- Its capabilities must fit inside those of the routine that starts it.
+- A routine that starts many over time (a server) doesn't keep their memory:
+  finished ones are freed as it starts more.
+- `start` can't be used in an inline routine yet.
+- `start` is still a name too: `start = 5` and a parameter called `start` work.
 
 ## 5. Supervision
 

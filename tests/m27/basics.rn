@@ -1,0 +1,26 @@
+# expect-output:
+# started 3
+# hello c
+# hello b
+# hello a
+# all done
+import std.io
+
+rn greet(str who, duration wait) {
+    sleep(wait)
+    io.out("hello $who")
+}
+
+## `start` goes on at once; the routine waits for what it started before it
+## returns.
+rn all <- str {
+    start greet("a", 60ms)
+    start greet("b", 40ms)
+    start greet("c", 20ms)
+    io.out("started 3")
+    return "all done"
+}
+
+rn main {
+    io.out(all())
+}

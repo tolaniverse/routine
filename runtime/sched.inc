@@ -735,9 +735,19 @@ static int sleep_until(int64_t at) {
 /* ---- the poller: sockets and timers ---- */
 
 /* Who waits on each descriptor, to read and to write: lists through fd_next.
- * Several may wait on one listener; an event wakes one of them. */
+ *
+ * Sockets (waits that pass their `closed` flag) are registered once, edge
+ * triggered: the system reports each change, and the poller either wakes the
+ * waiters or, with none, notes it in rready/wready for the next one. So a
+ * wait costs no system call. `owner` is that flag: a new socket on a reused
+ * descriptor number is registered again.
+ *
+ * Other waits (a connect in progress, ping, stdin) ask once at a time. */
+enum { FD_NONE, FD_ONCE, FD_EDGE };
 typedef struct {
     rt_cont *r, *w;
+    void *owner;
+    unsigned char mode, rready, wready;
 } fd_wait;
 
 static rt_cont *fd_pop(rt_cont **list) {
@@ -746,9 +756,12 @@ static rt_cont *fd_pop(rt_cont **list) {
     return c;
 }
 
-static void fd_drop(rt_cont **list, rt_cont *c) {
+/* Takes `c` off the list; 0 if it wasn't on it (the poller took it). */
+static int fd_drop(rt_cont **list, rt_cont *c) {
     while (*list && *list != c) list = &(*list)->fd_next;
-    if (*list) *list = c->fd_next;
+    if (!*list) return 0;
+    *list = c->fd_next;
+    return 1;
 }
 
 static pthread_mutex_t poll_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -781,6 +794,19 @@ static void start_poller(void) {
     pthread_attr_destroy(&attr);
 }
 
+/* Call with poll_lock held: report every change of `fd` from now on. */
+static void poll_edge(int fd) {
+#ifdef __APPLE__
+    struct kevent ev[2];
+    EV_SET(&ev[0], fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
+    EV_SET(&ev[1], fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, NULL);
+    kevent(poll_fd, ev, 2, NULL, 0, NULL);
+#else
+    struct epoll_event ev = {.events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET, .data.fd = fd};
+    if (epoll_ctl(poll_fd, EPOLL_CTL_ADD, fd, &ev) != 0 && errno == EEXIST) epoll_ctl(poll_fd, EPOLL_CTL_MOD, fd, &ev);
+#endif
+}
+
 /* Call with poll_lock held. Ask the system to tell us about `fd` again. */
 static void poll_arm(int fd) {
     fd_wait *f = &fd_waits[fd];
@@ -797,30 +823,52 @@ static void poll_arm(int fd) {
 #endif
 }
 
-/* `fd` is ready: wake one waiter for each direction, and ask again for the
- * ones still waiting (the events are one-shot). With `all`, wake everyone. */
+/* `fd` is ready: wake its waiters. Edge-triggered sockets wake everyone
+ * waiting in that direction (several may wait on one listener, and one edge
+ * may stand for several connections), or note it for the next one. Others
+ * wake one waiter, and ask again for the rest (their events are one-shot).
+ * With `all`, wake everyone. */
 static void fd_event(int fd, int readable, int writable, int all) {
     rt_cont *wake[64];
-    int n = 0;
+    int n = 0, more = 0, nr = 0, nw = 0;
     pthread_mutex_lock(&poll_lock);
     if (fd < fd_cap) {
         fd_wait *f = &fd_waits[fd];
-        do {
+        int every = all || f->mode == FD_EDGE;
+        for (;;) {
             rt_cont *r = readable ? fd_pop(&f->r) : NULL, *w = writable ? fd_pop(&f->w) : NULL;
-            if (r) wake[n++] = r;
-            if (w) wake[n++] = w;
-            if (!r && !w) break;
-        } while (all && n < 62);
-        if (all && (f->r || f->w) && n >= 62) {
-            pthread_mutex_unlock(&poll_lock);
-            for (int i = 0; i < n; i++) rt_wake(wake[i]);
-            fd_event(fd, readable, writable, all);
-            return;
+            if (r) wake[n++] = r, nr++;
+            if (w) wake[n++] = w, nw++;
+            if ((!r && !w) || !every) break;
+            if (n >= 62) {
+                more = 1;
+                break;
+            }
         }
-        poll_arm(fd);
+        if (f->mode == FD_EDGE) {
+            /* Nobody was waiting: the next one to wait goes on at once. */
+            if (readable) f->rready = nr == 0;
+            if (writable) f->wready = nw == 0;
+        } else if (f->mode == FD_ONCE) {
+            poll_arm(fd);
+        }
     }
     pthread_mutex_unlock(&poll_lock);
     for (int i = 0; i < n; i++) rt_wake(wake[i]);
+    if (more) fd_event(fd, readable, writable, all);
+}
+
+/* A descriptor is about to be closed: forget how it was registered. */
+static void poller_forget(int fd) {
+    if (fd < 0) return;
+    pthread_mutex_lock(&poll_lock);
+    if (fd < fd_cap) {
+        fd_wait *f = &fd_waits[fd];
+        f->mode = FD_NONE;
+        f->owner = NULL;
+        f->rready = f->wready = 0;
+    }
+    pthread_mutex_unlock(&poll_lock);
 }
 
 /* A socket was closed: wake whoever waits on it. */
@@ -863,47 +911,71 @@ static void *poller(void *unused) {
     return NULL;
 }
 
+/* Call with poll_lock held. */
+static fd_wait *fd_slot(int fd) {
+    if (fd >= fd_cap) {
+        int cap = fd_cap ? fd_cap : 256;
+        while (cap <= fd) cap *= 2;
+        fd_wait *n = realloc(fd_waits, sizeof *n * (size_t)cap);
+        if (!n) {
+            pthread_mutex_unlock(&poll_lock);
+            rt_crash("out of memory", RT_NOWHERE);
+        }
+        memset(n + fd_cap, 0, sizeof *n * (size_t)(cap - fd_cap));
+        fd_waits = n;
+        fd_cap = cap;
+    }
+    return &fd_waits[fd];
+}
+
 /* Wait until `fd` is ready for `events` (POLLIN or POLLOUT), it is closed, the
- * deadline passes (now_ns; -1 for none) or the routine is stopped. */
+ * deadline passes (now_ns; -1 for none) or the routine is stopped. Ready may
+ * be a false alarm: callers try again, and wait again if they must. */
 static int park_fd(int fd, atomic_int *closed, short events, int64_t deadline) {
     pthread_once(&poller_once, start_poller);
+    int reading = (events & POLLIN) != 0;
     for (;;) {
         if (rt_is_cancelled()) return WAIT_CANCELLED;
         if (closed && atomic_load(closed)) return WAIT_CLOSED;
-        struct pollfd p = {fd, events, 0};
-        if (poll(&p, 1, 0) > 0) return WAIT_READY;
         if (deadline >= 0 && now_ns() >= deadline) return WAIT_TIMEOUT;
+        struct pollfd p = {fd, events, 0};
+        if (!closed && poll(&p, 1, 0) > 0) return WAIT_READY;
         rt_cont *c = arm();
         pthread_mutex_lock(&poll_lock);
-        if (fd >= fd_cap) {
-            int cap = fd_cap ? fd_cap : 256;
-            while (cap <= fd) cap *= 2;
-            fd_wait *n = realloc(fd_waits, sizeof *n * (size_t)cap);
-            if (!n) {
-                pthread_mutex_unlock(&poll_lock);
-                rt_crash("out of memory", RT_NOWHERE);
+        fd_wait *f = fd_slot(fd);
+        rt_cont **list = reading ? &f->r : &f->w;
+        if (closed) {
+            if (f->mode != FD_EDGE || f->owner != (void *)closed) {
+                /* A new socket, perhaps on a number used before. */
+                f->mode = FD_EDGE;
+                f->owner = closed;
+                f->rready = f->wready = 0;
+                poll_edge(fd);
             }
-            memset(n + fd_cap, 0, sizeof *n * (size_t)(cap - fd_cap));
-            fd_waits = n;
-            fd_cap = cap;
+            unsigned char *ready = reading ? &f->rready : &f->wready;
+            if (*ready) {
+                *ready = 0;
+                pthread_mutex_unlock(&poll_lock);
+                disarm(c);
+                return WAIT_READY;
+            }
+        } else {
+            f->mode = FD_ONCE;
+            f->owner = NULL;
         }
-        rt_cont **list = events & POLLIN ? &fd_waits[fd].r : &fd_waits[fd].w;
         fd_drop(list, c);
         c->fd_next = *list;
         *list = c;
-        poll_arm(fd);
+        if (!closed) poll_arm(fd);
         pthread_mutex_unlock(&poll_lock);
         if (deadline >= 0) timer_add(deadline, c);
         /* Look again now that we are registered: what happened in between counts. */
-        if (rt_is_cancelled() || (closed && atomic_load(closed)) || poll(&p, 1, 0) > 0) {
-            disarm(c);
-        } else {
-            park(c);
-        }
+        if (rt_is_cancelled() || (closed && atomic_load(closed)) || (!closed && poll(&p, 1, 0) > 0)) disarm(c);
+        else park(c);
         pthread_mutex_lock(&poll_lock);
-        fd_drop(&fd_waits[fd].r, c);
-        fd_drop(&fd_waits[fd].w, c);
+        int still = fd_drop(&fd_waits[fd].r, c) | fd_drop(&fd_waits[fd].w, c);
         pthread_mutex_unlock(&poll_lock);
+        if (!still && closed) return atomic_load(closed) ? WAIT_CLOSED : WAIT_READY; /* the poller woke us */
     }
 }
 

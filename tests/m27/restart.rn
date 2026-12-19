@@ -1,0 +1,29 @@
+# expect-output:
+# worked on try 3
+# expect-stderr: restart 2 of 5
+import std.io
+
+## Crashes on the first two tries. The inbox counts the tries, since a
+## restart gets fresh memory.
+rn flaky(inbox[i64] tries) {
+    mut n = 0
+    match tries.recv() {
+        none  -> return
+        i64 k -> n = k + 1
+    }
+    tries.send(n)
+    if n < 3 {
+        io.out("${10 / (n - n)}")
+    }
+    io.out("worked on try $n")
+}
+
+rn run(inbox[i64] tries) {
+    start restart(on-error) flaky(tries)
+}
+
+rn main {
+    tries = inbox[i64](size: 1)
+    tries.send(0)
+    run(tries)
+}

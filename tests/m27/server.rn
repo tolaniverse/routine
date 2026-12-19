@@ -1,0 +1,50 @@
+# expect-output:
+# 50 answers
+import std.io
+import std.net
+
+## A server that starts a subroutine per connection; the socket moves to it.
+rn handle(net.Conn c) {
+    match c.read_until("\n", 100, 10s) catch -> none {
+        none       -> {}
+        []u8 line -> c.write(line, 10s) catch {}
+    }
+    c.close()
+}
+
+rn serve(net.Listener l, i64 n) <- void | error {
+    for _ in 0..n {
+        c = l.accept()?
+        start handle(c)
+    }
+}
+
+rn ask(i64 port, i64 n) <- i64 | error uses net("127.0.0.1") {
+    if n == 1 {
+        c = net.dial("127.0.0.1", port, 10s)?
+        c.write("hi\n".bytes(), 10s)?
+        match c.read_until("\n", 100, 10s)? {
+            none       -> return 0
+            []u8 back -> return len(back) / len(back)
+        }
+    }
+    spawn {
+        a = ask(port, n / 2)
+        b = ask(port, n - n / 2)
+    } catch (e) {
+        return e
+    }
+    return a + b
+}
+
+rn main <- void | error uses net("127.0.0.1"), net.listen("127.0.0.1") {
+    l = net.listen("127.0.0.1", 0)?
+    port = l.local()?.port
+    spawn {
+        serve(l, 50)
+        got = ask(port, 50)
+    } catch (e) {
+        return e
+    }
+    io.out("$got answers")
+}

@@ -703,6 +703,12 @@ impl Parser {
             Tok::Kw(Kw::If) => return self.if_stmt(&mut 0),
             Tok::Kw(Kw::Match) => return self.match_stmt(),
             Tok::Kw(Kw::Spawn) => return self.spawn_stmt(),
+            // `start` is a name too; followed by a call it starts one.
+            Tok::Ident(n) if n == "start" && matches!(self.peek_at(1), Tok::Ident(_) | Tok::Kw(Kw::Restart)) => {
+                self.bump();
+                let restart = if self.peek() == &Tok::Kw(Kw::Restart) { Some(self.restart()?) } else { None };
+                StmtKind::Start { call: self.expr()?, restart }
+            }
             Tok::Kw(Kw::First) => return self.first_stmt(),
             Tok::Kw(Kw::Break) => {
                 self.bump();

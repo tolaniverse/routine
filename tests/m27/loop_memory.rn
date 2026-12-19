@@ -1,0 +1,40 @@
+# expect-output:
+# 2000 started, sum 1999000
+import std.io
+
+rn add(inbox[i64] out, str label, []i64 nums) {
+    out.send(nums[0] + len(label) - len(label))
+}
+
+rn collect(inbox[i64] out, i64 n) <- i64 {
+    mut sum = 0
+    for _ in 0..n {
+        match out.recv() {
+            none  -> return sum
+            i64 x -> sum = sum + x
+        }
+    }
+    return sum
+}
+
+## Arguments are copied: the loop's memory is freed after every pass, and
+## the started routines still have theirs.
+rn feed(inbox[i64] out, i64 n) {
+    mut i = 0
+    for {
+        if i == n {
+            break
+        }
+        start add(out, "item $i", [i, i * 2])
+        i = i + 1
+    }
+}
+
+rn main {
+    out = inbox[i64](size: 100)
+    spawn {
+        feed(out, 2000)
+        sum = collect(out, 2000)
+    }
+    io.out("2000 started, sum $sum")
+}

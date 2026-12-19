@@ -1,0 +1,32 @@
+# expect-output:
+# fast won
+# the started ones were stopped
+import std.io
+
+rn forever(str name) {
+    for {
+        sleep(10ms)
+    }
+}
+
+## The loser of `spawn first` started routines; stopping it stops them.
+rn slow <- str {
+    start forever("a")
+    start forever("b")
+    sleep(1h)
+    return "slow"
+}
+
+rn fast <- str {
+    sleep(50ms)
+    return "fast won"
+}
+
+rn main {
+    spawn first {
+        r = slow()
+        r = fast()
+    }
+    io.out(r)
+    io.out("the started ones were stopped")
+}

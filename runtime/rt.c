@@ -134,7 +134,7 @@ static void walk_frames(steps *s, const rt_frame *f, int64_t limit, const char *
             break;
         }
         step_add(s, (rt_step){f->line, 1, f->spawned});
-        if (f->spawned == RT_IN_SPAWN && !hi) {
+        if ((f->spawned == RT_IN_SPAWN || f->spawned == RT_IN_START) && !hi) {
             rt_group *g = ((const rt_spawn_frame *)(const void *)f)->group;
             if (!snap_held) {
                 pthread_mutex_lock(&snap_lock);
@@ -214,7 +214,7 @@ static void step_text(const rt_step *steps, int n, int i, char *buf, size_t size
     if (s->times < 0) snprintf(times, sizeof times, " (many times)");
     if (s->times > 1) snprintf(times, sizeof times, " (%d times)", s->times);
     snprintf(buf, size, "%-*s  %s line %d%s%s", width, routine_at(s->line), file < rt_files.count ? rt_files.names[file] : "?",
-             s->line % RT_FILE_LINES, s->spawned == RT_IN_SPAWN ? " (spawn)" : s->spawned == RT_IN_CLOSURE ? " (closure)" : "", times);
+             s->line % RT_FILE_LINES, s->spawned == RT_IN_SPAWN ? " (spawn)" : s->spawned == RT_IN_START ? " (start)" : s->spawned == RT_IN_CLOSURE ? " (closure)" : "", times);
 }
 
 static void trace_print(const rt_step *steps, int n) {
@@ -555,6 +555,8 @@ void rt_sleep(int64_t ns) {
     if (sleep_or_cancel(ns)) rt_cancelled();
 }
 
+static void stop_started(rt_task *t);
+
 __attribute__((noinline)) static int run_once(rt_task *t) {
     sigjmp_buf jb;
     sigjmp_buf *saved_jmp = cur_jmp;
@@ -574,6 +576,8 @@ __attribute__((noinline)) static int run_once(rt_task *t) {
         t->crash_kind = crash_kind;
         t->crash_line = crash_line;
         keep_trace(t);
+        inline_top = saved_inline;
+        stop_started(t);
         /* The crash skipped the frames that owned this task's groups. */
         glock(t);
         t->groups = NULL;
@@ -599,6 +603,17 @@ __attribute__((noinline, cold)) static void say_restart(rt_task *t, int failures
                 failures, (long long)t->max_restarts);
     if (t->crashed && t->trace) trace_print(t->trace->steps, t->trace->n);
     if (!t->crashed) fprintf(stderr, "restart: returned an error, restart %d of %lld\n", failures, (long long)t->max_restarts);
+}
+
+/* Nobody waits for the result of `start`, so its crash is reported here. */
+__attribute__((noinline, cold)) static void say_started_crash(rt_task *t) {
+    fflush(stdout);
+    char at[300];
+    flockfile(stderr);
+    fprintf(stderr, "crash in %s, run with start: %s (%s)\n", t->name ? t->name : "a routine", t->crash_kind,
+            place(t->crash_line, at, sizeof at));
+    if (t->trace) trace_print(t->trace->steps, t->trace->n);
+    funlockfile(stderr);
 }
 
 __attribute__((noinline, cold)) static void say_ended(rt_task *t) {
@@ -663,6 +678,7 @@ __attribute__((noinline)) static void run_task(rt_task *t) {
 
     reg_remove(t);
     rt_group *g = t->group;
+    if (g->detached && t->crashed && !is_cancel(t)) say_started_crash(t);
     if (g->first_mode && !t->crashed && !t->errored) {
         int none = -1;
         if (atomic_compare_exchange_strong(&g->winner, &none, (int)(t - g->tasks))) {
@@ -792,8 +808,103 @@ int rt_wait_first(rt_group *g) {
     return atomic_load(&g->winner);
 }
 
+/* ---- start ---- */
+
+/* Free the started subroutines that are done. */
+static void reap(rt_started *st) {
+    rt_group **p = &st->list;
+    while (*p) {
+        rt_group *g = *p;
+        if (atomic_load(&g->remaining) == 0 && atomic_load(&g->left) == 0) {
+            *p = g->next_started;
+            unregister_group(g);
+            rt_group_free(g);
+        } else {
+            p = &g->next_started;
+        }
+    }
+}
+
+void rt_start(rt_started *st, const char *name, int (*run)(void *), void *args, rt_msg *msg, int policy, int64_t max,
+              int64_t backoff_min, int64_t backoff_max) {
+    reap(st);
+    rt_group *g = rt_group_new(1);
+    g->detached = 1;
+    g->msg = msg;
+    rt_set_name(g, 0, name);
+    if (policy != RT_NEVER) rt_set_restart(g, 0, policy, max, backoff_min, backoff_max);
+    /* The owner goes on and its frames change, so its trace is kept now. */
+    rt_spawn_frame *at = args;
+    at->group = g;
+    pthread_mutex_lock(&snap_lock);
+    snap_held = 1;
+    rt_step buf[TRACE_MAX];
+    steps s = {.out = buf};
+    walk_frames(&s, at->at.up, 1000, NULL, NULL);
+    int n = steps_end(&s);
+    snap_held = 0;
+    pthread_mutex_unlock(&snap_lock);
+    g->snap = malloc(sizeof *g->snap * (size_t)(n ? n : 1));
+    if (g->snap) {
+        memcpy(g->snap, buf, sizeof *g->snap * (size_t)n);
+        g->snap_n = n;
+    }
+    g->next_started = st->list;
+    st->list = g;
+    rt_spawn(g, 0, run, args);
+}
+
+void rt_started_wait(rt_started *st) {
+    while (st->list) {
+        rt_group *g = st->list;
+        st->list = g->next_started;
+        wait_group(g); /* if this routine was stopped, it unwinds here; the rest are reaped then */
+        rt_group_free(g);
+    }
+}
+
+/* A routine crashed or was stopped: what it started is stopped too, and
+ * waited for, since nothing else will. */
+static void stop_started(rt_task *t) {
+    for (;;) {
+        rt_group *g = NULL;
+        glock(t);
+        for (rt_group **p = &t->groups; *p; p = &(*p)->next_group) {
+            if ((*p)->detached) {
+                g = *p;
+                *p = g->next_group;
+                g->next_group = NULL;
+                break;
+            }
+        }
+        gunlock(t);
+        if (!g) return;
+        g->owner = NULL; /* unlinked already */
+        if (atomic_load(&g->tasks[0].state) != DONE) cancel_task(&g->tasks[0]);
+        rt_task *own = take_own(cur_worker, g); /* never started: nothing to run */
+        if (own) {
+            atomic_store(&own->state, DONE);
+            atomic_fetch_sub(&g->remaining, 1);
+            atomic_fetch_sub(&g->left, 1);
+        }
+        while (atomic_load(&g->remaining) > 0) {
+            rt_cont *c = arm();
+            atomic_store(&g->waiter, c);
+            if (atomic_load(&g->remaining) == 0) disarm(c);
+            else park(c);
+            atomic_store(&g->waiter, NULL);
+        }
+        while (atomic_load(&g->left) > 0) sched_yield();
+        rt_group_free(g);
+    }
+}
+
 void rt_group_free(rt_group *g) {
     if (!g) return;
+    if (g->msg) {
+        rt_msg_free(g->msg);
+        g->msg = NULL;
+    }
     for (int i = 0; i < g->n; i++) {
         rt_arena_free(&g->tasks[i].arena);
         free(g->tasks[i].trace);

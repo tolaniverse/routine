@@ -188,6 +188,29 @@ fn walk_stmt(s: &Stmt, f: &mut Facts) {
                 walk_block(&a.body, f);
             }
         }
+        StmtKind::Start { call, restart } => {
+            let how = match restart.as_ref().map(|r| r.policy) {
+                Some(Policy::Never) => "start restart(never)",
+                Some(Policy::OnError) => "start restart(on-error)",
+                Some(Policy::Always) => "start restart(always)",
+                None => "start",
+            };
+            let callee = match &call.kind {
+                ExprKind::Call { res: CallRes::Routine(n) | CallRes::Generic(n, _), .. } => n.clone(),
+                ExprKind::Method { res: CallRes::Routine(n) | CallRes::Generic(n, _), .. } => n.clone(),
+                ExprKind::Method { res: CallRes::Interface(n, _), name, .. } => format!("{n}.{name}"),
+                _ => "<closure>".to_string(),
+            };
+            f.spawns.push(SpawnEdge { callee, how: how.to_string() });
+            if let ExprKind::Call { args, .. } | ExprKind::Method { args, .. } = &call.kind {
+                for a in args {
+                    walk_expr(&a.value, f);
+                }
+            }
+            if let ExprKind::Method { recv, .. } = &call.kind {
+                walk_expr(recv, f);
+            }
+        }
         StmtKind::Spawn { lines, catch, first, restart } => {
             let how = if *first {
                 "spawn first".to_string()

@@ -26,7 +26,7 @@ typedef struct rt_frame {
     int spawned; /* RT_IN_... */
 } rt_frame;
 /* The call is a line of a `spawn` block, or inside an inline routine. */
-enum { RT_IN_SPAWN = 1, RT_IN_CLOSURE = 2 };
+enum { RT_IN_SPAWN = 1, RT_IN_CLOSURE = 2, RT_IN_START = 3 };
 typedef struct {
     const rt_frame *up;
     int line;
@@ -81,6 +81,7 @@ typedef struct rt_arena {
     /* Long texts that may be extended in place (see rt_str_concat). */
     rt_grower *growers;
     int64_t grown;
+    atomic_int nsock; /* sockets it owns: closing them is skipped at 0 */
 } rt_arena;
 #define RT_NO_OWNER ((void *)-1)
 
@@ -116,6 +117,7 @@ typedef struct rt_task {
     _Atomic int64_t live_bytes, peak_bytes;
     /* The result may hold a socket: leave those open for the parent. */
     int keep_sockets;
+    atomic_int nsock; /* sockets it owns */
     /* Where it is parked, so stopping it can wake it. */
     _Atomic(struct rt_cont *) parked;
     rt_arena arena;
@@ -134,7 +136,17 @@ struct rt_group {
     /* The owner's trace, kept before it parks: its stack may be reused then. */
     rt_step *snap;
     int snap_n;
+    /* `start`: one task the owner doesn't wait for at once. */
+    int detached;
+    rt_group *next_started;
+    struct rt_msg *msg; /* its arguments, apart from the owner's memory */
 };
+
+/* The subroutines a routine started with `start`. It waits for them before it
+ * returns (rt_started_wait); finished ones are freed as it starts more. */
+typedef struct {
+    rt_group *list;
+} rt_started;
 
 /* The frame a spawned call starts from: its line in the parent, and the group,
  * whose owner's frames come next in a trace. First in every spawn's arguments. */
@@ -147,6 +159,11 @@ enum { RT_NEVER = 0, RT_ON_ERROR = 1, RT_ALWAYS = 2 };
 
 /* A spawn block of n lines, with its tasks. rt_group_free frees it. */
 rt_group *rt_group_new(int n);
+/* `start`: run(args) as a subroutine of the current routine, which goes on.
+ * `args` lives in `msg`; run copies what it needs into its own memory. */
+void rt_start(rt_started *st, const char *name, int (*run)(void *), void *args, struct rt_msg *msg, int policy, int64_t max,
+              int64_t backoff_min, int64_t backoff_max);
+void rt_started_wait(rt_started *st);
 /* Runs the program's `main` as the first routine; returns the exit code. */
 int rt_run_main(int (*fn)(void));
 /* Once per 1024 loop passes: stops if stopped, and lets others run. */

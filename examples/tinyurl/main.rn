@@ -12,62 +12,51 @@ import pg
 ##   GET  /<code>                      -> 301 to the URL, or 404
 ##   GET  /health                      -> 200
 ##
-## A fixed pool of workers accepts on one listener; each worker keeps its own
-## database connection and serves one client connection at a time.
+## Every client connection gets a subroutine of its own (`start`); they share
+## 64 database connections.
 ##
 ##   routine build examples/tinyurl/main.rn
-##   ./build/examples_tinyurl_main 8080 256
+##   ./build/examples_tinyurl_main 8080
 
 rn main <- void | error uses net.listen("127.0.0.1"), net, env {
     args = env.args()
     mut port = 8080
-    mut workers = 64
     if len(args) > 0 {
         port = i64(args[0])?
     }
-    if len(args) > 1 {
-        workers = i64(args[1])?
-    }
-    db = pg.connect("127.0.0.1", 5433, "postgres", "tinyurl")?
-    pg.query(db, "create table if not exists links (id bigserial primary key, url text not null)")?
-    db.close()
-    l = net.listen("127.0.0.1", port)?
-    io.out("tinyurl on 127.0.0.1:${l.local()?.port} with $workers workers")
-    pool(l, workers)
-}
-
-## `n` workers, as a tree of spawn blocks: a block's lines are written out,
-## so a number chosen at run time needs recursion.
-rn pool(net.Listener l, i64 n) uses net {
-    if n <= 1 {
-        spawn restart(on-error, backoff: 10ms..1s, max: 1000) {
-            worker(l)
-        } catch (e) {
-            io.err("worker gave up: $e")
+    pool = inbox[net.Conn](size: 64)
+    for i in 0..64 {
+        db = pg.connect("127.0.0.1", 5433, "postgres", "tinyurl")?
+        if i == 0 {
+            pg.query(db, "create table if not exists links (id bigserial primary key, url text not null)")?
         }
-        return
+        pool.send(db)
     }
-    spawn {
-        pool(l, n / 2)
-        pool(l, n - n / 2)
-    }
+    l = net.listen("127.0.0.1", port)?
+    io.out("tinyurl on 127.0.0.1:${l.local()?.port}, a subroutine per connection")
+    accept_all(l, pool)?
 }
 
-rn worker(net.Listener l) <- void | error uses net {
-    db = pg.connect("127.0.0.1", 5433, "postgres", "tinyurl")?
+## One subroutine per client connection. Database connections are shared:
+## 64 of them wait in an inbox, and a request takes one and gives it back.
+rn accept_all(net.Listener l, inbox[net.Conn] pool) <- void | error {
     for {
         c = l.accept()?
-        serve(c, db) catch (e) {
-            if not "$e".contains("closed") {
-                io.err("request: $e")
-            }
-        }
-        c.close()
+        start handle(c, pool)
     }
+}
+
+rn handle(net.Conn c, inbox[net.Conn] pool) {
+    serve(c, pool) catch (e) {
+        if not "$e".contains("closed") {
+            io.err("request: $e")
+        }
+    }
+    c.close()
 }
 
 ## Serves requests on one connection until the client closes it.
-rn serve(net.Conn c, net.Conn db) <- void | error {
+rn serve(net.Conn c, inbox[net.Conn] pool) <- void | error {
     for {
         mut head = ""
         match c.read_until("\r\n\r\n", 16384, 30s)? {
@@ -102,10 +91,21 @@ rn serve(net.Conn c, net.Conn db) <- void | error {
         if size > 0 {
             body = c.read_exact(size, 30s)?.text()?
         }
-        route(c, db, parts[0], parts[1], body)?
+        db = take(pool)?
+        r = route(c, db, parts[0], parts[1], body)
+        pool.send(db)
+        r?
         if not keep {
             return
         }
+    }
+}
+
+## A database connection from the pool; it waits if all are in use.
+rn take(inbox[net.Conn] pool) <- net.Conn | error {
+    match pool.recv() {
+        none        -> return error("no database connections")
+        net.Conn db -> return db
     }
 }
 

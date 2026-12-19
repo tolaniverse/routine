@@ -1,0 +1,22 @@
+# expect-output:
+# went on
+# after
+# expect-stderr: crash in boom, run with start: division by zero (line 10)
+import std.io
+
+## A crash in a started routine is reported, and the routine that started it
+## goes on.
+rn boom(i64 d) {
+    io.out("${10 / d}")
+}
+
+rn run {
+    start boom(0)
+    sleep(50ms)
+    io.out("went on")
+}
+
+rn main {
+    run()
+    io.out("after")
+}

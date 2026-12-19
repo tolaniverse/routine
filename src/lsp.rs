@@ -348,6 +348,7 @@ fn vars_block(b: &Block, v: &mut Vec<Var>) {
                     vars_block(&a.body, v);
                 }
             }
+            StmtKind::Start { call, .. } => vars_expr(call, v),
             StmtKind::Spawn { lines, catch, .. } => {
                 for l in lines {
                     vars_expr(&l.call, v);

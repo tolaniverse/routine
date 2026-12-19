@@ -605,6 +605,8 @@ pub enum StmtKind {
     Match { subject: Expr, arms: Vec<Arm>, exhaustive: bool },
     /// `spawn [first | restart(...)] { lines } catch (e) { ... }`
     Spawn { lines: Vec<SpawnLine>, catch: Option<SpawnCatch>, first: bool, restart: Option<Restart> },
+    /// `start [restart(...)] call`: runs the call as a subroutine and goes on.
+    Start { call: Expr, restart: Option<Restart> },
 }
 
 /// One line of a `spawn` block: an optional result variable and a call.

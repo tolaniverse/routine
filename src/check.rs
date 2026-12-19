@@ -1167,6 +1167,12 @@ impl Checker {
                 }
                 self.spawn_stmt(lines, catch, *first)
             }
+            StmtKind::Start { call, restart } => {
+                if let Some(r) = restart {
+                    self.restart(r);
+                }
+                self.start_stmt(call, line);
+            }
             StmtKind::Forever(body, breaks) => {
                 self.loops.push(false);
                 self.block(body);
@@ -1236,6 +1242,29 @@ impl Checker {
         }
         if timers > 1 {
             self.error(arms[0].line, "`first` can have only one `after(...)` arm");
+        }
+    }
+
+    /// `start f(x)`: runs a routine as a subroutine and goes on. Nobody sees
+    /// its result, so it must handle its own errors.
+    fn start_stmt(&mut self, call: &mut Expr, line: usize) {
+        if !self.closures.is_empty() {
+            self.error(line, "`start` can't be used in an inline routine yet; move it into a named routine");
+        }
+        let t = self.expr(call, None);
+        let is_call = match &call.kind {
+            ExprKind::Call { res, .. } => matches!(res, CallRes::Routine(_) | CallRes::Generic(..) | CallRes::Closure),
+            ExprKind::Method { res, .. } => matches!(res, CallRes::Routine(_) | CallRes::Generic(..) | CallRes::Interface(..)),
+            _ => false,
+        };
+        if !is_call {
+            if t != Type::Error {
+                self.error(line, "`start` must call a routine");
+            }
+            return;
+        }
+        if let Type::Maybe { err: true, .. } = t {
+            self.error(line, format!("a routine run with `start` must handle its own errors, since nobody sees its result; this one returns {t}"));
         }
     }
 

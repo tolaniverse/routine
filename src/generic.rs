@@ -383,6 +383,16 @@ impl Expander {
                     self.block(&mut a.body);
                 }
             }
+            StmtKind::Start { call, restart } => {
+                self.expr(call);
+                if let Some(r) = restart {
+                    if let Some((a, b)) = &mut r.backoff {
+                        self.expr(a);
+                        self.expr(b);
+                    }
+                    r.max.iter_mut().for_each(|e| self.expr(e));
+                }
+            }
             StmtKind::Spawn { lines, catch, restart, .. } => {
                 for l in lines {
                     l.declared.iter_mut().for_each(|t| self.ty(t));

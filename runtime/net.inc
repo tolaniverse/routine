@@ -27,6 +27,17 @@ typedef struct sock {
 } sock;
 #define IN_TRANSIT ((void *)-1)
 
+/* With table_lock held: who owns a socket, and how many each owner has, so
+ * the end of a task or an arena only looks for sockets when it has some. */
+static void sock_owner(sock *s, rt_arena *a, void *task) {
+    if (s->arena) atomic_fetch_sub(&s->arena->nsock, 1);
+    if (s->task && s->task != IN_TRANSIT) atomic_fetch_sub(&((rt_task *)s->task)->nsock, 1);
+    s->arena = a;
+    s->task = task;
+    if (a) atomic_fetch_add(&a->nsock, 1);
+    if (task && task != IN_TRANSIT) atomic_fetch_add(&((rt_task *)task)->nsock, 1);
+}
+
 typedef struct {
     sock *s;
     uint32_t gen;
@@ -178,7 +189,10 @@ static void pipe_guard_end(pipe_guard g) {
 
 /* ---------- the table (all with table_lock held) ---------- */
 
+static void poller_forget(int fd);
+
 static void sock_free(sock *s) {
+    poller_forget(s->fd); /* the number may soon be a new socket's */
     if (s->tls) {
         pipe_guard g = pipe_guard_begin();
         curl.cleanup(s->tls);
@@ -201,6 +215,7 @@ static void slot_close(slot *sl) {
     sock *s = sl->s;
     sl->s = NULL;
     sl->gen = (sl->gen + 1) & 0x7fffffff;
+    sock_owner(s, NULL, NULL);
     atomic_fetch_sub(&rt_live_sockets, 1);
     atomic_store(&s->closed, 1);
     poller_closed(s->fd); /* whoever waits on it notices now */
@@ -225,8 +240,6 @@ static int64_t sock_add(int fd, int kind, void *tls) {
     s->fd = fd;
     s->kind = kind;
     s->tls = tls;
-    s->arena = cur_arena;
-    s->task = cur_task;
     pthread_mutex_init(&s->tls_lock, NULL);
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
@@ -249,6 +262,7 @@ static int64_t sock_add(int fd, int kind, void *tls) {
         table_len = n;
     }
     table[i].s = s;
+    sock_owner(s, cur_arena, cur_task);
     int64_t id = ((int64_t)table[i].gen << 32) | (i + 1);
     atomic_fetch_add(&rt_live_sockets, 1);
     pthread_mutex_unlock(&table_lock);
@@ -280,16 +294,15 @@ int64_t rt_sock_adopt(int64_t id) {
         sock *s = sl->s;
         int sending = cur_arena->owner == RT_NO_OWNER;
         /* A lent socket stays with its owner, unless it is sent away. */
-        if (sending || s->task == IN_TRANSIT || s->task == cur_task) {
-            s->arena = sock_home && !sending ? sock_home : cur_arena;
-            s->task = sending ? IN_TRANSIT : (void *)cur_task;
-        }
+        if (sending || s->task == IN_TRANSIT || s->task == cur_task)
+            sock_owner(s, sock_home && !sending ? sock_home : cur_arena, sending ? IN_TRANSIT : (void *)cur_task);
     }
     pthread_mutex_unlock(&table_lock);
     return id;
 }
 
 static void sockets_close_arena(rt_arena *a) {
+    if (atomic_load(&a->nsock) == 0) return;
     pthread_mutex_lock(&table_lock);
     for (int i = 0; i < table_len; i++) {
         if (table[i].s && table[i].s->arena == a) slot_close(&table[i]);
@@ -299,10 +312,11 @@ static void sockets_close_arena(rt_arena *a) {
 
 /* `keep`: the result may hold sockets, so leave them for the parent to adopt. */
 static void sockets_task_end(rt_task *t, int keep) {
+    if (atomic_load(&t->nsock) == 0) return;
     pthread_mutex_lock(&table_lock);
     for (int i = 0; i < table_len; i++) {
         if (!table[i].s || table[i].s->task != t) continue;
-        if (keep) table[i].s->task = IN_TRANSIT;
+        if (keep) sock_owner(table[i].s, table[i].s->arena, IN_TRANSIT);
         else slot_close(&table[i]);
     }
     pthread_mutex_unlock(&table_lock);
