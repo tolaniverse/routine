@@ -63,6 +63,9 @@ with `io.in()`. Without one there's nothing to read.
 `expect-exit` checks the exit code (default 0); `expect-stderr` checks that
 stderr contains the text.
 
+A test may run for 10 seconds. `ROUTINE_TEST_TIMEOUT=60` allows more, for slow
+builds such as with sanitizers.
+
 **It must not compile, because of another file.** When the error is in a
 package's file or in `routine.mod`, a header line:
 

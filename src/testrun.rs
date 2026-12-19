@@ -6,7 +6,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one test may run: 10 s, or ROUTINE_TEST_timeout() seconds (for slow
+/// builds, such as with sanitizers).
+fn timeout() -> Duration {
+    let secs = std::env::var("ROUTINE_TEST_timeout()").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+    Duration::from_secs(secs)
+}
 
 /// What a test file says should happen.
 #[derive(Debug, Default, PartialEq)]
@@ -197,9 +202,9 @@ fn run_with_timeout(binary: &Path, input: &str) -> Result<(Option<i32>, String, 
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if start.elapsed() > TIMEOUT => {
+            Ok(None) if start.elapsed() > timeout() => {
                 let _ = child.kill();
-                return Err(format!("timed out after {}s", TIMEOUT.as_secs()));
+                return Err(format!("timed out after {}s", timeout().as_secs()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
             Err(e) => return Err(format!("waiting for binary failed: {e}")),
