@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-/// How long one test may run: 10 s, or ROUTINE_TEST_timeout() seconds (for slow
+/// How long one test may run: 10 s, or ROUTINE_TEST_TIMEOUT seconds (for slow
 /// builds, such as with sanitizers).
 fn timeout() -> Duration {
-    let secs = std::env::var("ROUTINE_TEST_timeout()").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+    let secs = std::env::var("ROUTINE_TEST_TIMEOUT").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
     Duration::from_secs(secs)
 }
 
