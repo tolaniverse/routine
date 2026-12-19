@@ -472,7 +472,7 @@ impl<'a> Emitter<'a> {
         for (name, v) in news {
             self.line(&format!("v_{name} = {v};"));
         }
-        self.line("rt_check_cancel();");
+        self.line("rt_loop_tick();");
         self.line("goto _again;");
     }
 

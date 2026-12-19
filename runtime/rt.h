@@ -91,8 +91,8 @@ typedef struct rt_task {
     int (*run)(void *args);
     void *args;
     rt_group *group;
-    struct rt_task *prev, *next;
-    int state;
+    atomic_int state; /* pending, running, done: claimed by whoever flips it first */
+    atomic_int glock; /* guards `groups` (a spin lock: held very briefly) */
     atomic_int cancel;
     int crashed;
     int errored;
@@ -104,15 +104,16 @@ typedef struct rt_task {
     int64_t max_restarts;
     int64_t backoff_min, backoff_max;
     atomic_int restarts;
-    /* Live-tree registry (all tasks not yet finished) and start time. */
+    /* Live-tree registry (running tasks, per worker) and start time. */
     struct rt_task *reg_prev, *reg_next;
+    void *reg_home;
     int64_t started_ns;
     /* `spawn` groups this task is currently waiting on (for cancellation). */
     rt_group *groups;
     /* Routine name, for profiling and `routine doc`. */
     const char *name;
     /* Bytes held now, and the most ever held (all its arenas, incl. scratch). */
-    int64_t live_bytes, peak_bytes;
+    _Atomic int64_t live_bytes, peak_bytes;
     /* The result may hold a socket: leave those open for the parent. */
     int keep_sockets;
     /* Where it is parked, so stopping it can wake it. */
@@ -123,12 +124,13 @@ typedef struct rt_task {
 struct rt_group {
     rt_task *tasks;
     int n;
-    int remaining;
+    atomic_int remaining; /* tasks not done */
+    atomic_int left;      /* tasks that haven't finished touching the group */
     int first_mode;
-    int winner;
+    atomic_int winner;
     rt_task *owner;
     rt_group *next_group;
-    struct rt_cont *waiter; /* the owner, parked at the closing brace */
+    _Atomic(struct rt_cont *) waiter; /* the owner, parked at the closing brace */
     /* The owner's trace, kept before it parks: its stack may be reused then. */
     rt_step *snap;
     int snap_n;

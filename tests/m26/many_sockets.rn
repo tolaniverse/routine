@@ -1,10 +1,11 @@
 # expect-output:
-# 300 answers, 300 served
+# 120 answers, 120 served
 import std.io
 import std.net
 
-## A server and 300 clients in one program. Every connection is a parked
-## subroutine on the poller, not a thread.
+## A server and 120 clients in one program. Every connection is a parked
+## subroutine on the poller, not a thread. (Not more: with one thread every
+## client may connect before any server accepts, and macOS queues only 128.)
 rn serve(net.Listener l, i64 n) <- i64 | error {
     if n == 1 {
         c = l.accept()?
@@ -50,8 +51,8 @@ rn main <- void | error uses net("127.0.0.1"), net.listen("127.0.0.1") {
     l = net.listen("127.0.0.1", 0)?
     port = l.local()?.port
     spawn {
-        served = serve(l, 300)
-        answers = ask(port, 300)
+        served = serve(l, 120)
+        answers = ask(port, 120)
     } catch (e) {
         return e
     }

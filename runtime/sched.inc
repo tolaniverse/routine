@@ -133,10 +133,21 @@ typedef struct rt_cont {
 struct worker {
     char *lo, *top; /* run stack, with a guard page below lo */
     void *sched_sp; /* the scheduler's own stack, while a chain runs */
-    pthread_cond_t cond;
-    rt_cont *ready, *ready_tail; /* guarded by `lock` */
+    pthread_cond_t cond;         /* sleeping: with `lock` */
+    pthread_mutex_t rlock;       /* guards ready, ready_tail */
+    rt_cont *ready, *ready_tail;
     atomic_int nready;           /* how many are on it, for a look without the lock */
-    int asleep;
+    atomic_int asleep;
+    /* Subroutines started here and not yet taken: the owner takes from the
+     * bottom (newest first, depth first), others steal from the top. */
+    pthread_mutex_t qlock;
+    rt_task **q;
+    int64_t qtop, qbottom, qcap;
+    atomic_long qn;              /* how many, for a look without the lock */
+    /* Tasks running on this worker, for the live tree (`kill -USR1`). */
+    pthread_mutex_t reglock;
+    rt_task *reg;
+    unsigned seed;               /* where to start looking for work to steal */
     rt_cont *cur;     /* the running chain's cont, once it has parked */
     rt_cont *parking; /* set just before a chain switches away to park */
     int64_t slice;    /* when the running chain started or resumed */
@@ -150,10 +161,15 @@ struct worker {
 
 static _Thread_local worker *cur_worker;
 static worker *idle_workers; /* asleep with nothing to do; guarded by `lock` */
+static worker *all_workers[MAX_THREADS]; /* every worker, for stealing and the tree */
+static atomic_int n_workers;
+static atomic_long n_pending;  /* tasks in all queues */
+static atomic_int n_idle;      /* workers asleep */
 static rt_cont *free_conts;  /* guarded by cont_lock (cont_here runs with `lock` held too) */
 static pthread_mutex_t cont_lock = PTHREAD_MUTEX_INITIALIZER;
 static int (*main_fn)(void);
-static int main_code, main_done;
+static int main_code;
+static atomic_int main_done;
 static size_t run_stack_size = 8u << 20;
 
 static int64_t now_ns(void);
@@ -180,7 +196,105 @@ static worker *new_worker(size_t size) {
     }
     w->top = (char *)(((uintptr_t)(w->lo + size)) & ~(uintptr_t)63);
     pthread_cond_init(&w->cond, NULL);
+    pthread_mutex_init(&w->rlock, NULL);
+    pthread_mutex_init(&w->qlock, NULL);
+    pthread_mutex_init(&w->reglock, NULL);
+    w->qcap = 256;
+    w->q = malloc(sizeof *w->q * (size_t)w->qcap);
+    if (!w->q) {
+        free(w);
+        return NULL;
+    }
+    w->seed = (unsigned)(uintptr_t)w;
+    int i = atomic_fetch_add(&n_workers, 1);
+    if (i < MAX_THREADS) all_workers[i] = w;
     return w;
+}
+
+/* ---- queues of subroutines not yet started ---- */
+
+static void queue_push(worker *w, rt_task *t) {
+    pthread_mutex_lock(&w->qlock);
+    if (w->qbottom - w->qtop == w->qcap) {
+        int64_t n = w->qbottom - w->qtop, cap = w->qcap * 2;
+        rt_task **q = malloc(sizeof *q * (size_t)cap);
+        if (!q) {
+            pthread_mutex_unlock(&w->qlock);
+            rt_crash("out of memory", RT_NOWHERE);
+        }
+        for (int64_t i = 0; i < n; i++) q[i] = w->q[(w->qtop + i) % w->qcap];
+        free(w->q);
+        w->q = q;
+        w->qcap = cap;
+        w->qtop = 0;
+        w->qbottom = n;
+    }
+    w->q[w->qbottom % w->qcap] = t;
+    w->qbottom++;
+    atomic_fetch_add(&w->qn, 1);
+    pthread_mutex_unlock(&w->qlock);
+}
+
+/* Claim a task: whoever flips it from pending first runs it. Entries of
+ * tasks a waiting parent already ran itself are skipped. */
+static int claim(rt_task *t) {
+    int s = PENDING;
+    if (!atomic_compare_exchange_strong(&t->state, &s, RUNNING)) return 0;
+    atomic_fetch_sub(&n_pending, 1);
+    atomic_fetch_add_explicit(&dequeued, 1, memory_order_relaxed);
+    return 1;
+}
+
+static rt_task *queue_take(worker *w, int steal) {
+    if (atomic_load_explicit(&w->qn, memory_order_relaxed) == 0) return NULL;
+    pthread_mutex_lock(&w->qlock);
+    rt_task *got = NULL;
+    while (w->qbottom > w->qtop) {
+        rt_task *t;
+        if (steal) t = w->q[w->qtop++ % w->qcap];
+        else t = w->q[--w->qbottom % w->qcap];
+        atomic_fetch_sub(&w->qn, 1);
+        if (claim(t)) {
+            got = t;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&w->qlock);
+    return got;
+}
+
+/* A parent at its closing brace runs a child of its own that nobody took
+ * yet. Its children were queued on this worker (a chain stays on its worker),
+ * and its entry leaves the queue under the queue's lock, since the group is
+ * freed after the brace: no entry may point into it then. */
+static rt_task *take_own(worker *w, rt_group *g) {
+    rt_task *got = NULL;
+    pthread_mutex_lock(&w->qlock);
+    for (int64_t i = w->qbottom - 1; i >= w->qtop && !got; i--) {
+        rt_task *t = w->q[i % w->qcap];
+        if (t->group != g || !claim(t)) continue;
+        for (int64_t k = i; k + 1 < w->qbottom; k++) w->q[k % w->qcap] = w->q[(k + 1) % w->qcap];
+        w->qbottom--;
+        atomic_fetch_sub(&w->qn, 1);
+        got = t;
+    }
+    pthread_mutex_unlock(&w->qlock);
+    return got;
+}
+
+/* Work for `w`: its own newest, else the oldest of someone else's. */
+static rt_task *find_task(worker *w) {
+    rt_task *t = queue_take(w, 0);
+    if (t || atomic_load(&n_pending) == 0) return t;
+    int n = atomic_load(&n_workers);
+    if (n > MAX_THREADS) n = MAX_THREADS;
+    w->seed = w->seed * 1103515245u + 12345u;
+    int from = (int)(w->seed >> 8) % n;
+    for (int k = 0; k < n; k++) {
+        worker *v = all_workers[(from + k) % n];
+        if (v && v != w && (t = queue_take(v, 1))) return t;
+    }
+    return NULL;
 }
 
 /* Call with `lock` held. Wakes a sleeping worker, and takes it off the idle
@@ -190,13 +304,13 @@ static void wake_worker(worker *w) {
     worker **p = &idle_workers;
     while (*p && *p != w) p = &(*p)->next_idle;
     if (*p) *p = w->next_idle;
-    w->asleep = 0;
+    if (atomic_exchange(&w->asleep, 0)) atomic_fetch_sub(&n_idle, 1);
     pthread_cond_signal(&w->cond);
 }
 
-/* Call with `lock` held. */
 static void push_ready(worker *w, rt_cont *c, int back) {
     c->next = NULL;
+    pthread_mutex_lock(&w->rlock);
     if (back || !w->ready) {
         if (w->ready_tail) w->ready_tail->next = c;
         else w->ready = c;
@@ -205,11 +319,29 @@ static void push_ready(worker *w, rt_cont *c, int back) {
         c->next = w->ready;
         w->ready = c;
     }
-    atomic_fetch_add_explicit(&w->nready, 1, memory_order_relaxed);
-    if (w->asleep) wake_worker(w);
+    atomic_fetch_add(&w->nready, 1);
+    pthread_mutex_unlock(&w->rlock);
+    if (atomic_load(&w->asleep)) {
+        pthread_mutex_lock(&lock);
+        if (atomic_load(&w->asleep)) wake_worker(w);
+        pthread_mutex_unlock(&lock);
+    }
 }
 
-/* Call with `lock` held. */
+static rt_cont *pop_ready(worker *w) {
+    if (atomic_load(&w->nready) == 0) return NULL;
+    pthread_mutex_lock(&w->rlock);
+    rt_cont *c = w->ready;
+    if (c) {
+        w->ready = c->next;
+        if (!w->ready) w->ready_tail = NULL;
+        atomic_fetch_sub(&w->nready, 1);
+    }
+    pthread_mutex_unlock(&w->rlock);
+    return c;
+}
+
+/* No lock needed. */
 static void wake_locked(rt_cont *c) {
     if (!c) return;
     for (;;) {
@@ -228,12 +360,7 @@ static void wake_locked(rt_cont *c) {
 }
 
 static void rt_wake(rt_cont *c) {
-    if (!c) return;
-    int s = atomic_load(&c->state);
-    if (s != C_ARMED && s != C_PARKED) return;
-    pthread_mutex_lock(&lock);
     wake_locked(c);
-    pthread_mutex_unlock(&lock);
 }
 
 /* The running chain's cont, made the first time it is needed. */
@@ -396,10 +523,9 @@ static void after_switch(worker *w) {
     if (!atomic_compare_exchange_strong(&c->state, &s, C_PARKED)) {
         /* Woken while parking, or yielding: run it again later. */
         atomic_store(&c->state, C_QUEUED);
-        pthread_mutex_lock(&lock);
-        push_ready(w, c, c->yielding);
+        int back = c->yielding;
         c->yielding = 0;
-        pthread_mutex_unlock(&lock);
+        push_ready(w, c, back);
     }
 }
 
@@ -453,9 +579,7 @@ void rt_chain_entry(void) {
     } else {
         main_code = main_fn();
         fflush(stdout);
-        pthread_mutex_lock(&lock);
-        main_done = 1;
-        pthread_mutex_unlock(&lock);
+        atomic_store(&main_done, 1);
     }
     w = cur_worker;
     w->parking = NULL;
@@ -469,45 +593,40 @@ void rt_chain_entry(void) {
 /* The scheduler loop of one thread: resume its own parked chains first, then
  * start new subroutines, else sleep. */
 static void schedule(worker *w) {
-    pthread_mutex_lock(&lock);
     for (;;) {
-        if (main_done && !cur_task && w == main_worker) break;
-        rt_cont *c = w->ready;
+        if (w == main_worker && atomic_load(&main_done)) break;
+        rt_cont *c = pop_ready(w);
         if (c) {
-            w->ready = c->next;
-            if (!w->ready) w->ready_tail = NULL;
-            atomic_fetch_sub_explicit(&w->nready, 1, memory_order_relaxed);
-            pthread_mutex_unlock(&lock);
             resume(w, c);
-            pthread_mutex_lock(&lock);
             continue;
         }
-        if (head) {
-            rt_task *t = head;
-            unlink_task(t);
-            t->state = RUNNING;
-            if (head) wake_idle(); /* more for others */
-            pthread_mutex_unlock(&lock);
+        rt_task *t = find_task(w);
+        if (t) {
+            if (atomic_load(&n_pending) > 0) wake_idle(); /* more for others */
             start_chain(w, t);
-            pthread_mutex_lock(&lock);
             continue;
         }
-        w->asleep = 1;
-        idle++;
+        /* Nothing to do: sleep, after one more look, since work that arrives
+         * while we go to sleep sees `asleep` and wakes us. */
+        pthread_mutex_lock(&lock);
+        atomic_store(&w->asleep, 1);
+        atomic_fetch_add(&n_idle, 1);
         w->next_idle = idle_workers;
         idle_workers = w;
-        while (w->asleep) pthread_cond_wait(&w->cond, &lock);
-        idle--;
-        worker **p = &idle_workers; /* still on the list if woken for its own work */
-        while (*p && *p != w) p = &(*p)->next_idle;
-        if (*p) *p = w->next_idle;
+        if (atomic_load(&w->nready) > 0 || atomic_load(&n_pending) > 0 || (w == main_worker && atomic_load(&main_done))) {
+            wake_worker(w);
+        }
+        while (atomic_load(&w->asleep)) pthread_cond_wait(&w->cond, &lock);
+        pthread_mutex_unlock(&lock);
     }
-    pthread_mutex_unlock(&lock);
 }
 
-/* Call with `lock` held: there is new work anyone can do. */
+/* There is new work anyone can do: wake one sleeping worker, if any. */
 static void wake_idle(void) {
+    if (atomic_load(&n_idle) == 0) return;
+    pthread_mutex_lock(&lock);
     if (idle_workers) wake_worker(idle_workers);
+    pthread_mutex_unlock(&lock);
 }
 
 /* ---- loops give up the thread now and then ---- */
@@ -879,7 +998,7 @@ static void *worker_thread(void *arg) {
     return NULL;
 }
 
-/* Call with `lock` held. */
+/* Call with `lock` held, or before other threads run. */
 static void start_worker(void) {
     worker *w = new_worker(run_stack_size);
     if (!w) return;

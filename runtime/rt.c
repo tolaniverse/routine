@@ -25,6 +25,11 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h> /* the type only; the routines are deprecated there */
+#else
+#include <ucontext.h>
+#endif
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -309,24 +314,23 @@ struct rt_chunk {
 };
 
 static _Thread_local struct rt_task *cur_task_for_mem;
-static int64_t main_live, main_peak; /* memory of main (outside any subroutine) */
-static pthread_mutex_t mem_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int64_t main_live, main_peak; /* memory of main (outside any subroutine) */
+
+static void raise_peak(_Atomic int64_t *peak, int64_t now) {
+    int64_t p = atomic_load_explicit(peak, memory_order_relaxed);
+    while (now > p && !atomic_compare_exchange_weak_explicit(peak, &p, now, memory_order_relaxed, memory_order_relaxed)) {
+    }
+}
 
 static void account(rt_arena *a, int64_t delta) {
     if (a->owner == RT_NO_OWNER) return;
     if (!a->owner) a->owner = cur_task_for_mem ? (void *)cur_task_for_mem : (void *)&main_live;
     if (a->owner == (void *)&main_live) {
-        pthread_mutex_lock(&mem_lock);
-        main_live += delta;
-        if (main_live > main_peak) main_peak = main_live;
-        pthread_mutex_unlock(&mem_lock);
+        raise_peak(&main_peak, atomic_fetch_add_explicit(&main_live, delta, memory_order_relaxed) + delta);
         return;
     }
     rt_task *t = a->owner;
-    pthread_mutex_lock(&mem_lock);
-    t->live_bytes += delta;
-    if (t->live_bytes > t->peak_bytes) t->peak_bytes = t->live_bytes;
-    pthread_mutex_unlock(&mem_lock);
+    raise_peak(&t->peak_bytes, atomic_fetch_add_explicit(&t->live_bytes, delta, memory_order_relaxed) + delta);
 }
 
 static rt_arena root_arena;
@@ -442,47 +446,31 @@ enum { PENDING = 0, RUNNING = 1, DONE = 2 };
 enum { MAX_THREADS = 4096 };
 enum { WAIT_READY = 1, WAIT_TIMEOUT, WAIT_CLOSED, WAIT_CANCELLED };
 
+/* `lock` is only for putting workers to sleep and waking them. */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static rt_task *head;
-static int pending;
 static int cores = 1;
-static int threads; /* worker threads started */
-static int idle;    /* workers waiting for work */
-static int blocked; /* threads blocked in a call that can't park */
-static long dequeued; /* tasks taken off the pending list, ever */
+static int threads; /* worker threads started; with `lock` */
+static atomic_long dequeued; /* tasks started, ever */
 
 static _Thread_local rt_task *cur_task;
-static rt_task *registry; /* every task not yet finished; guarded by `lock` */
 static atomic_int tree_requested;
 static int64_t program_started;
 static void print_tree(void);
 
-static void reg_add(rt_task *t) {
-    t->reg_prev = NULL;
-    t->reg_next = registry;
-    if (registry) registry->reg_prev = t;
-    registry = t;
+/* A task's groups list is guarded by its own spin lock: held for a few
+ * instructions, and nested only from parent to child. */
+static void glock(rt_task *t) {
+    int expected = 0;
+    while (!atomic_compare_exchange_weak_explicit(&t->glock, &expected, 1, memory_order_acquire, memory_order_relaxed)) expected = 0;
 }
 
-static void reg_remove(rt_task *t) {
-    if (t->reg_prev) t->reg_prev->reg_next = t->reg_next;
-    else if (registry == t) registry = t->reg_next;
-    if (t->reg_next) t->reg_next->reg_prev = t->reg_prev;
-    t->reg_prev = t->reg_next = NULL;
+static void gunlock(rt_task *t) {
+    atomic_store_explicit(&t->glock, 0, memory_order_release);
 }
 static int debug_tasks; /* ROUTINE_DEBUG: report every subroutine ending */
 _Thread_local atomic_int *rt_cancel_flag;
 
 static pthread_mutex_t ilock = PTHREAD_MUTEX_INITIALIZER;
-
-static void unlink_task(rt_task *t) {
-    if (t->prev) t->prev->next = t->next;
-    else head = t->next;
-    if (t->next) t->next->prev = t->prev;
-    t->prev = t->next = NULL;
-    pending--;
-    dequeued++;
-}
 
 /* Groups whose owner is running one of its children inline, on this chain.
  * The nodes live on the chain's stack; the list goes with it when it parks. */
@@ -496,31 +484,55 @@ static void snapshot(rt_group *g);
 static struct worker *main_worker;
 #include "sched.inc"
 
-/* Call with `lock` held. */
-static void maybe_add_worker(void) {
-    int active = threads - blocked - idle;
-    if (head && idle == 0 && active < cores && threads < MAX_THREADS) start_worker();
+/* The live tree: running tasks, listed by the worker they run on. A task's
+ * run stays on one worker from start to end (it parks and resumes there). */
+static void reg_add(rt_task *t) {
+    worker *w = cur_worker;
+    t->reg_home = w;
+    pthread_mutex_lock(&w->reglock);
+    t->reg_prev = NULL;
+    t->reg_next = w->reg;
+    if (w->reg) w->reg->reg_prev = t;
+    w->reg = t;
+    pthread_mutex_unlock(&w->reglock);
 }
 
-/* Call with `lock` held. Stops a task and, at once, its whole subtree, and
- * wakes each one that is parked so it sees it. */
+static void reg_remove(rt_task *t) {
+    worker *w = t->reg_home;
+    if (!w) return;
+    pthread_mutex_lock(&w->reglock);
+    if (t->reg_prev) t->reg_prev->reg_next = t->reg_next;
+    else if (w->reg == t) w->reg = t->reg_next;
+    if (t->reg_next) t->reg_next->reg_prev = t->reg_prev;
+    t->reg_prev = t->reg_next = NULL;
+    pthread_mutex_unlock(&w->reglock);
+    t->reg_home = NULL;
+}
+
+
+/* Stops a task and, at once, its whole subtree, and wakes each one that is
+ * parked so it sees it. */
 static void cancel_task(rt_task *t) {
     atomic_store(&t->cancel, 1);
     wake_locked(atomic_load(&t->parked));
+    glock(t);
     for (rt_group *g = t->groups; g; g = g->next_group) {
         for (int i = 0; i < g->n; i++) {
-            if (!atomic_load_explicit(&g->tasks[i].cancel, memory_order_relaxed) && g->tasks[i].state != DONE) cancel_task(&g->tasks[i]);
+            rt_task *k = &g->tasks[i];
+            if (!atomic_load_explicit(&k->cancel, memory_order_relaxed) && atomic_load(&k->state) != DONE) cancel_task(k);
         }
     }
+    gunlock(t);
 }
 
-/* Call with `lock` held. */
 static void unregister_group(rt_group *g) {
     if (!g->owner) return;
+    glock(g->owner);
     rt_group **p = &g->owner->groups;
     while (*p && *p != g) p = &(*p)->next_group;
     if (*p) *p = g->next_group;
     g->next_group = NULL;
+    gunlock(g->owner);
 }
 
 _Noreturn void rt_cancelled(void) {
@@ -552,8 +564,9 @@ __attribute__((noinline)) static int run_once(rt_task *t) {
     t->errored = 0;
     free(t->trace);
     t->trace = NULL;
-    /* Save the signal mask: a stack-overflow crash jumps here from a signal handler. */
-    if (sigsetjmp(jb, 1) == 0) {
+    /* No signal mask is saved (that costs system calls): a stack overflow
+     * leaves its signal handler normally and jumps from there (fault_escape). */
+    if (sigsetjmp(jb, 0) == 0) {
         t->errored = t->run(t->args);
     } else {
         inline_top = saved_inline;
@@ -562,9 +575,9 @@ __attribute__((noinline)) static int run_once(rt_task *t) {
         t->crash_line = crash_line;
         keep_trace(t);
         /* The crash skipped the frames that owned this task's groups. */
-        pthread_mutex_lock(&lock);
+        glock(t);
         t->groups = NULL;
-        pthread_mutex_unlock(&lock);
+        gunlock(t);
     }
     cur_jmp = saved_jmp;
     return t->crashed || t->errored;
@@ -596,9 +609,8 @@ __attribute__((noinline, cold)) static void say_ended(rt_task *t) {
 
 __attribute__((noinline)) static void run_task(rt_task *t) {
     int64_t started = now_ns();
-    pthread_mutex_lock(&lock);
     t->started_ns = started;
-    pthread_mutex_unlock(&lock);
+    reg_add(t);
     rt_arena *saved_arena = cur_arena;
     rt_task *saved_task = cur_task;
     atomic_int *saved_flag = rt_cancel_flag;
@@ -649,19 +661,18 @@ __attribute__((noinline)) static void run_task(rt_task *t) {
     profile_record(t, now_ns() - started);
     if (debug_tasks) say_ended(t);
 
-    pthread_mutex_lock(&lock);
-    t->state = DONE;
     reg_remove(t);
     rt_group *g = t->group;
-    g->remaining--;
-    if (g->first_mode && g->winner < 0 && !t->crashed && !t->errored) {
-        g->winner = (int)(t - g->tasks);
-        for (int i = 0; i < g->n; i++) {
-            if (&g->tasks[i] != t && g->tasks[i].state != DONE) cancel_task(&g->tasks[i]);
+    if (g->first_mode && !t->crashed && !t->errored) {
+        int none = -1;
+        if (atomic_compare_exchange_strong(&g->winner, &none, (int)(t - g->tasks))) {
+            for (int i = 0; i < g->n; i++)
+                if (&g->tasks[i] != t && atomic_load(&g->tasks[i].state) != DONE) cancel_task(&g->tasks[i]);
         }
     }
-    if (g->remaining == 0) wake_locked(g->waiter);
-    pthread_mutex_unlock(&lock);
+    atomic_store(&t->state, DONE);
+    if (atomic_fetch_sub(&g->remaining, 1) == 1) wake_locked(atomic_load(&g->waiter));
+    atomic_fetch_sub(&g->left, 1); /* the owner may free the group from here on */
 }
 
 
@@ -676,10 +687,13 @@ static void *monitor(void *unused) {
         struct timespec ts = {0, 10 * 1000 * 1000};
         nanosleep(&ts, NULL);
         if (atomic_exchange(&tree_requested, 0)) print_tree();
-        pthread_mutex_lock(&lock);
-        if (head && idle == 0 && dequeued == seen && threads < MAX_THREADS) start_worker();
-        seen = dequeued;
-        pthread_mutex_unlock(&lock);
+        long now = atomic_load(&dequeued);
+        if (atomic_load(&n_pending) > 0 && atomic_load(&n_idle) == 0 && now == seen) {
+            pthread_mutex_lock(&lock);
+            if (threads < MAX_THREADS) start_worker();
+            pthread_mutex_unlock(&lock);
+        }
+        seen = now;
     }
     return NULL;
 }
@@ -690,17 +704,18 @@ rt_group *rt_group_new(int n) {
     g->tasks = (rt_task *)(g + 1);
     for (int i = 0; i < n; i++) g->tasks[i].arena.next_size = 512; /* most subroutines need little; it doubles */
     g->n = n;
-    g->remaining = n;
-    g->winner = -1;
+    atomic_store(&g->remaining, n);
+    atomic_store(&g->left, n);
+    atomic_store(&g->winner, -1);
     g->owner = cur_task;
     if (g->owner) {
-        pthread_mutex_lock(&lock);
+        glock(g->owner);
         g->next_group = g->owner->groups;
         g->owner->groups = g;
-        if (atomic_load_explicit(&g->owner->cancel, memory_order_relaxed)) {
+        if (atomic_load(&g->owner->cancel)) {
             for (int i = 0; i < n; i++) atomic_store_explicit(&g->tasks[i].cancel, 1, memory_order_relaxed);
         }
-        pthread_mutex_unlock(&lock);
+        gunlock(g->owner);
     }
     return g;
 }
@@ -723,69 +738,44 @@ void rt_spawn(rt_group *g, int i, int (*run)(void *), void *args) {
     t->args = args;
     t->group = g;
     ((rt_spawn_frame *)args)->group = g;
-    pthread_mutex_lock(&lock);
-    reg_add(t);
-    t->state = PENDING;
-    t->prev = NULL;
-    t->next = head;
-    if (head) head->prev = t;
-    head = t;
-    pending++;
-    if (idle) wake_idle();
-    else maybe_add_worker();
-    pthread_mutex_unlock(&lock);
+    atomic_store(&t->state, PENDING);
+    atomic_fetch_add(&n_pending, 1);
+    queue_push(cur_worker, t);
+    wake_idle();
 }
 
 static void snapshot(rt_group *g);
 
 static void wait_group(rt_group *g) {
     int propagated = 0;
-    pthread_mutex_lock(&lock);
     for (;;) {
-        if (!propagated && cur_task && atomic_load_explicit(&cur_task->cancel, memory_order_relaxed)) {
+        if (!propagated && cur_task && atomic_load(&cur_task->cancel)) {
             /* We were stopped: make sure our children are too, then unwind. */
-            for (int i = 0; i < g->n; i++) {
-                if (g->tasks[i].state != DONE) cancel_task(&g->tasks[i]);
-            }
+            for (int i = 0; i < g->n; i++)
+                if (atomic_load(&g->tasks[i].state) != DONE) cancel_task(&g->tasks[i]);
             propagated = 1;
         }
-        if (g->remaining == 0) break;
-        rt_task *t = NULL;
-        for (int i = 0; i < g->n; i++) {
-            if (g->tasks[i].state == PENDING) {
-                t = &g->tasks[i];
-                break;
-            }
-        }
+        if (atomic_load(&g->remaining) == 0) break;
+        rt_task *t = take_own(cur_worker, g);
         if (t) {
-            unlink_task(t);
-            t->state = RUNNING;
-            pthread_mutex_unlock(&lock);
             inline_run me = {g, inline_top};
             inline_top = &me;
             run_task(t);
             inline_top = me.next;
-            pthread_mutex_lock(&lock);
             continue;
         }
         /* The rest run elsewhere: park until the last one is done. */
         rt_cont *c = arm();
-        g->waiter = c;
-        pthread_mutex_unlock(&lock);
+        atomic_store(&g->waiter, c);
         snapshot(g);
-        pthread_mutex_lock(&lock);
-        if (g->remaining == 0 || (!propagated && cur_task && atomic_load(&cur_task->cancel))) {
-            disarm(c);
-        } else {
-            pthread_mutex_unlock(&lock);
-            park(c);
-            pthread_mutex_lock(&lock);
-        }
-        g->waiter = NULL;
+        if (atomic_load(&g->remaining) == 0 || (!propagated && cur_task && atomic_load(&cur_task->cancel))) disarm(c);
+        else park(c);
+        atomic_store(&g->waiter, NULL);
     }
+    /* Finished tasks may still be on their way out of the group. */
+    while (atomic_load(&g->left) > 0) sched_yield();
     unregister_group(g);
-    if (!propagated && cur_task && atomic_load_explicit(&cur_task->cancel, memory_order_relaxed)) propagated = 1;
-    pthread_mutex_unlock(&lock);
+    if (!propagated && cur_task && atomic_load(&cur_task->cancel)) propagated = 1;
     if (propagated) {
         rt_group_free(g);
         rt_cancelled();
@@ -799,7 +789,7 @@ void rt_wait(rt_group *g) {
 int rt_wait_first(rt_group *g) {
     /* g->first_mode was set before the tasks started. */
     wait_group(g);
-    return g->winner;
+    return atomic_load(&g->winner);
 }
 
 void rt_group_free(rt_group *g) {
@@ -1221,16 +1211,12 @@ static void prof_add(const char *name, int64_t ns, int64_t bytes, int restarts, 
 
 static void profile_record(rt_task *t, int64_t ns) {
     if (!prof_path) return;
-    pthread_mutex_lock(&mem_lock);
-    int64_t peak = t->peak_bytes;
-    pthread_mutex_unlock(&mem_lock);
+    int64_t peak = atomic_load(&t->peak_bytes);
     prof_add(t->name ? t->name : "<unnamed>", ns, peak, t->restarts, t->crashed || t->errored);
 }
 
 static void profile_write(void) {
-    pthread_mutex_lock(&mem_lock);
-    int64_t peak = main_peak;
-    pthread_mutex_unlock(&mem_lock);
+    int64_t peak = atomic_load(&main_peak);
     prof_add("main", now_ns() - prof_started, peak, 0, 0);
     FILE *f = fopen(prof_path, "w");
     if (!f) return;
@@ -1950,16 +1936,55 @@ static void say(const char *msg) {
     (void)r;
 }
 
+static _Thread_local char *alt_top; /* top of this thread's signal stack */
+
+/* Where a stack overflow goes after its signal handler returns: on the signal
+ * stack, which the system no longer counts as in use, with signals as they
+ * were. From here it is an ordinary crash. */
+static void fault_escape(void) {
+    siglongjmp(*cur_jmp, 1);
+}
+
+/* Make the handler return into fault_escape. Returns 0 where that isn't known. */
+static int escape_to(void *ctx) {
+    ucontext_t *uc = ctx;
+    uintptr_t sp = ((uintptr_t)alt_top - 256) & ~(uintptr_t)15;
+#if defined(__APPLE__) && defined(__aarch64__)
+#if defined(__DARWIN_OPAQUE_ARM_THREAD_STATE64) && __DARWIN_OPAQUE_ARM_THREAD_STATE64
+    arm_thread_state64_set_pc_fptr(uc->uc_mcontext->__ss, fault_escape);
+    arm_thread_state64_set_sp(uc->uc_mcontext->__ss, sp);
+#else
+    uc->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)fault_escape;
+    uc->uc_mcontext->__ss.__sp = sp;
+#endif
+    return 1;
+#elif defined(__APPLE__) && defined(__x86_64__)
+    uc->uc_mcontext->__ss.__rip = (uint64_t)(uintptr_t)fault_escape;
+    uc->uc_mcontext->__ss.__rsp = sp - 8; /* as if called */
+    return 1;
+#elif defined(__linux__) && defined(__aarch64__)
+    uc->uc_mcontext.pc = (uintptr_t)fault_escape;
+    uc->uc_mcontext.sp = sp;
+    return 1;
+#elif defined(__linux__) && defined(__x86_64__)
+    uc->uc_mcontext.gregs[REG_RIP] = (greg_t)(uintptr_t)fault_escape;
+    uc->uc_mcontext.gregs[REG_RSP] = (greg_t)(sp - 8);
+    return 1;
+#else
+    (void)uc, (void)sp;
+    return 0;
+#endif
+}
+
 static void on_fault(int sig, siginfo_t *info, void *ctx) {
-    (void)ctx;
     char *addr = info->si_addr;
     /* The guard region sits below the stack; allow some slack either side. */
     int overflow = stack_hi && addr <= stack_hi && addr + stack_len + (1u << 20) >= stack_hi;
-    if (overflow && cur_jmp) {
+    if (overflow && cur_jmp && alt_top) {
         crash_step_count = recursion(crash_steps);
         crash_kind = "stack overflow";
         crash_line = 0;
-        siglongjmp(*cur_jmp, 1);
+        if (escape_to(ctx)) return;
     }
     if (overflow) {
         /* Unless it was printing when the stack ran out. */
@@ -2002,6 +2027,7 @@ static void stack_guard_run(worker *w) {
     size_t alt_size = 64 * 1024;
     void *alt = malloc(alt_size); /* lives as long as the thread */
     if (alt) {
+        alt_top = (char *)alt + alt_size;
         stack_t ss;
         memset(&ss, 0, sizeof ss);
         ss.ss_sp = alt;
@@ -2051,23 +2077,29 @@ static void print_rows(FILE *f, tree_row *rows, int n, const rt_task *parent, co
 }
 
 static void print_tree(void) {
-    pthread_mutex_lock(&lock);
-    int n = 0;
-    for (rt_task *t = registry; t; t = t->reg_next) n++;
-    tree_row *rows = calloc((size_t)n + 1, sizeof *rows);
-    if (!rows) {
-        pthread_mutex_unlock(&lock);
-        return;
+    /* Every worker's list, each under its own lock. Tasks may end meanwhile;
+     * their records stay valid until their parent passes the closing brace,
+     * which waits for them to leave the list. */
+    int nw = atomic_load(&n_workers), n = 0, cap = 64, i;
+    if (nw > MAX_THREADS) nw = MAX_THREADS;
+    tree_row *rows = malloc(sizeof *rows * (size_t)cap);
+    if (!rows) return;
+    for (int k = 0; k < nw; k++) {
+        worker *w = all_workers[k];
+        if (!w) continue;
+        pthread_mutex_lock(&w->reglock);
+        for (rt_task *t = w->reg; t; t = t->reg_next) {
+            if (n == cap) {
+                tree_row *more = realloc(rows, sizeof *rows * (size_t)(cap *= 2));
+                if (!more) break;
+                rows = more;
+            }
+            rows[n++] = (tree_row){t, t->group ? t->group->owner : NULL, t->name ? t->name : "<closure>", t->started_ns,
+                                   atomic_load(&t->live_bytes), atomic_load(&t->restarts)};
+        }
+        pthread_mutex_unlock(&w->reglock);
     }
-    int i = 0;
-    pthread_mutex_lock(&mem_lock);
-    for (rt_task *t = registry; t; t = t->reg_next, i++) {
-        rows[i] = (tree_row){t, t->group ? t->group->owner : NULL, t->name ? t->name : "<closure>",
-                             t->started_ns, t->live_bytes, atomic_load(&t->restarts)};
-    }
-    int64_t main_mem = main_live;
-    pthread_mutex_unlock(&mem_lock);
-    pthread_mutex_unlock(&lock);
+    int64_t main_mem = atomic_load(&main_live);
     /* A parent that already left the registry: show the child under main. */
     for (i = 0; i < n; i++) {
         int found = rows[i].parent == NULL;
