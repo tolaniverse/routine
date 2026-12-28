@@ -19,7 +19,7 @@
 <header class="top">
 <nav class="wide" aria-label="Main">
 <a class="brand" href="./">{{mark}}<b>routine</b><span class="tag">.rn</span></a>
-<div class="links"><a href="docs/install.html">Docs</a><a href="docs/commands.html">Commands</a><a href="docs/std.html">Standard library</a><a href="docs/examples.html">Examples</a><a href="{{repo}}">GitHub</a></div>
+<div class="links"><a href="docs/install.html">Docs</a><a href="docs/commands.html">Commands</a><a href="docs/std.html">Standard library</a><a href="docs/examples.html">Examples</a><a href="scheduler.html">Case study</a><a href="{{repo}}">GitHub</a></div>
 <span class="state"><i></i>version {{version}}</span>
 </nav>
 </header>
@@ -36,7 +36,7 @@
 </div>
 <figure class="term tree" data-tree>
 <div class="bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>examples/service.rn</span><span>kill -USR1</span></div>
-<canvas class="braille pool" data-scene="pool" data-cols="44" data-rows="5" role="img" aria-label="Jobs leave a queue on the left and travel to two workers on the right. When a worker crashes, the jobs on its way are lost and the worker starts again."></canvas>
+<canvas class="pic pool" data-scene="pool" role="img" aria-label="Jobs leave a queue on the left and travel to two workers on the right. When a worker crashes, its cable comes loose until it starts again."></canvas>
 <div class="stats" aria-hidden="true"><div>Jobs<b data-jobs>148</b></div><div>Running<b data-running>5</b></div><div>Restarts<b class="hot" data-restarts>2</b></div></div>
 <table><thead><tr><th>Routine</th><th>State</th><th>Restarts</th></tr></thead>
 <tbody>
@@ -71,6 +71,7 @@
 <p>Routines declare what they can access. This one can read <code>./photos</code> and write to <code>./backup</code>, and that's the whole list: no other files, no commands, no network. The compiler checks this, and if a path is only known while the program runs, it's checked then.</p>
 <p>Go on, try the other file:</p>
 <div class="picks" role="group" aria-label="File to read"><button type="button" data-v="good" aria-pressed="true">{{good}}</button><button type="button" data-v="bad" aria-pressed="false">{{bad}}</button></div>
+<canvas class="pic" data-scene="access" role="img" aria-label="The backup routine, joined by cables to its photos and its backup disk. Nothing joins it to the SSH key."></canvas>
 </div>
 <div class="term">
 <pre class="code" tabindex="0"><code>{{backup}}</code></pre>
@@ -82,12 +83,21 @@
 <h2>Parallel tasks that keep their hands to themselves</h2>
 <p>Each line in a <code>spawn</code> block runs as a separate task with its own memory. Tasks can't write to each other's memory, and that memory is freed when the task ends, so there is no garbage collector.</p>
 <div class="three">
-<div><canvas class="braille" data-scene="all" data-cols="30" data-rows="4" role="img" aria-label="Three lines start together and finish at different times. The block ends when the last one finishes."></canvas><code>spawn { }</code><p>Runs every line at the same time and waits for the slowest. There's always one.</p></div>
-<div><canvas class="braille" data-scene="first" data-cols="30" data-rows="4" role="img" aria-label="Three lines start together. The first to succeed wins, and the other two are stopped."></canvas><code>spawn first { }</code><p>Takes the first line that succeeds and stops the others. Ask two servers, keep the faster answer.</p></div>
-<div><canvas class="braille" data-scene="restart" data-cols="30" data-rows="4" role="img" aria-label="A line crashes twice and is restarted each time. The third run finishes."></canvas><code>spawn restart(on-error) { }</code><p>Turns a line off and on again when it crashes or returns an error. You can set a delay and a maximum.</p></div>
+<div><canvas class="pic" data-scene="all" role="img" aria-label="Three lines start together and finish at different times. The block ends when the last one finishes."></canvas><code>spawn { }</code><p>Runs every line at the same time and waits for the slowest. There's always one.</p></div>
+<div><canvas class="pic" data-scene="first" role="img" aria-label="Three lines start together. The first to succeed wins, and the other two are stopped."></canvas><code>spawn first { }</code><p>Takes the first line that succeeds and stops the others. Ask two servers, keep the faster answer.</p></div>
+<div><canvas class="pic" data-scene="restart" role="img" aria-label="A line crashes twice and is restarted each time. The third run finishes."></canvas><code>spawn restart(on-error) { }</code><p>Turns a line off and on again when it crashes or returns an error. You can set a delay and a maximum.</p></div>
 </div>
 <p><a href="docs/spawn.html">How spawn works</a></p>
 </div></section>
+
+<section class="wide half cluster">
+<div>
+<h2>Case study: we built a container scheduler</h2>
+<p>It picks a server for each container, and finds a new one when a server goes quiet. A web service gets another copy. A one-off job doesn't, because the first one may still be running.</p>
+<p><a class="button" href="scheduler.html">Take a server down</a></p>
+</div>
+<figure><canvas class="pic" data-scene="cluster" role="img" aria-label="A controller joined by cables to three servers. Server b goes silent and its cable comes loose. Its web container is replaced on server c; its job is not."></canvas><figcaption>30 seconds of silence, shortened to 4.</figcaption></figure>
+</section>
 
 <section class="wide half">
 <div>
@@ -119,6 +129,7 @@
 </section>
 </main>
 <footer><div class="wide"><span class="brand">{{mark}}<b>routine</b> · MIT or Apache-2.0</span><span class="links"><a href="docs/install.html">Docs</a><a href="{{repo}}/blob/main/CONTRIBUTING.md">Contributing</a><a href="{{repo}}">GitHub</a></span></div></footer>
+<script src="assets/pixels.js" defer></script>
 <script src="assets/site.js" defer></script>
 </body>
 </html>

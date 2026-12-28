@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Case study: a container scheduler · Routine</title>
+<meta name="description" content="A small container scheduler written in Routine. Cut a server off, watch its work move, and see what the scheduler does when it can't know.">
+<meta property="og:title" content="A container scheduler, written in Routine">
+<meta property="og:description" content="Cut a server off, watch its work move, and see what the scheduler does when it can't know.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="{{site}}scheduler.html">
+{{preview}}
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body class="case">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+<nav class="wide" aria-label="Main">
+<a class="brand" href="./">{{mark}}<b>routine</b><span class="tag">.rn</span></a>
+<div class="links"><a href="docs/install.html">Docs</a><a href="docs/commands.html">Commands</a><a href="docs/std.html">Standard library</a><a href="docs/examples.html">Examples</a><a href="scheduler.html" aria-current="page">Case study</a><a href="{{repo}}">GitHub</a></div>
+<span class="state"><i></i>version {{version}}</span>
+</nav>
+</header>
+<main id="main">
+
+<section class="wide intro">
+<h1>A container scheduler that admits what it doesn't know</h1>
+<div>
+<p class="lead">You say what should run. The scheduler picks a server, starts the container there, and finds it a new home when that server goes quiet. We built it to see how Routine holds up in a real program.</p>
+<p>One controller decides. One agent on each server does the work with Docker. Both are written in Routine, 457 lines in all. Postgres holds the placement rules and remembers every decision, so either program can restart without losing track.</p>
+</div>
+</section>
+
+<section class="wide demo">
+<div class="say">
+<h2>Lose a server</h2>
+<p>Silence doesn't prove that a server is dead. Its containers may still be running where nobody can see them.</p>
+<p>So after 30 seconds, a web service gets a new copy somewhere else. A one-off job doesn't, because running it twice could do damage.</p>
+</div>
+<div class="term">
+<div class="picks" id="modes" role="group" aria-label="What to lose"></div>
+<div class="pad">
+<p id="lost-intro"></p>
+<canvas id="lost" class="pic" role="img" aria-label="A controller joined by cables to servers a, b and c. The table below says what runs where."></canvas>
+<div class="time"><button type="button" id="play">Play</button><input type="range" id="time" min="0" max="70" step="0.1" value="0" aria-label="Time"><output id="clock">0 s</output></div>
+<p class="now" id="lost-say"></p>
+</div>
+<div class="table" tabindex="0" role="region" aria-label="Attempts"><table><thead><tr><th>Attempt</th><th>Server</th><th>Controller says</th><th>Really</th></tr></thead><tbody id="lost-rows"></tbody></table></div>
+</div>
+</section>
+
+<section class="wide demo">
+<div class="say">
+<h2>Pick a server</h2>
+<p>Skip the servers that are full, quiet or draining. From the rest, take the one with the fewest copies of this service, then the most free memory, then the first by name.</p>
+<p>Each server here has 256 MiB. A web copy needs 32 and an import job needs 96. Fill them up, or drain one to move its web copies away.</p>
+</div>
+<div class="term">
+<div class="picks" role="group" aria-label="Add work"><button type="button" id="add-web">Add a web copy</button><button type="button" id="add-job">Add an import job</button><button type="button" class="act" id="reset">Reset</button></div>
+<div class="pad">
+<canvas id="place" class="pic" role="img" aria-label="Servers a, b and c with the containers placed on them. The text below says where each new one went and why."></canvas>
+<div class="picks" id="drain" role="group" aria-label="Drain a server"></div>
+<div class="now" id="place-say" aria-live="polite"></div>
+</div>
+</div>
+</section>
+
+<section class="band"><div class="wide">
+<h2>What Routine brought to it</h2>
+<div class="reading">
+<pre class="code" tabindex="0"><code>{{agent}}</code></pre>
+<ol>
+<li><span>6</span><p><code>proc("docker")</code>: the agent can run <code>docker</code> and no other command. The compiler checks this in every routine that calls it.</p></li>
+<li><span>14</span><p>The request has a time limit. If the controller stops answering, this gives up after 10 seconds.</p></li>
+<li><span>23</span><p>A failed report has to be handled, or the program doesn't compile. This one logs it and tries again in 5 seconds.</p></li>
+<li><span></span><p>That's the agent, cut down to its reporting loop. The real one also compares its containers with the list it gets back, then starts what's missing and removes what's extra.</p></li>
+</ol>
+</div>
+<p>In the controller, one <a href="docs/spawn.html"><code>spawn</code></a> block holds everything that runs at the same time: a loop that places waiting work, and four routines that answer requests.</p>
+</div></section>
+
+<section class="wide half">
+<div>
+<h2>We pulled the plug</h2>
+<p>The test runs three servers, each a separate Docker engine on one machine. It starts two web copies and a job, then disconnects the job's server from the network.</p>
+<p>While that server was away, the job finished there with exit code 7.</p>
+</div>
+<ul class="has">
+<li><b>The web copy was replaced</b> on another server, while the old one was still running out of sight.</li>
+<li><b>The job was not started again.</b> It was marked unknown.</li>
+<li><b>Exit code 7 arrived</b> when the server came back, from the first and only attempt.</li>
+<li><b>The old web copy was removed</b> by its own agent.</li>
+</ul>
+</section>
+
+<section class="wide half start">
+<div>
+<h2>Don't run your company on it</h2>
+<p>It's a case study, and these parts are missing.</p>
+<p><a class="button" href="docs/hello.html">Write your first program</a></p>
+</div>
+<ul class="has">
+<li><b>One controller.</b> While it's down, containers keep running but nothing new gets placed.</li>
+<li><b>No health checks.</b> A container that's running counts as working.</li>
+<li><b>No traffic routing.</b> It starts web copies but doesn't send visitors to them.</li>
+<li><b>No encryption</b> between the agents and the controller.</li>
+<li><b>Slow downloads look like silence.</b> An agent doesn't report while it downloads an image, so a very slow one can make a healthy server look lost.</li>
+</ul>
+</section>
+</main>
+<footer><div class="wide"><span class="brand">{{mark}}<b>routine</b> · MIT or Apache-2.0</span><span class="links"><a href="docs/install.html">Docs</a><a href="{{repo}}/blob/main/CONTRIBUTING.md">Contributing</a><a href="{{repo}}">GitHub</a></span></div></footer>
+<script src="assets/pixels.js" defer></script>
+<script src="assets/site.js" defer></script>
+<script src="assets/scheduler.js" defer></script>
+</body>
+</html>

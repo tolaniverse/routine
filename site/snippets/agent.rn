@@ -1,0 +1,28 @@
+mod main
+import std.io
+import std.net
+import std.proc
+
+rn docker([]str args) <- str | error uses proc("docker") {
+    return proc.run("docker", args)
+}
+
+rn report(str url) <- void | error uses net, proc("docker") {
+    found = docker(["ps", "-a", "--format", "{{.Names}}"])?
+    body = found.bytes()
+    ask = net.Request(url: url, method: "POST", headers: [], body: body,
+        timeout: 10s, max_redirects: 0)
+    r = net.request(ask)?
+    if r.status != 200 {
+        return error("controller: ${r.status}")
+    }
+}
+
+rn main <- void | error uses net, proc("docker") {
+    for {
+        report("http://controller:8080/report") catch (e) {
+            io.err("report: $e")
+        }
+        sleep(5s)
+    }
+}

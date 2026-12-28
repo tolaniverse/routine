@@ -4,7 +4,7 @@
     python3 site/build.py [path to the routine command]
 
 The docs come from SPEC.md, README.md and editors/README.md. Every sample on the
-landing page is compiled, and the build fails if one doesn't. Needs Python 3.9+.
+landing page and the case study is compiled, and the build fails if one doesn't. Needs Python 3.9+.
 """
 import html
 import json
@@ -348,22 +348,22 @@ def preview(name=""):
             f'<meta property="og:image:alt" content="{alt}">\n<meta name="twitter:card" content="summary_large_image">')
 
 
-def braille(scene, cols, rows, label, caption):
-    """A dot picture that site.js animates. The label is what screen readers get."""
-    return (f'<figure class="fig"><canvas class="braille" data-scene="{scene}" data-cols="{cols}" data-rows="{rows}" '
-            f'role="img" aria-label="{html.escape(label, quote=True)}"></canvas><figcaption>{caption}</figcaption></figure>')
+def picture(scene, label, caption):
+    """A picture that pixels.js draws. The label is what screen readers get."""
+    return (f'<figure class="fig"><canvas class="pic" data-scene="{scene}" role="img" aria-label="{html.escape(label, quote=True)}"></canvas>'
+            f'<figcaption>{caption}</figcaption></figure>')
 
 
-SPAWNS = '<div class="figs">' + braille(
-    "all", 30, 4, "Three lines start together and finish at different times. The block ends when the last one finishes.",
+SPAWNS = '<div class="figs">' + picture(
+    "all", "Three lines start together and finish at different times. The block ends when the last one finishes.",
     "<code>spawn { }</code> waits for every line.",
-) + braille(
-    "first", 30, 4, "Three lines start together. The first to succeed wins, and the other two are stopped.",
+) + picture(
+    "first", "Three lines start together. The first to succeed wins, and the other two are stopped.",
     "<code>spawn first { }</code> keeps the first line that succeeds and stops the rest.",
 ) + "</div>"
 
-RESTARTS = '<div class="figs">' + braille(
-    "restart", 30, 4, "A line crashes twice and is restarted each time. The third run finishes.",
+RESTARTS = '<div class="figs">' + picture(
+    "restart", "A line crashes twice and is restarted each time. The third run finishes.",
     "<code>restart(on-error)</code>: a line that crashes starts again, up to the maximum you set.",
 ) + "</div>"
 
@@ -496,6 +496,8 @@ def build_home():
         "denied": html.escape(why, quote=True), "good": good, "bad": bad,
     })
     (DIST / "index.html").write_text(page, encoding="utf-8")
+    page = fill("scheduler.html", {"version": VERSION, "site": URL, "preview": preview(), "repo": REPO, "agent": numbered(snippets["agent"])})
+    (DIST / "scheduler.html").write_text(page, encoding="utf-8")
     print(f"site: version {VERSION}, {len(PAGES)} docs pages -> {DIST}")
 
 
