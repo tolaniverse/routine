@@ -19,7 +19,14 @@ ROOT = SITE.parent
 DIST = SITE / "dist"
 REPO = "https://github.com/tolaniverse/routine"
 URL = "https://tolaniverse.github.io/routine/"
-PREVIEW_ALT = "Routine: a systems language for jobs that crash at 3am"
+# The link preview images: what each one says, and the docs pages that use it. All other pages use "preview".
+PREVIEWS = {
+    "preview": ("Routine: a systems language for jobs that crash at 3am", []),
+    "preview-crash": ("One worker is down. Nobody else noticed. A task tree with one crashed worker and four running tasks.",
+                      ["spawn", "supervision", "inboxes", "waiting"]),
+    "preview-access": ("Your photo backup doesn't need your SSH key. The compiler refuses to read ../.ssh/id_rsa.",
+                       ["capabilities", "packages", "std"]),
+}
 ROUTINE = sys.argv[1] if len(sys.argv) > 1 else "routine"
 
 
@@ -330,11 +337,15 @@ DESCRIPTIONS = {
 }
 
 
-def preview():
-    """The picture that chat apps and social sites show for a link. site/preview.html is its source."""
-    return (f'<meta property="og:site_name" content="Routine">\n<meta property="og:image" content="{URL}assets/preview.png">\n'
+def preview(name=""):
+    """The picture that chat apps and social sites show for a link. site/preview.html is the source."""
+    image = next((i for i, (_, names) in PREVIEWS.items() if name in names), "preview")
+    if not (SITE / "assets" / f"{image}.png").exists():
+        sys.exit(f"site: assets/{image}.png is missing; make it from site/preview.html")
+    alt = html.escape(PREVIEWS[image][0], quote=True)
+    return (f'<meta property="og:site_name" content="Routine">\n<meta property="og:image" content="{URL}assets/{image}.png">\n'
             '<meta property="og:image:width" content="1200">\n<meta property="og:image:height" content="630">\n'
-            f'<meta property="og:image:alt" content="{PREVIEW_ALT}">\n<meta name="twitter:card" content="summary_large_image">')
+            f'<meta property="og:image:alt" content="{alt}">\n<meta name="twitter:card" content="summary_large_image">')
 
 
 def braille(scene, cols, rows, label, caption):
@@ -435,7 +446,7 @@ def build_docs():
             "title": html.escape(title), "group": group, "number": f"§{number}" if number else "", "side": side, "content": content,
             "toc": f'<div class="toc"><h2>On this page</h2>{toc}</div>' if len(heads) > 1 else "", "near": near, "edit": html.escape(edit),
             "version": VERSION, "repo": REPO, "description": html.escape(DESCRIPTIONS[name]),
-            "name": name, "site": URL, "preview": preview(),
+            "name": name, "site": URL, "preview": preview(name),
         })
         (DIST / "docs" / f"{name}.html").write_text(page, encoding="utf-8")
         # Search: one entry per page and per heading.
