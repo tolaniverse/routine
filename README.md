@@ -268,6 +268,7 @@ what works; [tests/README.md](tests/README.md) explains the tests.
 | 26 | A waiting subroutine gives up its thread; idle threads take work from busy ones | Done (7 tests) |
 | 27 | `start`: run a routine as a subroutine and go on | Done (8 tests) |
 | 28 | `fs.size` and `fs.read_at`: read part of a file | Done (4 tests) |
+| 29 | Maps change in place when nobody else sees them; `update` | Done (4 tests) |
 
 ## Working on the compiler
 

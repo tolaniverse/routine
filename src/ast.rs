@@ -805,6 +805,7 @@ pub enum MapOp {
     Get,
     GetOr,
     Set,
+    Update,
     Remove,
     Has,
     Keys,

@@ -9,6 +9,13 @@
  * Entries hang in hash chains, newest first, so finding a key skips whatever
  * is newer than the map. Entries past `len` may point to freed memory: never
  * look at their key or value.
+ *
+ * Overwriting: `m = m.set(k, v)` on a variable needs no new entry when only that
+ * variable can see the old one. Whenever a map variable is read as a value
+ * (which is how a second map that sees the same entries comes about), the
+ * compiler calls rt_map_seal, and entries before `shared` never change again.
+ * An overwritten entry stays where it is although its key was now set last, so
+ * `seq` remembers the order, and rt_map_ordered puts it right before a loop.
  */
 
 typedef struct {
@@ -16,10 +23,14 @@ typedef struct {
     uint64_t hash;
     int32_t next; /* older entry in the chain, or -1 */
     int32_t removed;
+    int64_t seq; /* when it was last set */
 } map_entry; /* the value follows */
 
 struct rt_mapbuf {
     _Atomic int64_t used;
+    _Atomic int64_t shared; /* entries before this may be seen by several maps */
+    _Atomic int unordered;  /* an entry before the last was overwritten */
+    int64_t seq;            /* only the newest version of the map changes it */
     int64_t cap, mask, stride;
     _Atomic int32_t *heads;
     char *entries;
@@ -51,7 +62,7 @@ static void map_seed(void) {
         v2 += v1, v1 = ROTL(v1, 17), v1 ^= v2, v2 = ROTL(v2, 32);                \
     } while (0)
 
-static uint64_t map_hash(rt_str key) {
+uint64_t rt_map_hash(rt_str key) {
     pthread_once(&map_once, map_seed);
     const char *p = key.ptr;
     int64_t n = key.len, value = key.len;
@@ -101,8 +112,11 @@ static int64_t map_lookup(rt_map m, rt_str key, uint64_t hash) {
 }
 
 void *rt_map_find(rt_map m, rt_str key) {
-    if (!m.count) return NULL;
-    int64_t i = map_lookup(m, key, map_hash(key));
+    return m.count ? rt_map_find_hashed(m, key, rt_map_hash(key)) : NULL;
+}
+
+void *rt_map_find_hashed(rt_map m, rt_str key, uint64_t hash) {
+    int64_t i = map_lookup(m, key, hash);
     return i < 0 || entry_at(m.buf, i)->removed ? NULL : rt_map_val(m, i);
 }
 
@@ -128,6 +142,9 @@ rt_map rt_map_sized(int64_t count, int64_t vsize) {
     while (slots < cap) slots *= 2;
     rt_mapbuf *b = rt_alloc(sizeof *b);
     atomic_init(&b->used, 0);
+    atomic_init(&b->shared, 0);
+    atomic_init(&b->unordered, 0);
+    b->seq = 0;
     b->cap = cap;
     b->mask = slots - 1;
     b->stride = ((int64_t)sizeof(map_entry) + vsize + 7) & ~(int64_t)7;
@@ -144,26 +161,75 @@ static void map_append(rt_mapbuf *b, int64_t i, rt_str key, uint64_t hash, const
     e->key = key;
     e->hash = hash;
     e->removed = !val;
+    e->seq = b->seq++;
     e->next = atomic_load_explicit(head, memory_order_relaxed);
     if (val) memcpy(e + 1, val, (size_t)vsize);
     atomic_store_explicit(head, (int32_t)i, memory_order_release);
 }
 
+void rt_map_seal(rt_map m) {
+    if (!m.buf) return;
+    int64_t was = atomic_load_explicit(&m.buf->shared, memory_order_relaxed);
+    while (was < m.len && !atomic_compare_exchange_weak(&m.buf->shared, &was, m.len)) {}
+}
+
+bool rt_map_touch(rt_map m, void *val) {
+    rt_mapbuf *b = m.buf;
+    map_entry *e = (map_entry *)val - 1;
+    if ((char *)e < b->entries + atomic_load_explicit(&b->shared, memory_order_relaxed) * b->stride) return false;
+    if (e->seq != b->seq - 1) {
+        e->seq = b->seq++;
+        atomic_store_explicit(&b->unordered, 1, memory_order_relaxed);
+    }
+    return true;
+}
+
+typedef struct {
+    int64_t seq, i;
+} map_place;
+
+static int by_seq(const void *a, const void *b) {
+    int64_t x = ((const map_place *)a)->seq, y = ((const map_place *)b)->seq;
+    return (x > y) - (x < y);
+}
+
+/* A copy with only the live entries, in order, and room for `cap`. */
+static rt_map map_rebuild(rt_map m, int64_t cap, int64_t vsize) {
+    rt_map r = rt_map_sized(cap, vsize);
+    if (!m.count) return r;
+    map_place *at = malloc((size_t)m.count * sizeof *at);
+    if (!at) rt_crash("out of memory", RT_NOWHERE);
+    int64_t n = 0;
+    for (int64_t i = rt_map_next(m, 0); i >= 0; i = rt_map_next(m, i + 1)) at[n++] = (map_place){entry_at(m.buf, i)->seq, i};
+    if (atomic_load_explicit(&m.buf->unordered, memory_order_relaxed)) qsort(at, (size_t)n, sizeof *at, by_seq);
+    for (int64_t k = 0; k < n; k++) {
+        map_entry *e = entry_at(m.buf, at[k].i);
+        map_append(r.buf, r.len++, e->key, e->hash, e + 1, vsize);
+    }
+    free(at);
+    atomic_store(&r.buf->used, r.len);
+    r.count = r.len;
+    return r;
+}
+
+rt_map rt_map_ordered(rt_map m) {
+    if (!m.buf || !atomic_load_explicit(&m.buf->unordered, memory_order_relaxed)) return m;
+    return map_rebuild(m, m.count, m.buf->stride - (int64_t)sizeof(map_entry));
+}
+
 rt_map rt_map_put(rt_map m, rt_str key, const void *val, int64_t vsize) {
-    uint64_t hash = map_hash(key);
+    return rt_map_put_hashed(m, key, rt_map_hash(key), val, vsize);
+}
+
+rt_map rt_map_put_hashed(rt_map m, rt_str key, uint64_t hash, const void *val, int64_t vsize) {
     int64_t old = map_lookup(m, key, hash);
     int had = old >= 0 && !entry_at(m.buf, old)->removed;
     if (!val && !had) return m;
     int64_t count = m.count + (val ? !had : -1), expect = m.len;
     if (!m.buf || m.len == m.buf->cap || !atomic_compare_exchange_strong(&m.buf->used, &expect, m.len + 1)) {
         /* Twice what is live, so the copying pays for itself. */
-        rt_map r = rt_map_sized((m.count + 1) * 2, vsize);
-        for (int64_t i = rt_map_next(m, 0); i >= 0; i = rt_map_next(m, i + 1)) {
-            map_entry *e = entry_at(m.buf, i);
-            map_append(r.buf, r.len++, e->key, e->hash, e + 1, vsize);
-        }
-        atomic_store(&r.buf->used, r.len + 1);
-        m = r;
+        m = map_rebuild(m, (m.count + 1) * 2, vsize);
+        atomic_store(&m.buf->used, m.len + 1);
     }
     map_append(m.buf, m.len, key, hash, val, vsize);
     return (rt_map){m.buf, m.len + 1, count};

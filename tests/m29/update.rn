@@ -1,0 +1,63 @@
+# expect-output:
+# {"or":1,"not":1,"to":2,"be":2}
+# {"or":1,"not":1,"be":2,"to":7}
+# 1=a+b+c 2=x
+# low 1 high 9
+# before {"a":1} after {"a":11}
+mod main
+
+import std.io
+import std.json
+
+type Span {
+    i64 low
+    i64 high
+}
+
+rn wider(Span a, Span b) <- Span {
+    mut low = a.low
+    if b.low < low {
+        low = b.low
+    }
+    mut high = a.high
+    if b.high > high {
+        high = b.high
+    }
+    return Span(low: low, high: high)
+}
+
+rn main {
+    # the order is the order of the last set, as for `set`
+    mut counts = map[str, i64]()
+    for word in "to be or not to be".split(" ") {
+        counts = counts.update(word, 1, rn(a, b) -> a + b)
+    }
+    io.out(json.text(counts))
+    counts = counts.set("to", 7)
+    io.out(json.text(counts))
+
+    mut names = map[i64, str]()
+    for part in ["a", "b", "c"] {
+        names = names.update(1, part, rn(old, new) -> "$old+$new")
+    }
+    names = names.update(2, "x", rn(old, new) -> new)
+    mut shown = ""
+    for k, v in names {
+        shown = "$shown $k=$v"
+    }
+    io.out(shown.trim())
+
+    mut spans = map[str, Span]()
+    for n in [4, 1, 9, 3] {
+        spans = spans.update("all", Span(low: n, high: n), wider)
+    }
+    match spans.get("all") {
+        Span s -> io.out("low ${s.low} high ${s.high}")
+        none   -> io.out("nothing")
+    }
+
+    # `update` gives a new map, like `set`
+    before = map[str, i64]("a": 1)
+    after = before.update("a", 10, rn(a, b) -> a + b)
+    io.out("before ${json.text(before)} after ${json.text(after)}")
+}

@@ -119,6 +119,7 @@ fn methods_of(t: &Type) -> Vec<(String, String)> {
             ("get", format!("get({k}) <- {v} | none")),
             ("get_or", format!("get_or({k}, {v}) <- {v}")),
             ("set", format!("set({k}, {v}) <- {t}")),
+            ("update", format!("update({k}, {v}, rn({v}, {v}) <- {v}) <- {t}")),
             ("remove", format!("remove({k}) <- {t}")),
             ("has", format!("has({k}) <- bool")),
             ("keys", format!("keys() <- []{k}")),

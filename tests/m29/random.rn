@@ -1,0 +1,96 @@
+# expect-output:
+# same
+mod main
+
+import std.io
+import std.json
+
+## Random changes to a map next to a slow model of it: a list of pairs in the
+## order they were last set. Old versions are kept, and must never change.
+type Pair {
+    str key
+    i64 value
+}
+
+rn without([]Pair ps, str key) <- []Pair {
+    return ps.filter(rn(p) -> p.key != key)
+}
+
+rn value_of([]Pair ps, str key) <- i64 {
+    for p in ps {
+        if p.key == key {
+            return p.value
+        }
+    }
+    return 0
+}
+
+rn pairs_text([]Pair ps) <- str {
+    mut text = ""
+    for p in ps {
+        text = "$text${p.key}:${p.value} "
+    }
+    return text
+}
+
+rn map_text(map[str, i64] m) <- str {
+    mut text = ""
+    for k, v in m {
+        text = "$text$k:$v "
+    }
+    return text
+}
+
+rn main {
+    mut seed = 7
+    mut wrong = 0
+    for round in 0..40 {
+        mut m = map[str, i64]()
+        mut []Pair model = []
+        mut []map[str, i64] olds = []
+        mut []str texts = []
+        for step in 0..150 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            what = seed / 65536 % 12
+            key = "k${seed / 1024 % (3 + round / 4)}"
+            if what < 4 {
+                m = m.set(key, step)
+                model = without(model, key).push(Pair(key: key, value: step))
+            } else if what < 8 {
+                m = m.update(key, step, rn(a, b) -> a + b)
+                model = without(model, key).push(Pair(key: key, value: value_of(model, key) + step))
+            } else if what == 8 {
+                m = m.remove(key)
+                model = without(model, key)
+            } else if what == 9 {
+                olds = olds.push(m)
+                texts = texts.push(pairs_text(model))
+            } else if what == 10 and len(olds) > 0 {
+                # go on from an old version
+                i = seed / 4096 % len(olds)
+                m = olds[i]
+                model = []
+                for k, v in m {
+                    model = model.push(Pair(key: k, value: v))
+                }
+            }
+            # looking at the map shares it, so don't after every step
+            if len(m) != len(model) or m.get_or(key, 0) != value_of(model, key) {
+                wrong = wrong + 1
+            }
+            if what == 11 and map_text(m) != pairs_text(model) {
+                wrong = wrong + 1
+            }
+        }
+        for i in 0..len(olds) {
+            if map_text(olds[i]) != texts[i] {
+                wrong = wrong + 1
+            }
+        }
+    }
+    if wrong == 0 {
+        io.out("same")
+    } else {
+        io.out("$wrong wrong")
+    }
+}

@@ -1,0 +1,23 @@
+mod main
+
+import std.io
+import std.fs
+
+rn pure(map[str, i64] m) <- map[str, i64] {
+    a = m.update("a", 1)                                  # error: `update` takes 3 arguments
+    b = m.update("a", 1, rn(i64 x) -> x)                  # error: rn
+    c = m.update(1, 1, rn(x, y) -> x + y)                 # error: expected str
+    d = m.update("a", "b", rn(x, y) -> x + y)             # error: expected i64
+    return m.update("a", 1, rn(x, y) -> reads(x, y))      # error: fs.read
+}
+
+rn reads(i64 a, i64 b) <- i64 uses fs.read {
+    if fs.exists("x") {
+        return a
+    }
+    return b
+}
+
+rn main {
+    io.out("${len(pure(map[str, i64]()))}")
+}

@@ -42,13 +42,6 @@ rn join(Stats a, Stats b) <- Stats {
     return Stats(low: low, high: high, sum: a.sum + b.sum, count: a.count + b.count)
 }
 
-rn add(map[str, Stats] seen, str name, Stats s) <- map[str, Stats] {
-    match seen.get(name) {
-        Stats before -> return seen.set(name, join(before, s))
-        none         -> return seen.set(name, s)
-    }
-}
-
 ## Adds the lines that begin in one part of the file to `before`.
 rn measure(str path, i64 part, map[str, Stats] before) <- map[str, Stats] | error uses fs.read {
     mut seen = before
@@ -84,7 +77,7 @@ rn measure(str path, i64 part, map[str, Stats] before) <- map[str, Stats] | erro
                 value = 0 - value
             }
             name = data[line..semi].text()?
-            seen = add(seen, name, Stats(low: value, high: value, sum: value, count: 1))
+            seen = seen.update(name, Stats(low: value, high: value, sum: value, count: 1), join)
             line = i + 1
             semi = 0
             if line >= end {
@@ -144,7 +137,7 @@ rn main <- void | error {
     mut all = map[str, Stats]()
     for one in found {
         for name, s in one {
-            all = add(all, name, s)
+            all = all.update(name, s, join)
         }
     }
     mut []str lines = []

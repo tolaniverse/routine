@@ -2847,6 +2847,29 @@ impl Checker {
         }
         if let Type::Map(k, v) = &rt {
             let (k, v) = ((**k).clone(), (**v).clone());
+            if name == "update" {
+                *res = CallRes::Builtin(Builtin::Map(MapOp::Update));
+                if args.len() != 3 {
+                    self.error(line, format!("`update` takes 3 arguments (key, value, join), got {}", args.len()));
+                    for a in args.iter_mut() {
+                        self.expr(&mut a.value, None);
+                    }
+                    return rt.clone();
+                }
+                self.no_names(args, "`update`");
+                self.expect_ty(&mut args[0].value, &k);
+                self.expect_ty(&mut args[1].value, &v);
+                let infer = vec![Cap { kind: CapKind::Infer, pattern: None }];
+                let want = Type::Func(vec![v.clone(), v.clone()], Box::new(v.clone()), infer);
+                match self.expr(&mut args[2].value, Some(&want)) {
+                    Type::Func(ps, r, caps) if ps == [v.clone(), v.clone()] && *r == v => {
+                        self.need_all(&caps, line, "`update` calling this routine");
+                    }
+                    Type::Error => {}
+                    t => self.error(line, format!("`update` needs a routine like rn({v}, {v}) <- {v}, found {t}")),
+                }
+                return rt.clone();
+            }
             let op = match name {
                 "get" => Some((MapOp::Get, vec![k], Type::maybe(v, false, true))),
                 "get_or" => Some((MapOp::GetOr, vec![k, v.clone()], v)),

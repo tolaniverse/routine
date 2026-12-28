@@ -866,11 +866,18 @@ for name, age in more { io.out("$name $age") }
 | `get_or(k, v)` | `V` |
 | `has(k)` | `bool` |
 | `set(k, v)`, `remove(k)` | a new map |
+| `update(k, v, join)` | a new map: with `v` if `k` is new, else with `join(old, v)` |
 | `keys()`, `values()` | lists |
 | `len(m)` | how many keys |
 
+- `update` is for counting and collecting:
+  `counts = counts.update(word, 1, rn(a, b) -> a + b)`.
 - Maps are values, like lists. Versions share memory, so `set` takes about
   constant time when it extends the newest version, and copies otherwise.
+- `m = m.set(k, v)` and `m = m.update(...)` on a `mut` variable overwrite the old
+  value when no other map can see it, so a counting loop's map stays the size of
+  its keys. Using `m` as a value (`x = m`, `f(m)`, `for k, v in m`) shares what
+  it holds then, and the next change of each key takes new memory once.
 - The order is the order in which keys were last set.
 - Values can't be `| none` or `| error`; leave the key out instead.
 - In JSON, a map with `str` keys is an object, and `f64` is any number.

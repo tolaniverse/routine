@@ -1,0 +1,108 @@
+# expect-output:
+# assigned {"a":1} {"a":3}
+# field {"a":1} {"a":5}
+# list {"a":1} {"a":7}
+# argument {"a":1} {"a":9}
+# method {"a":1,"b":2} {"b":3,"a":4}
+# loop a=1 b=2 then {"a":11,"b":12}
+# subroutine {"a":1} {"a":2}
+# started {"a":1}
+# inbox {"a":1} {"a":2}
+mod main
+
+import std.io
+import std.json
+
+type Box {
+    map[str, i64] m
+}
+
+rn bump(map[str, i64] m) <- map[str, i64] {
+    mut mine = m
+    mine = mine.set("a", 9)
+    return mine
+}
+
+rn bump_box(Box b) <- map[str, i64] {
+    mut mine = b.m
+    mine = mine.set("a", 5)
+    return mine
+}
+
+rn text_later(map[str, i64] m, inbox[str] out) {
+    sleep(20ms)
+    out.send(json.text(m))
+}
+
+rn show(map[str, i64] m) <- str {
+    return json.text(m)
+}
+
+rn main {
+    mut m = map[str, i64]()
+    m = m.set("a", 0)
+    m = m.set("a", 1)
+    old = m
+    m = m.set("a", 2)
+    m = m.set("a", 3)
+    io.out("assigned ${json.text(old)} ${json.text(m)}")
+
+    # made without a variable, so only the box has it
+    b = Box(m: map[str, i64]().set("a", 1))
+    five = bump_box(b)
+    io.out("field ${json.text(b.m)} ${json.text(five)}")
+
+    maps = [map[str, i64]().set("a", 1)]
+    mut one = maps[0]
+    one = one.set("a", 7)
+    io.out("list ${json.text(maps[0])} ${json.text(one)}")
+
+    mut n = map[str, i64]()
+    n = n.set("a", 1)
+    nine = bump(n)
+    io.out("argument ${json.text(n)} ${json.text(nine)}")
+
+    n = n.set("b", 2)
+    mut other = n.set("b", 3)
+    other = other.set("a", 4)
+    io.out("method ${json.text(n)} ${json.text(other)}")
+
+    # a loop goes through the map as it was when the loop began
+    mut seen = ""
+    for k, v in n {
+        n = n.set("a", 11)
+        n = n.set("b", 12)
+        seen = "$seen$k=$v "
+    }
+    io.out("loop ${seen}then ${json.text(n)}")
+
+    mut s = map[str, i64]()
+    s = s.set("a", 1)
+    spawn {
+        t = show(s)
+    }
+    s = s.set("a", 2)
+    io.out("subroutine $t ${json.text(s)}")
+
+    out = inbox[str](size: 1)
+    mut w = map[str, i64]()
+    w = w.set("a", 1)
+    start text_later(w, out)
+    for i in 2..100 {
+        w = w.set("a", i)
+    }
+    match out.recv() {
+        str x -> io.out("started $x")
+        none  -> io.out("closed")
+    }
+
+    box = inbox[map[str, i64]](size: 1)
+    mut q = map[str, i64]()
+    q = q.set("a", 1)
+    box.send(q)
+    q = q.set("a", 2)
+    for x in box {
+        io.out("inbox ${json.text(x)} ${json.text(q)}")
+        break
+    }
+}

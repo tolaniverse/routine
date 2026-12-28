@@ -15,9 +15,13 @@ map, and `main` joins the maps at the end. The file is never in memory as a whol
 
 | Rows | Time | Most memory |
 |---|---|---|
-| 10 million | 0.3 s | 270 MB |
-| 100 million | 2.8 s | 320 MB |
+| 100 million, already in memory | 1.8 to 2.0 s | 41 MB |
+| 1 billion, from a slow USB drive | 433 s, of which 67 s of work spread over the cores | 40 MB |
 
-Measured on an 8-core M1 with 8 GB, 413 stations, and the file already in the
-system's cache. The full billion hasn't been run yet. Most of the time goes to
-the maps: `set` adds an entry for every row.
+Measured on an 8-core M1 with 8 GB and 413 made-up stations; the file repeats the
+same 10 million rows. The billion rows (18 GB) don't fit in this machine's memory,
+and the drive gives 42 MB a second: only reading the file takes as long.
+
+A plain Go program, run in turns with this one on 100 million rows, took 1.6 to
+1.8 s where this one took 2.4 to 3.1 s (the machine was busier than above). The
+Go program read the same rows as 100 separate files.

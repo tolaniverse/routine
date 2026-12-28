@@ -733,6 +733,12 @@ static inline rt_str rt_int_key(int64_t v) {
 rt_map rt_map_sized(int64_t count, int64_t vsize);
 void *rt_map_find(rt_map m, rt_str key); /* the value, or NULL */
 rt_map rt_map_put(rt_map m, rt_str key, const void *val, int64_t vsize); /* val NULL removes */
+uint64_t rt_map_hash(rt_str key);
+void *rt_map_find_hashed(rt_map m, rt_str key, uint64_t hash);
+rt_map rt_map_put_hashed(rt_map m, rt_str key, uint64_t hash, const void *val, int64_t vsize);
+void rt_map_seal(rt_map m);              /* other maps may see these entries from now on */
+bool rt_map_touch(rt_map m, void *val);  /* may the owner of `m` overwrite `val`? If so, its key is now set last */
+rt_map rt_map_ordered(rt_map m);         /* the same map, ready for rt_map_next to go through in order */
 int64_t rt_map_next(rt_map m, int64_t i); /* first entry at or after i, or -1 */
 rt_str rt_map_key(rt_map m, int64_t i);
 void *rt_map_val(rt_map m, int64_t i);

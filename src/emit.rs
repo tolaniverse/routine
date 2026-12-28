@@ -143,6 +143,15 @@ fn is_flat(t: &Type) -> bool {
     matches!(t, Type::Bool | Type::Duration | Type::Inbox(_)) || t.is_num()
 }
 
+/// Is `value` a change of the map variable `name` itself, like `name.set(k, v)`?
+fn changes_own_map(name: &str, value: &Expr) -> bool {
+    let ExprKind::Method { recv, res: CallRes::Builtin(Builtin::Map(op)), .. } = &value.kind else { return false };
+    matches!(op, MapOp::Set | MapOp::Update | MapOp::Remove)
+        && value.coerce.is_none()
+        && recv.coerce.is_none()
+        && matches!(&recv.kind, ExprKind::Name(n) if n == name)
+}
+
 /// The runtime's form of a map key: integers travel in the length field.
 fn map_key(t: &Type, atom: &str) -> String {
     if *t == Type::Str { atom.to_string() } else { format!("rt_int_key((int64_t){atom})") }
@@ -285,6 +294,8 @@ struct Emitter<'a> {
     cap_defs: String,
     /// Enclosing loops: (break label, continue label).
     loops: Vec<(String, String)>,
+    /// The next map method is `m = m.set(...)`: it may overwrite entries of `m`.
+    own_map: bool,
 }
 
 impl<'a> Emitter<'a> {
@@ -565,14 +576,26 @@ impl<'a> Emitter<'a> {
     fn stmt(&mut self, s: &Stmt) {
         let last = std::mem::take(&mut self.last);
         match &s.kind {
-            StmtKind::Let { name, ty, value, .. } => {
+            StmtKind::Let { name, ty, value, mutable } => {
                 let a = self.expr(value);
                 let t = self.ct(ty.as_ref().unwrap_or(&Type::I64));
                 self.line(&format!("{t} v_{name} = {a};"));
+                if *mutable && ty.as_ref().is_some_and(|t| matches!(concrete(t), Type::Map(..))) {
+                    self.line(&format!("rt_map_seal(v_{name});"));
+                }
                 self.var_depth.insert(name.clone(), self.scratch.len());
             }
             StmtKind::AssignOrLet { name, value, declares, ty } => {
-                let a = self.expr(value);
+                let is_map = matches!(concrete(ty), Type::Map(..));
+                // `m = m.set(...)`: the old map is gone afterwards.
+                let own = is_map && !declares && changes_own_map(name, value);
+                self.own_map = own;
+                let mut a = self.expr(value);
+                if is_map && !declares && !own {
+                    // Another map may see the same entries, so they can't be overwritten.
+                    a = self.temp(ty, a);
+                    self.line(&format!("rt_map_seal({a});"));
+                }
                 if *declares {
                     let t = self.ct(ty);
                     self.line(&format!("{t} v_{name} = {a};"));
@@ -697,7 +720,7 @@ impl<'a> Emitter<'a> {
                         let (m, i) = (self.fresh("map"), self.fresh("i"));
                         self.line("{");
                         self.indent += 1;
-                        self.line(&format!("rt_map {m} = {a};"));
+                        self.line(&format!("rt_map {m} = rt_map_ordered({a});"));
                         self.line(&format!("for (int64_t {i} = rt_map_next({m}, 0); {i} >= 0; {i} = rt_map_next({m}, {i} + 1)) {{"));
                         self.indent += 1;
                         self.line("rt_loop_tick();");
@@ -1030,7 +1053,7 @@ impl<'a> Emitter<'a> {
                 let item = self.copy_value(val, &format!("(*({vc} *)rt_map_val(v, i))"));
                 write!(
                     body,
-                    "    rt_map r = rt_map_sized(v.count, sizeof({vc}));\n    for (int64_t i = rt_map_next(v, 0); i >= 0; i = rt_map_next(v, i + 1)) {{\n        {vc} x = {item};\n        r = rt_map_put(r, {key}, &x, sizeof x);\n    }}\n    return r;\n"
+                    "    v = rt_map_ordered(v);\n    rt_map r = rt_map_sized(v.count, sizeof({vc}));\n    for (int64_t i = rt_map_next(v, 0); i >= 0; i = rt_map_next(v, i + 1)) {{\n        {vc} x = {item};\n        r = rt_map_put(r, {key}, &x, sizeof x);\n    }}\n    return r;\n"
                 )
                 .unwrap();
             }
@@ -1489,6 +1512,15 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// `expr` for a value that is only looked at: a map variable read this way
+    /// doesn't count as shared.
+    fn look_at(&mut self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Name(n) if e.coerce.is_none() => format!("v_{n}"),
+            _ => self.expr(e),
+        }
+    }
+
     /// Widen a value into a `| error` / `| none` type.
     fn widen(&mut self, a: String, from: &Type, to: &Type) -> String {
         let c = self.ct(to);
@@ -1827,7 +1859,12 @@ impl<'a> Emitter<'a> {
                 }
                 self.temp(&Type::Str, format!("rt_str_concat({}, (rt_str[]){{{}}})", atoms.len(), atoms.join(", ")))
             }
-            ExprKind::Name(n) => format!("v_{n}"),
+            ExprKind::Name(n) => {
+                if matches!(ty, Type::Map(..)) {
+                    self.line(&format!("rt_map_seal(v_{n});"));
+                }
+                format!("v_{n}")
+            }
             ExprKind::RoutineRef(n) => self.routine_ref(n),
             ExprKind::ToInterface { value, impls } => {
                 let from = value.coerce.clone().unwrap_or_else(|| concrete(&value.ty));
@@ -1938,14 +1975,41 @@ impl<'a> Emitter<'a> {
                     }
                     CallRes::Builtin(Builtin::Map(op)) => {
                         let Type::Map(kt, vt) = concrete(&recv.ty) else { unreachable!() };
-                        let m = self.expr(recv);
+                        let own = std::mem::take(&mut self.own_map);
+                        // Reading doesn't make a second map, and neither does `m = m.set(...)`.
+                        let makes_map = matches!(op, MapOp::Set | MapOp::Update | MapOp::Remove);
+                        let m = if own || !makes_map { self.look_at(recv) } else { self.expr(recv) };
                         let m = self.temp(&recv.ty, m);
                         let a: Vec<String> = args.iter().map(|x| self.expr(&x.value)).collect();
                         let key = a.first().map(|k| map_key(&kt, k)).unwrap_or_default();
                         let (vc, c) = (self.ct(&vt), self.ct(&ty));
                         match op {
                             MapOp::Has => self.temp(&ty, format!("(rt_map_find({m}, {key}) != NULL)")),
-                            MapOp::Set => self.temp(&ty, format!("rt_map_put({m}, {key}, &({vc}[1]){{{}}}[0], sizeof({vc}))", a[1])),
+                            MapOp::Set if !own => self.temp(&ty, format!("rt_map_put({m}, {key}, &({vc}[1]){{{}}}[0], sizeof({vc}))", a[1])),
+                            MapOp::Set | MapOp::Update => {
+                                let (k, h, p, x) = (self.fresh("k"), self.fresh("h"), self.fresh("p"), self.fresh("x"));
+                                self.line(&format!("rt_str {k} = {key};"));
+                                self.line(&format!("uint64_t {h} = rt_map_hash({k});"));
+                                self.line(&format!("{vc} {x} = {};", a[1]));
+                                self.line(&format!("{vc} *{p} = rt_map_find_hashed({m}, {k}, {h});"));
+                                if *op == MapOp::Update {
+                                    let Type::Func(ps, r, _) = concrete(&args[2].value.ty) else { unreachable!() };
+                                    self.line(&format!("if ({p}) {{"));
+                                    self.indent += 1;
+                                    let v = self.call_value(&a[2], &ps, &r, &[format!("*{p}"), x.clone()], line);
+                                    self.line(&format!("{x} = {v};"));
+                                    self.indent -= 1;
+                                    self.line("}");
+                                }
+                                let put = format!("rt_map_put_hashed({m}, {k}, {h}, &{x}, sizeof({vc}))");
+                                if !own {
+                                    return self.temp(&ty, put);
+                                }
+                                let r = self.temp(&ty, m.clone());
+                                self.line(&format!("if ({p} && rt_map_touch({m}, {p})) *{p} = {x};"));
+                                self.line(&format!("else {r} = {put};"));
+                                r
+                            }
                             MapOp::Remove => self.temp(&ty, format!("rt_map_put({m}, {key}, NULL, sizeof({vc}))")),
                             MapOp::Get => {
                                 let (p, r) = (self.fresh("p"), self.fresh("r"));
@@ -1965,9 +2029,11 @@ impl<'a> Emitter<'a> {
                                 let Type::List(el) = &ty else { unreachable!() };
                                 let (ec, p, n, i) = (self.ct(el), self.fresh("p"), self.fresh("n"), self.fresh("i"));
                                 let item = match op {
-                                    MapOp::Keys => map_key_at(&kt, &m, &i),
-                                    _ => format!("*({vc} *)rt_map_val({m}, {i})"),
+                                    MapOp::Keys => map_key_at(&kt, "@map", &i),
+                                    _ => format!("*({vc} *)rt_map_val(@map, {i})"),
                                 };
+                                let m = self.temp(&recv.ty, format!("rt_map_ordered({m})"));
+                                let item = item.replace("@map", &m);
                                 self.line(&format!("{ec} *{p} = rt_alloc({m}.count * (int64_t)sizeof({ec}));"));
                                 self.line(&format!("int64_t {n} = 0;"));
                                 self.line(&format!("for (int64_t {i} = rt_map_next({m}, 0); {i} >= 0; {i} = rt_map_next({m}, {i} + 1)) {p}[{n}++] = {item};"));
@@ -2421,6 +2487,7 @@ impl<'a> Emitter<'a> {
             Type::Map(_, el) => {
                 let (vc, f) = (self.ct(el), self.json_fn(el, false));
                 self.line("int more = 0;");
+                self.line("v = rt_map_ordered(v);");
                 self.line("rt_jbuf_add(b, RT_STR(\"{\", 1));");
                 self.line("for (int64_t i = rt_map_next(v, 0); i >= 0; i = rt_map_next(v, i + 1)) {");
                 self.line("    if (more++) rt_jbuf_add(b, RT_STR(\",\", 1));");
@@ -2719,7 +2786,7 @@ impl<'a> Emitter<'a> {
                 String::new()
             }
             CallRes::Builtin(Builtin::Len) => {
-                let a = self.expr(&args[0].value);
+                let a = self.look_at(&args[0].value);
                 if matches!(args[0].value.ty, Type::Map(..)) { format!("{a}.count") } else { format!("{a}.len") }
             }
             CallRes::Builtin(b @ (Builtin::Checked | Builtin::Wrap)) => {
