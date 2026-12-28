@@ -29,7 +29,8 @@
 <h1>A container scheduler that admits what it doesn't know</h1>
 <div>
 <p class="lead">You say what should run. The scheduler picks a server, starts the container there, and finds it a new home when that server goes quiet. We built it to see how Routine holds up in a real program.</p>
-<p>One controller decides. One agent on each server does the work with Docker. Both are written in Routine, 457 lines in all. Postgres holds the placement rules and remembers every decision, so either program can restart without losing track.</p>
+<p>One controller decides. One agent on each server does the work with Docker. Both are written in Routine, {{lines}} lines in all. Postgres holds the placement rules and remembers every decision, so either program can restart without losing track.</p>
+<p><a href="{{repo}}/tree/main/examples/scheduler">Read the source</a></p>
 </div>
 </section>
 

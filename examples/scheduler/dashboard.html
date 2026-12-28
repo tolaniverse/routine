@@ -88,7 +88,7 @@ dialog h2 { font-size: 18px; color: var(--ink); font-weight: 500 }
     <div class="end"><button type="button" id="cancel">Cancel</button><button class="go">Deploy</button></div>
   </form>
 </dialog>
-<script src="/machines.js"></script>
+<script src="/pixels.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -160,7 +160,7 @@ const row = (name, st, node, tries, last, hot) => `<tr class="${hot ? "hot" : ""
 const why = (w, yes) => yes ? `<tr><td colspan="5" class="why r">${w.reason ? `No ready server has ${w.spec.mem} MiB and ${w.spec.cpu / 1000} CPU free${w.spec.label ? ` with the label ${esc(w.spec.label)}` : ""}. It starts when one does.` : "Waiting for a server."}` : "";
 const child = (a, last) => row(`<span class="tree">${last ? "└── " : "├── "}</span>${a.current ? "copy " + a.slot : "old copy"}`, state(label[a.state] || a.state, colour[a.state] || "s"), esc(a.node), a.tries, "", colour[a.state] === "r");
 
-/* ---- the machines (docs/machines.js) ---- */
+/* ---- the machines (site/assets/pixels.js) ---- */
 const scene = Machines($("map")), shownServers = 8;
 const kinds = { running: "run", assigned: "new", unknown: "bad", superseded: "bad" };
 function picture(on = true) {

@@ -40,7 +40,7 @@ services:
     build:
       context: .
       additional_contexts:
-        language: ../routine language
+        language: ../..
     command: controller
     restart: on-failure
     environment:

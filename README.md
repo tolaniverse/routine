@@ -227,6 +227,9 @@ routine run examples/interfaces.rn              # lists your network interfaces
 routine run examples/uptime/main.rn             # checks several sites, in three files
 ```
 
+[examples/scheduler](examples/scheduler) is a larger one: it runs containers on
+several servers and replaces them when a server goes quiet.
+
 ## Status
 
 Early. The language can still change in ways that break programs. The table shows

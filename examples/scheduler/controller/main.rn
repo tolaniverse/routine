@@ -10,13 +10,13 @@ import pg
 type Files {
     str page
     str font
-    str machines
+    str pixels
 }
 
 rn setting(str key) <- str | error uses env {
     match env.get(key) {
         str value -> return value
-        none -> return error("missing $key")
+        none      -> return error("missing $key")
     }
 }
 
@@ -76,21 +76,21 @@ rn dispatch(str method, []str path, str body, str token, str operator, str idem)
 
 rn serve(net.Conn c, str operator, Files files) <- void | error uses net {
     match c.read_until("\r\n\r\n", 8192, 5s)? {
-        none -> return
+        none     -> return
         []u8 raw -> {
             lines = raw.text()?.split("\r\n")
             parts = lines[0].split(" ")
             if len(parts) != 3 {
-                return reply(c,"400 Bad Request","text/plain","invalid request")
+                return reply(c, "400 Bad Request", "text/plain", "invalid request")
             }
             if parts[0] == "GET" and parts[1] == "/" {
-                return reply(c,"200 OK","text/html; charset=utf-8",files.page)
+                return reply(c, "200 OK", "text/html; charset=utf-8", files.page)
             }
             if parts[0] == "GET" and parts[1] == "/font.css" {
-                return reply(c,"200 OK","text/css; charset=utf-8",files.font)
+                return reply(c, "200 OK", "text/css; charset=utf-8", files.font)
             }
-            if parts[0] == "GET" and parts[1] == "/machines.js" {
-                return reply(c,"200 OK","text/javascript; charset=utf-8",files.machines)
+            if parts[0] == "GET" and parts[1] == "/pixels.js" {
+                return reply(c, "200 OK", "text/javascript; charset=utf-8", files.pixels)
             }
             mut size = 0
             mut token = ""
@@ -110,22 +110,22 @@ rn serve(net.Conn c, str operator, Files files) <- void | error uses net {
                 }
             }
             if size < 0 or size > 262144 {
-                return reply(c,"413 Payload Too Large","text/plain","invalid size")
+                return reply(c, "413 Payload Too Large", "text/plain", "invalid size")
             }
             mut body = ""
             if size > 0 {
-                body = c.read_exact(size,5s)?.text()?
+                body = c.read_exact(size, 5s)?.text()?
             }
-            data = dispatch(parts[0],parts[1].split("/"),body,token,operator,idem) catch (e) {
+            data = dispatch(parts[0], parts[1].split("/"), body, token, operator, idem) catch (e) {
                 mut status = "400 Bad Request"
                 if "$e".contains("unauthorized") {
                     status = "403 Forbidden"
                 } else if "$e" == "not found" {
                     status = "404 Not Found"
                 }
-                return reply(c,status,"application/json",json.text("$e"))
+                return reply(c, status, "application/json", json.text("$e"))
             }
-            return reply(c,"200 OK","application/json",data)
+            return reply(c, "200 OK", "application/json", data)
         }
     }
 }
@@ -145,7 +145,7 @@ rn lower(str text) <- str {
 rn worker(net.Listener listener, str operator, Files files) <- void | error uses net {
     for {
         c = listener.accept()?
-        serve(c,operator,files) catch (e) {
+        serve(c, operator, files) catch (e) {
             io.err("request: $e")
         }
         c.close()
@@ -154,12 +154,12 @@ rn worker(net.Listener listener, str operator, Files files) <- void | error uses
 
 rn schedule <- void | error uses net {
     for {
-        db = pg.connect("database",5432,"postgres","scheduler") catch (e) {
+        db = pg.connect("database", 5432, "postgres", "scheduler") catch (e) {
             io.err("scheduler: $e")
             sleep(5s)
             continue
         }
-        pg.query(db,"select reconcile()") catch (e) {
+        pg.query(db, "select reconcile()") catch (e) {
             io.err("placement: $e")
         }
         db.close()
@@ -172,17 +172,17 @@ rn main <- void | error uses net, net.listen, env, fs.read {
     if token == "" {
         return error("empty operator token")
     }
-    files = Files(page:fs.read("dashboard.html")?,font:fs.read("font.css")?,machines:fs.read("machines.js")?)
-    db = pg.connect("database",5432,"postgres","scheduler")?
-    pg.query(db,"insert into controller_epoch(started) values(now()) on conflict(singleton) do update set started=excluded.started")?
+    files = Files(page: fs.read("dashboard.html")?, font: fs.read("font.css")?, pixels: fs.read("pixels.js")?)
+    db = pg.connect("database", 5432, "postgres", "scheduler")?
+    pg.query(db, "insert into controller_epoch(started) values(now()) on conflict(singleton) do update set started=excluded.started")?
     db.close()
-    listener = net.listen("0.0.0.0",8080)?
+    listener = net.listen("0.0.0.0", 8080)?
     spawn {
         schedule()
-        worker(listener,token,files)
-        worker(listener,token,files)
-        worker(listener,token,files)
-        worker(listener,token,files)
+        worker(listener, token, files)
+        worker(listener, token, files)
+        worker(listener, token, files)
+        worker(listener, token, files)
     } catch (e) {
         return e
     }

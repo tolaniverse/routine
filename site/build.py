@@ -496,7 +496,8 @@ def build_home():
         "denied": html.escape(why, quote=True), "good": good, "bad": bad,
     })
     (DIST / "index.html").write_text(page, encoding="utf-8")
-    page = fill("scheduler.html", {"version": VERSION, "site": URL, "preview": preview(), "repo": REPO, "agent": numbered(snippets["agent"])})
+    page = fill("scheduler.html", {"version": VERSION, "site": URL, "preview": preview(), "repo": REPO, "agent": numbered(snippets["agent"]),
+                                   "lines": sum(len(f.read_text(encoding="utf-8").splitlines()) for part in ("agent", "controller") for f in (ROOT / "examples/scheduler" / part).glob("*.rn"))})
     (DIST / "scheduler.html").write_text(page, encoding="utf-8")
     print(f"site: version {VERSION}, {len(PAGES)} docs pages -> {DIST}")
 

@@ -30,20 +30,20 @@ type Report {
 rn setting(str key) <- str | error uses env {
     match env.get(key) {
         str value -> return value
-        none -> return error("missing $key")
+        none      -> return error("missing $key")
     }
 }
 rn docker([]str args) <- str | error uses proc("docker") {
-    return proc.run("docker",args)
+    return proc.run("docker", args)
 }
 rn inventory <- []Observation | error uses proc("docker") {
-    names = docker(["ps","-a","--filter","label=routine.scheduler=managed","--format","{{.Names}}"])?
+    names = docker(["ps", "-a", "--filter", "label=routine.scheduler=managed", "--format", "{{.Names}}"])?
     mut []Observation found = []
     for name in names.trim().split("\n") {
         if name == "" {
             continue
         }
-        data = docker(["inspect","--format","{{index .Config.Labels \"routine.attempt\"}} {{.State.Status}} {{.State.ExitCode}}",name])?
+        data = docker(["inspect", "--format", "{{index .Config.Labels \"routine.attempt\"}} {{.State.Status}} {{.State.ExitCode}}", name])?
         fields = data.trim().split(" ")
         id = i64(fields[0])?
         if name != "attempt-$id" {
@@ -59,7 +59,7 @@ rn inventory <- []Observation | error uses proc("docker") {
         } else if fields[1] == "created" {
             state = "created"
         }
-        found = found.push(Observation(id:id,state:state,exit_code:code))
+        found = found.push(Observation(id: id, state: state, exit_code: code))
     }
     return found
 }
@@ -68,7 +68,7 @@ rn apply(Assignment a, []Observation found) <- void | error uses proc("docker") 
     for obs in found {
         if obs.id == a.id {
             if obs.state == "created" {
-                docker(["start",name])?
+                docker(["start", name])?
             }
             return
         }
@@ -76,12 +76,12 @@ rn apply(Assignment a, []Observation found) <- void | error uses proc("docker") 
     if a.state != "assigned" {
         return
     }
-    args = ["create","--name",name,"--label","routine.scheduler=managed","--label","routine.attempt=${a.id}",
-            "--cpu-period","100000","--cpu-quota","${a.cpu * 100}","--memory","${a.mem}m","--",a.image]
+    args = ["create", "--name", name, "--label", "routine.scheduler=managed", "--label", "routine.attempt=${a.id}",
+        "--cpu-period", "100000", "--cpu-quota", "${a.cpu * 100}", "--memory", "${a.mem}m", "--", a.image]
     docker(args.concat(a.args))?
-    docker(["start",name])?
+    docker(["start", name])?
 }
-rn tick(str url,str token,Report base) <- void | error uses proc("docker"),net {
+rn tick(str url, str token, Report base) <- void | error uses proc("docker"), net {
     found = inventory()?
     mut []Observation ready = []
     for obs in found {
@@ -89,9 +89,9 @@ rn tick(str url,str token,Report base) <- void | error uses proc("docker"),net {
             ready = ready.push(obs)
         }
     }
-    report = Report(boot:base.boot,seq:base.seq,label:base.label,cpu:base.cpu,mem:base.mem,inventory:ready)
-    r = net.request(net.Request(url:url,method:"POST",headers:[net.Header(name:"Authorization",value:"Bearer $token")],
-        body:json.text(report).bytes(),timeout:10s,max_redirects:0))?
+    report = Report(boot: base.boot, seq: base.seq, label: base.label, cpu: base.cpu, mem: base.mem, inventory: ready)
+    r = net.request(net.Request(url: url, method: "POST", headers: [net.Header(name: "Authorization", value: "Bearer $token")],
+        body: json.text(report).bytes(), timeout: 10s, max_redirects: 0))?
     if r.status != 200 {
         return error("controller: ${r.status} ${r.body.text()?}")
     }
@@ -104,11 +104,11 @@ rn tick(str url,str token,Report base) <- void | error uses proc("docker"),net {
             }
         }
         if not keep {
-            docker(["rm","-f","attempt-${obs.id}"])?
+            docker(["rm", "-f", "attempt-${obs.id}"])?
         }
     }
     for a in wanted {
-        apply(a,found) catch (e) {
+        apply(a, found) catch (e) {
             io.err("attempt ${a.id}: $e")
         }
     }
@@ -123,7 +123,7 @@ rn main <- void | error uses env, net, fs.read, proc("docker") {
     label = setting("NODE_LABEL")?
     mut seq = 0
     for {
-        tick(url,token,Report(boot:boot,seq:seq,label:label,cpu:cpu,mem:mem,inventory:[])) catch (e) {
+        tick(url, token, Report(boot: boot, seq: seq, label: label, cpu: cpu, mem: mem, inventory: [])) catch (e) {
             io.err("report: $e")
         }
         seq = seq + 1

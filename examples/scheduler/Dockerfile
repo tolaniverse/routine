@@ -14,4 +14,5 @@ COPY --from=engine /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=compiler /project/build/controller_main /usr/local/bin/controller
 COPY --from=compiler /project/build/agent_main /usr/local/bin/agent
 WORKDIR /app
-COPY dashboard.html font.css docs/machines.js ./
+COPY dashboard.html font.css ./
+COPY --from=language site/assets/pixels.js ./

@@ -1,6 +1,7 @@
 # Routine scheduler
 
-Open `docs/how-it-works.html` for an interactive explanation.
+The [case study](https://tolaniverse.github.io/routine/scheduler.html) shows what it does.
+Open `docs/how-it-works.html` in a browser for more detail.
 
 A Routine controller assigns containers to Routine agents. PostgreSQL stores desired workloads,
 attempts and events. The local cluster has three separate Docker engines; stopping an agent
@@ -9,9 +10,8 @@ or disconnecting it does not stop its containers. The controller serves the dash
 
 ## Start the local cluster
 
-Use Docker Compose v2 with BuildKit. Keep the Routine compiler checkout next to this directory
-under the name `routine language`, or change the `language` build context in `compose.yaml`.
-The Docker build uses that compiler for both Linux binaries.
+Use Docker Compose v2 with BuildKit, and run these commands in this directory. The Docker
+build compiles both programs with the compiler from this repository.
 
 ```sh
 # Once per new database; keep .env for subsequent starts.

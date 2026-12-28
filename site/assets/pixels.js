@@ -356,7 +356,7 @@ const Pixels = (() => {
      scene.set({ on, waiting, servers: [{ name, note, state, blocks }] })
        state:  "ok", "busy" (its note stands out) or "lost" (unplugged, fan stopped)
        blocks: [{ id, size, kind }], size as a part of the server's memory,
-               kind "run", "job" or "bad"
+               kind "run", "job", "new" or "bad"
      scene.pulse(name): a report travels to the controller and the reply back */
 function Machines(canvas) {
   const { calm, INK, RUN, BAD, css, stage, kit, route, Cable, type } = Pixels;
@@ -385,7 +385,7 @@ function Machines(canvas) {
       for (const o of s.blocks) {
         const from = Math.round(at * bay.w), to = Math.round((at += o.size) * bay.w), t = calm ? 1 : Math.min(1, (now - (born.get(o.id) ?? -1e9)) / 420);
         k.cartridge(bay, bay.x + from, Math.max(5, to - from - 1), o.kind === "run" ? RUN : o.kind === "bad" ? BAD : INK,
-          { slide: 1 - (1 - t) ** 3, l: o.kind === "bad" ? 0.55 : 1, lit: o.kind !== "bad" && (lost || calm || Math.sin(now / 260 + o.id * 2.4) > -0.55) });
+          { slide: 1 - (1 - t) ** 3, l: o.kind === "bad" ? 0.55 : 1, lit: ["run", "job"].includes(o.kind) && (lost || calm || Math.sin(now / 260 + o.id * 2.4) > -0.55) });
       }
     });
   }
