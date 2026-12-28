@@ -264,6 +264,8 @@ what works; [tests/README.md](tests/README.md) explains the tests.
 | 23 | `io.in`: reading stdin | Done (3 tests) |
 | 24 | Interfaces, and routines that share a name | Done (11 tests) |
 | 25 | Packages: `routine init`, `add`, `remove`, `update`, `fetch`; routine.lock; grants | Done (10 tests, and 7 for fetching) |
+| 26 | A waiting subroutine gives up its thread; idle threads take work from busy ones | Done (7 tests) |
+| 27 | `start`: run a routine as a subroutine and go on | Done (8 tests) |
 
 ## Working on the compiler
 
