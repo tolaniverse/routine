@@ -229,6 +229,8 @@ routine run examples/uptime/main.rn             # checks several sites, in three
 
 [examples/scheduler](examples/scheduler) is a larger one: it runs containers on
 several servers and replaces them when a server goes quiet.
+[examples/tinyurl](examples/tinyurl/REPORT.md) is a link shortener on Postgres,
+with load test results.
 
 ## Status
 

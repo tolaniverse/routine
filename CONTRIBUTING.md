@@ -32,7 +32,14 @@ ROUTINE_THREADS=1 cargo run -- test  # the scheduler on a single thread
 | `src/check.rs` | Types, `mut`, errors, capabilities |
 | `src/emit.rs` | Syntax tree to C |
 | `src/doc.rs` | `routine doc` |
+| `src/std/` | The parts of the standard library written in Routine |
 | `runtime/` | Scheduler, memory, inboxes, standard library (C) |
+| `tests/` | Language tests; see [tests/README.md](tests/README.md) |
+| `examples/` | Programs to run, up to a [container scheduler](examples/scheduler) with its own README |
+| `site/` | The website. `python3 site/build.py target/debug/routine` builds it into `site/dist` from the docs in this repository |
+| `editors/` | Editor support |
+| `bench/` | Benchmarks, with the same programs in Go |
+| `design/` | Longer design notes |
 
 ## Language changes
 
