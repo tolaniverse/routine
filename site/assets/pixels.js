@@ -3,7 +3,8 @@
 
    Machines are painted in greys on a small canvas, then every pixel is turned
    fully on or off against a pattern (ordered dithering). Cables and text are
-   drawn smoothly on top. A picture only runs while it's on screen, and people
+   drawn smoothly on top. The still parts are kept
+   in a layer of their own, and only what moves is painted again. A picture only runs while it's on screen, and people
    who turn motion off get still frames. */
 const Pixels = (() => {
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -12,38 +13,37 @@ const Pixels = (() => {
   const clamp = (x) => Math.min(1, Math.max(0, x));
   const ease = (x) => ((x = clamp(x)), x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2);
 
-  // An 8 x 8 Bayer pattern, 0..1.
-  const pattern = Array.from({ length: 64 }, (_, i) => {
+  // An 8 x 8 Bayer pattern as brightness limits, 18..255.
+  const pattern = Uint8Array.from({ length: 64 }, (_, i) => {
     let x = i % 8, y = i >> 3, v = 0;
     for (let b = 2; b >= 0; b--) {
       v += (((x ^ y) & 1) * 2 + (y & 1)) << (2 * b);
       x >>= 1;
       y >>= 1;
     }
-    return (v + 0.5) / 64;
+    return Math.max(18, ((v + 0.5) / 64) * 255);
   });
-  function dither(p, w, h) {
-    const image = p.getImageData(0, 0, w, h), d = image.data;
-    for (let i = 0, k = 0; i < d.length; i += 4, k++) {
-      const m = Math.max(d[i], d[i + 1], d[i + 2]);
-      if (d[i + 3] < 128 || m < 18 || m / 255 <= pattern[(Math.floor(k / w) & 7) * 8 + ((k % w) & 7)]) {
-        d[i + 3] = 0;
-        continue;
+  // The three colors a lit pixel can have, as the bytes of an ImageData.
+  const [LIT, LIT_RUN, LIT_BAD] = [[232, 230, 221], [147, 196, 163], [224, 143, 124]].map((c) => new Uint32Array(new Uint8Array([...c, 255]).buffer)[0]);
+  function dither(image, x0, y0, w, h) {
+    const d = image.data, lit = new Uint32Array(d.buffer);
+    for (let y = 0, k = 0, i = 0; y < h; y++) {
+      const row = ((y0 + y) & 7) * 8;
+      for (let x = 0; x < w; x++, k++, i += 4) {
+        const r = d[i], g = d[i + 1], m = r > g ? r : g;
+        // Red is the brightest in INK and BAD, green in RUN. BAD has little blue.
+        lit[k] = m <= pattern[row + ((x0 + x) & 7)] || d[i + 3] < 128 ? 0 : g > r + (g >> 3) ? LIT_RUN : r > d[i + 2] + (r >> 2) ? LIT_BAD : LIT;
       }
-      const f = (255 / m) * (d[i] - d[i + 2] < 25 && d[i + 1] - d[i] < 25 ? 0.91 : d[i] > d[i + 1] ? 0.88 : 0.77);
-      d[i] *= f;
-      d[i + 1] *= f;
-      d[i + 2] *= f;
-      d[i + 3] = 255;
     }
-    p.putImageData(image, 0, 0);
   }
 
   /* scene: height(w), step(dt, w, h) -> is something moving,
-     paint(p, w, h, now) in greys, over(g, w, h) on top */
+     paint(k, w, h) in greys with the parts below; what moves goes in k.live,
+     over(g, w, h) on top, look() (optional) -> when it changes, paint again */
   function stage(canvas, scene) {
-    const g = canvas.getContext("2d"), art = document.createElement("canvas"), p = art.getContext("2d", { willReadFrequently: true });
-    let last = 0, artAt = -1e9, dirty = true, seen = false, asked = false;
+    const g = canvas.getContext("2d"), layer = () => document.createElement("canvas").getContext("2d", { willReadFrequently: true }), p = layer(), still = layer(), art = p.canvas;
+    const k = kit(p);
+    let last = 0, artAt = -1e9, cost = 0, dirty = true, seen = false, asked = false, look;
     // The color behind the picture, so cables can cross without touching.
     let bg = "#0a0a0a";
     for (let e = canvas; e; e = e.parentElement) {
@@ -53,10 +53,13 @@ const Pixels = (() => {
         break;
       }
     }
+    const inside = ([x, y, w, h], draw) => k.clip({ x, y, w, h }, draw);
     function frame(now) {
       asked = false;
       const w = canvas.clientWidth;
       if (!w) return;
+      // 60 frames a second is enough on faster screens.
+      if (!dirty && now - last < 10) return wake();
       const h = scene.height(w), ratio = Math.min(2, devicePixelRatio || 1), dt = Math.min(0.05, (now - last) / 1000 || 0);
       last = now;
       if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
@@ -65,16 +68,39 @@ const Pixels = (() => {
         canvas.style.height = h + "px";
         dirty = true;
       }
-      const busy = scene.step(scene.paused || calm ? 0 : dt, w, h), due = !scene.paused && now - artAt > 80;
+      const busy = scene.step(scene.paused || calm ? 0 : dt, w, h), was = look;
+      if ((look = scene.look?.()) !== was) dirty = true;
+      // On a slow machine the paint runs less often, so the cables stay smooth.
+      const due = !scene.paused && now - artAt >= Math.min(80, cost * 4);
       if (dirty || due) {
-        if (art.width !== w || art.height !== h) {
-          art.width = w;
-          art.height = h;
+        const from = performance.now();
+        let boxes;
+        if (dirty) {
+          for (const c of [art, still.canvas]) {
+            c.width = w; // also clears it
+            c.height = h;
+          }
+          k.parts = [];
+          scene.paint(k, w, h);
+          still.drawImage(art, 0, 0);
+          for (const { box, draw } of k.parts) inside(box, () => draw(now));
+          boxes = [[0, 0, w, h]];
+        } else {
+          for (const { box, draw } of k.parts)
+            inside(box, () => {
+              p.clearRect(...box);
+              p.drawImage(still.canvas, ...box, ...box);
+              draw(now);
+            });
+          boxes = k.parts.map((part) => part.box);
         }
-        p.clearRect(0, 0, w, h);
-        scene.paint(p, w, h, now);
-        dither(p, w, h);
+        const images = boxes.map((box) => p.getImageData(...box));
+        images.forEach((image, i) => {
+          dither(image, ...boxes[i]);
+          p.putImageData(image, boxes[i][0], boxes[i][1]);
+        });
         artAt = now;
+        cost += (performance.now() - from - cost) * 0.1;
       }
       if (dirty || due || busy) {
         g.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -136,7 +162,13 @@ const Pixels = (() => {
       p.arc(x, y, r, 0, 7);
       fill(f);
     };
-    const k = { p, round, shade, fill, line, rect, disc };
+    const k = { p, round, shade, fill, line, rect, disc, parts: [] };
+    // Something that moves: draw(now) runs again for every frame, on top of the
+    // still parts, and stays inside the box.
+    k.live = (x, y, w, h, draw) => {
+      const x0 = Math.max(0, Math.floor(x)), y0 = Math.max(0, Math.floor(y));
+      k.parts.push({ box: [x0, y0, Math.ceil(x + w) - x0, Math.ceil(y + h) - y0], draw });
+    };
 
     k.chassis = (b, c, bright = 1) => {
       round(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1, 9);
@@ -156,7 +188,10 @@ const Pixels = (() => {
       p.lineTo(x + 3 * Math.cos(a), y + 3 * Math.sin(a));
       line(c, 1);
     };
-    k.fan = (x, y, r, a, c, bright = 1) => {
+    // The angle of a fan or reel can be a function; then it turns.
+    const turns = (draw) => (x, y, r, a, ...rest) =>
+      typeof a === "function" ? k.live(x - r - 1, y - r - 1, r * 2 + 2, r * 2 + 2, () => draw(x, y, r, a(), ...rest)) : draw(x, y, r, a, ...rest);
+    k.fan = turns((x, y, r, a, c, bright = 1) => {
       disc(x, y, r, tone(c, 0.05));
       p.beginPath();
       p.arc(x, y, r, 0, 7);
@@ -175,8 +210,8 @@ const Pixels = (() => {
       line(c, 0.5 * bright);
       disc(x, y, 6, tone(c, 0.95));
       disc(x, y, 3, tone(c, 0.05));
-    };
-    k.reel = (x, y, r, a, c, full = 0.9, bright = 1) => {
+    });
+    k.reel = turns((x, y, r, a, c, full = 0.9, bright = 1) => {
       disc(x, y, r, tone(c, 0.06));
       p.beginPath();
       p.arc(x, y, r, 0, 7);
@@ -193,7 +228,7 @@ const Pixels = (() => {
       }
       disc(x, y, r * 0.17, tone(c, 1));
       disc(x, y, r * 0.08, tone(c, 0));
-    };
+    });
     // A sunken slot, 2 px larger than b.
     k.bay = (b, c, bright = 1) => {
       round(b.x - 2.5, b.y - 2.5, b.w + 5, b.h + 5, 3);
@@ -349,7 +384,7 @@ const Pixels = (() => {
     g.textBaseline = "alphabetic";
     g.textAlign = "left";
   };
-  return { calm, INK, RUN, BAD, css, clamp, ease, tone, stage, kit, route, Cable, type };
+  return { calm, INK, RUN, BAD, css, clamp, ease, tone, stage, route, Cable, type };
 })();
 
 /* A controller and one rack unit per server, with a cable to each.
@@ -359,7 +394,7 @@ const Pixels = (() => {
                kind "run", "job", "new" or "bad"
      scene.pulse(name): a report travels to the controller and the reply back */
 function Machines(canvas) {
-  const { calm, INK, RUN, BAD, css, stage, kit, route, Cable, type } = Pixels;
+  const { calm, INK, RUN, BAD, css, stage, route, Cable, type } = Pixels;
   const STEP = 108, born = new Map(), cables = new Map(), fans = new Map();
   let world = { on: true, waiting: 0, servers: [] }, turn = 0, first = true, L;
 
@@ -370,24 +405,32 @@ function Machines(canvas) {
   };
   const cable = (s) => cables.get(s.name) || cables.set(s.name, Cable()).get(s.name);
 
-  function server(k, s, b, now) {
+  const slid = (o, now) => (calm ? 1 : Math.min(1, (now - (born.get(o.id) ?? -1e9)) / 420));
+  const moving = (s) => s.blocks.some((o) => slid(o, performance.now()) < 1);
+  function server(k, s, b) {
     const lost = s.state === "lost", c = lost ? BAD : INK, bright = lost ? 0.55 : 1, wide = b.w > 250;
     k.chassis(b, c, bright);
     k.screw(b.x + 14, b.y + 14, c, 0.6);
     k.screw(b.x + 14, b.y + b.h - 14, c, 2.1);
     for (let i = 0; i < 4; i++) k.rect(c, 0.7 * bright, b.x + 11, b.y + 25 + i * 7, 7, 2);
-    if (wide) k.fan(b.x + b.w - 38, b.y + b.h / 2, 25, fans.get(s.name) || 0, c, bright);
+    if (wide) k.fan(b.x + b.w - 38, b.y + b.h / 2, 25, lost ? fans.get(s.name) || 0 : () => fans.get(s.name) || 0, c, bright);
     const bay = { x: b.x + 26, y: b.y + 14, w: b.w - 26 - (wide ? 72 : 14), h: b.h - 28 };
     k.bay(bay, c, bright);
     k.clip(bay, () => {
       for (let i = 1; i < 8; i++) for (const y of [bay.y, bay.y + bay.h - 3]) k.rect(c, 0.4, Math.round(bay.x + (bay.w * i) / 8), y, 1, 3);
+    });
+    // New cartridges slide in; after that only their lights blink.
+    const blocks = (now) => {
       let at = 0;
       for (const o of s.blocks) {
-        const from = Math.round(at * bay.w), to = Math.round((at += o.size) * bay.w), t = calm ? 1 : Math.min(1, (now - (born.get(o.id) ?? -1e9)) / 420);
-        k.cartridge(bay, bay.x + from, Math.max(5, to - from - 1), o.kind === "run" ? RUN : o.kind === "bad" ? BAD : INK,
-          { slide: 1 - (1 - t) ** 3, l: o.kind === "bad" ? 0.55 : 1, lit: ["run", "job"].includes(o.kind) && (lost || calm || Math.sin(now / 260 + o.id * 2.4) > -0.55) });
+        const from = Math.round(at * bay.w), to = Math.round((at += o.size) * bay.w), x = bay.x + from, w = Math.max(5, to - from - 1);
+        const c = o.kind === "run" ? RUN : o.kind === "bad" ? BAD : INK, light = ["run", "job"].includes(o.kind) && w > 8, blinks = light && !lost && !calm;
+        k.cartridge(bay, x, w, c, { slide: 1 - (1 - slid(o, now)) ** 3, l: o.kind === "bad" ? 0.55 : 1, lit: light && !blinks });
+        if (blinks && !moving(s)) k.live(x + w / 2 - 2, bay.y + bay.h - 10, 4, 4, (now) => Math.sin(now / 260 + o.id * 2.4) > -0.55 && k.rect(c, 1, x + w / 2 - 2, bay.y + bay.h - 10, 4, 4));
       }
-    });
+    };
+    if (moving(s)) k.live(bay.x, bay.y, bay.w, bay.h, blocks);
+    else k.clip(bay, () => blocks(performance.now()));
   }
   function controller(k, b) {
     const c = world.on ? INK : BAD, bright = world.on ? 1 : 0.55, r = Math.min(b.w * 0.2, 38), y = b.y + r + 20, x1 = b.x + b.w * 0.29, x2 = b.x + b.w * 0.71, mid = b.x + b.w / 2;
@@ -398,8 +441,8 @@ function Machines(canvas) {
     k.p.lineTo(mid + 7, y + r + 9);
     k.p.lineTo(x2, y + r);
     k.line(c, 0.9 * bright);
-    k.reel(x1, y, r, turn, c, 0.92, bright);
-    k.reel(x2, y, r, turn * 1.2 + 1, c, 0.74, bright);
+    k.reel(x1, y, r, world.on ? () => turn : turn, c, 0.92, bright);
+    k.reel(x2, y, r, world.on ? () => turn * 1.2 + 1 : turn * 1.2 + 1, c, 0.74, bright);
     k.round(mid - 9.5, y + r + 5.5, 19, 9, 2);
     k.fill(Pixels.tone(c, 0.8 * bright));
     k.line(c, 1);
@@ -413,6 +456,7 @@ function Machines(canvas) {
   }
 
   const again = stage(canvas, {
+    look: () => world.servers.map(moving).join(),
     height: (w) => Math.max(w < 560 ? 190 : 250, (world.servers.length || 3) * STEP - 6),
     step(dt, w, h) {
       L = layout(w, h);
@@ -425,10 +469,9 @@ function Machines(canvas) {
         return cable(s).step(route(a, { x: b.x, y: b.y + b.h / 2 }, h, { loose: lost }), dt, w, h) || busy;
       }, false);
     },
-    paint(p, w, h, now) {
-      const k = kit(p);
+    paint(k) {
       controller(k, L.c);
-      world.servers.forEach((s, i) => server(k, s, L.s(i), now));
+      world.servers.forEach((s, i) => server(k, s, L.s(i)));
     },
     over(g, w, h, bg) {
       for (const s of world.servers) cable(s).draw(g, s.state === "lost" ? css.bad : world.on ? css.run : css.dim, bg);
@@ -474,11 +517,13 @@ function Machines(canvas) {
      scene.set({ left: 0..1 of the queue, crashed: worker or -1, done })
      scene.send(worker): a job leaves the queue */
 function Queue(canvas) {
-  const { INK, BAD, css, stage, kit, route, Cable } = Pixels;
+  const { INK, BAD, css, stage, route, Cable } = Pixels;
   const cables = [Cable(), Cable()], roll = [0, 40], turn = [0, 1];
   let now = { left: 1, crashed: -1, done: false }, q, box;
+  const pile = () => Math.ceil(now.left * Math.floor((q.h - 66) / 7));
   const scene = {
     height: (w) => (w < 420 ? 196 : 224),
+    look: () => `${pile()} ${now.crashed} ${now.done}`,
     step(dt, w, h) {
       const pad = 18, ww = Math.round(w * 0.42), wh = (h - pad * 2 - 16) / 2;
       q = { x: pad, y: pad, w: Math.round(Math.min(150, w * 0.28)), h: h - pad * 2 };
@@ -492,13 +537,12 @@ function Queue(canvas) {
         return c.step(route(a, { x: box[i].x, y: box[i].y + box[i].h / 2 }, h, { loose: now.crashed === i, drop: 26 }), dt, w, h) || busy;
       }, false);
     },
-    paint(p, w, h, t) {
-      const k = kit(p);
+    paint(k) {
       k.chassis(q, INK);
       const slot = { x: q.x + 15, y: q.y + 16, w: q.w - 30, h: q.h - 46 };
       k.bay(slot, INK);
       // The pile gets lower as the jobs go out.
-      const n = Math.ceil(now.left * Math.floor((slot.h - 20) / 7));
+      const n = pile();
       k.clip(slot, () => {
         for (let i = n - 1; i >= 0; i--) k.card(slot.x + 3, slot.y + slot.h - 22 - (n - 1 - (n - 1 - i)) * 7, slot.w - 6, slot.h, INK, i === n - 1);
       });
@@ -506,12 +550,12 @@ function Queue(canvas) {
       box.forEach((b, i) => {
         const bad = now.crashed === i, c = bad ? BAD : INK, l = bad ? 0.55 : 1, r = Math.min(27, b.h / 2 - 14);
         k.chassis(b, c, l);
-        k.fan(b.x + b.w - r - 13, b.y + b.h / 2, r, turn[i], c, l);
+        k.fan(b.x + b.w - r - 13, b.y + b.h / 2, r, bad || now.done ? turn[i] : () => turn[i], c, l);
         const bay = { x: b.x + 18, y: b.y + 17, w: b.w - r * 2 - 40, h: b.h - 34 };
         k.bay(bay, c, l);
-        k.clip(bay, () => {
-          if (!bad) k.tape(bay, roll[i], INK, now.done ? 0.5 : 1);
-          else for (let y = 0; y < bay.h; y += 4) for (let x = 0; x < bay.w; x += 4) k.rect(BAD, Math.abs(Math.sin(x * 12.9 + y * 78.2 + Math.floor(t / 90) * 3.1) * 43758.5) % 1, bay.x + x, bay.y + y, 4, 4);
+        k.live(bay.x, bay.y, bay.w, bay.h, (t) => {
+          if (!bad) return k.tape(bay, roll[i], INK, now.done ? 0.5 : 1);
+          for (let y = 0; y < bay.h; y += 4) for (let x = 0; x < bay.w; x += 4) k.rect(BAD, Math.abs(Math.sin(x * 12.9 + y * 78.2 + Math.floor(t / 90) * 3.1) * 43758.5) % 1, bay.x + x, bay.y + y, 4, 4);
         });
       });
     },
@@ -523,7 +567,7 @@ function Queue(canvas) {
   return {
     set(next) {
       now = next;
-      again();
+      if (scene.paused || Pixels.calm) again();
     },
     send: (w) => cables[w].send(0.7),
     pause: (on) => (scene.paused = on),
@@ -533,7 +577,7 @@ function Queue(canvas) {
 /* spawn { }, spawn first { } and restart(on-error): the routine that waits on
    the left, its lines on the right. Everything follows from the time t. */
 function Spawn(canvas, kind) {
-  const { calm, INK, RUN, BAD, css, clamp, ease, stage, kit, route, Cable } = Pixels;
+  const { calm, INK, RUN, BAD, css, clamp, ease, stage, route, Cable } = Pixels;
   const FAST = { all: [1.5, 2.6, 2], first: [2.3, 1.5, 2.8] }[kind], restart = kind === "restart", loop = restart ? 7.4 : 5.6;
   const cables = (FAST || [0]).map(Cable), H = 158;
   let t = calm ? (restart ? 5.2 : 3.6) : 0, turn = 0, main, units;
@@ -557,6 +601,7 @@ function Spawn(canvas, kind) {
 
   stage(canvas, {
     height: () => H,
+    look: () => cables.map((_, i) => look(i)[1]).join() + ended() + (t > 1.8) + (t > 3.9) + (t < loop - 0.7),
     step(dt, w, h) {
       t = (t + dt) % loop;
       if (!ended()) turn += dt * 2;
@@ -568,21 +613,21 @@ function Spawn(canvas, kind) {
         return c.step(route(a, { x: b.x, y: b.y + b.h / 2 }, h, { loose: off, drop: restart ? 34 : 13 }), dt, w, h) || busy;
       }, false);
     },
-    paint(p, w, h, now) {
-      const k = kit(p), r = Math.min(24, main.w / 2 - 14), mid = main.x + main.w / 2;
+    paint(k) {
+      const r = Math.min(24, main.w / 2 - 14), mid = main.x + main.w / 2;
       k.chassis(main, INK);
-      k.reel(mid, main.y + r + 17, r, turn, INK);
+      k.reel(mid, main.y + r + 17, r, () => turn, INK);
       k.lamp(mid, main.y + main.h - 30, 8, ended() ? RUN : INK, ended());
       // One mark for each restart so far.
       if (restart) [1.8, 3.9].forEach((from, i) => k.rect(BAD, t > from && t < loop - 0.7 ? 1 : 0.2, mid - 9 + i * 11, main.y + main.h / 2 + 8, 7, 7));
       units.forEach((b, i) => {
-        const [f, state] = look(i), bad = state === "crash", l = bad || state === "stopped" ? 0.5 : 1, c = bad ? BAD : INK, big = b.h > 60, fan = big && b.w > 170;
+        const state = look(i)[1], bad = state === "crash", l = bad || state === "stopped" ? 0.5 : 1, c = bad ? BAD : INK, big = b.h > 60, fan = big && b.w > 170;
         k.chassis(b, c, l);
         const bay = { x: b.x + 14, y: b.y + (big ? 20 : 13), w: b.w - (fan ? 82 : 42), h: b.h - (big ? 40 : 26) };
-        if (fan) k.fan(b.x + b.w - 37, b.y + b.h / 2, 25, state === "run" ? now / 300 : 0, c, l);
+        if (fan) k.fan(b.x + b.w - 37, b.y + b.h / 2, 25, state === "run" ? () => t * 3.3 : 0, c, l);
         else k.lamp(b.x + b.w - 18, b.y + b.h / 2, 4, state === "done" ? RUN : c, state === "done" || bad);
         k.bay(bay, c, l);
-        k.clip(bay, () => f > 0.02 && k.cartridge(bay, bay.x, Math.max(5, bay.w * f), state === "done" ? RUN : c, { l }));
+        k.live(bay.x, bay.y, bay.w, bay.h, (_, f = look(i)[0]) => f > 0.02 && k.cartridge(bay, bay.x, Math.max(5, bay.w * f), state === "done" ? RUN : c, { l }));
       });
     },
     over(g, w, h, bg) {
@@ -594,7 +639,7 @@ function Spawn(canvas, kind) {
 /* A routine wired to the files it may use. scene.set(false) makes it reach for
    the key, which has no socket for it. */
 function Access(canvas) {
-  const { INK, BAD, css, stage, kit, route, Cable, type } = Pixels;
+  const { INK, BAD, css, stage, route, Cable, type } = Pixels;
   const cables = [Cable(), Cable()];
   let ok = true, turn = 0, roll = 0, me, items;
 
@@ -659,14 +704,15 @@ function Access(canvas) {
       const first = cables[0].step(route(a(0), z(0), h, ok ? {} : { reach: { x: x - 20, y: items[2].y + 24 } }), dt, w, h);
       return cables[1].step(route(a(1), z(1), h), dt, w, h) || first;
     },
-    paint(p) {
-      const k = kit(p), l = ok ? 1 : 0.6, c = ok ? INK : BAD;
+    paint(k) {
+      const l = ok ? 1 : 0.6, c = ok ? INK : BAD;
       k.chassis(me, c, l);
-      k.reel(me.x + me.w * 0.29, me.y + 40, me.w * 0.17, turn, c, 0.9, l);
-      k.reel(me.x + me.w * 0.71, me.y + 40, me.w * 0.17, turn * 1.3 + 1, c, 0.7, l);
+      k.reel(me.x + me.w * 0.29, me.y + 40, me.w * 0.17, ok ? () => turn : turn, c, 0.9, l);
+      k.reel(me.x + me.w * 0.71, me.y + 40, me.w * 0.17, ok ? () => turn * 1.3 + 1 : turn * 1.3 + 1, c, 0.7, l);
       const bay = { x: me.x + 18, y: me.y + 76, w: me.w - 36, h: 24 };
       k.bay(bay, c, l);
-      k.clip(bay, () => k.tape(bay, roll, c, l));
+      if (ok) k.live(bay.x, bay.y, bay.w, bay.h, () => k.tape(bay, roll, c, l));
+      else k.clip(bay, () => k.tape(bay, roll, c, l));
       photo(k, items[0].x, items[0].y);
       disk(k, items[1].x, items[1].y);
       key(k, items[2].x, items[2].y, ok ? INK : BAD);
