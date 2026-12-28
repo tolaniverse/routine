@@ -1,0 +1,136 @@
+mod pg
+
+import std.net
+import std.list
+
+## A small Postgres client: the simple query protocol over one connection,
+## for servers set up without a password (trust). Values come back as text.
+##
+## Postgres messages are a type byte, a 4-byte length that counts itself,
+## then the body. The first message has no type byte.
+
+## Connects and logs in.
+pub rn connect(str host, i64 port, str user, str db) <- net.Conn | error uses net {
+    c = net.dial(host, port, 5s)?
+    c.nodelay(true)?
+    body = be32(196608).concat(cstr("user")).concat(cstr(user)).concat(cstr("database")).concat(cstr(db)).push(u8(0))
+    c.write(be32(len(body) + 4).concat(body), 5s)?
+    for {
+        m = message(c)?
+        match m.kind {
+            'R' -> {
+                if int32(m.body, 0) != 0 {
+                    return error("Postgres wants a password; this client only logs in without one")
+                }
+            }
+            'E' -> return error("postgres: ${problem(m.body)}")
+            'Z' -> return c
+            _   -> {}
+        }
+    }
+}
+
+## Runs one statement and gives every row, each value as text ("" for NULL).
+pub rn query(net.Conn c, str sql) <- [][]str | error {
+    text = cstr(sql)
+    c.write([u8('Q')].concat(be32(len(text) + 4)).concat(text), 10s)?
+    mut [][]str rows = []
+    mut failed = ""
+    for {
+        m = message(c)?
+        match m.kind {
+            'D' -> rows = rows.push(row(m.body)?)
+            'E' -> failed = problem(m.body)
+            'Z' -> {
+                if failed != "" {
+                    return error("postgres: $failed")
+                }
+                return rows
+            }
+            _ -> {}
+        }
+    }
+}
+
+## Text for an SQL string literal: 'it''s'.
+pub rn quote(str s) <- str {
+    return "'${s.split("'").join("''")}'"
+}
+
+type Message {
+    u8 kind
+    []u8 body
+}
+
+rn message(net.Conn c) <- Message | error {
+    head = c.read_exact(5, 30s)?
+    size = int32(head, 1) - 4
+    if size < 0 or size > 64 << 20 {
+        return error("postgres sent a message of $size bytes")
+    }
+    mut []u8 body = []
+    if size > 0 {
+        body = c.read_exact(size, 30s)?
+    }
+    return Message(kind: head[0], body: body)
+}
+
+## A DataRow: a 2-byte count, then each value as a length and bytes; -1 is NULL.
+rn row([]u8 b) <- []str | error {
+    n = int16(b, 0)
+    mut at = 2
+    mut []str values = []
+    for _ in 0..n {
+        size = int32(b, at)
+        at = at + 4
+        if size < 0 {
+            values = values.push("")
+        } else {
+            values = values.push(b[at..at + size].text()?)
+            at = at + size
+        }
+    }
+    return values
+}
+
+## An ErrorResponse: fields of a type byte and text; `M` is the message.
+rn problem([]u8 b) <- str {
+    mut at = 0
+    for {
+        if at >= len(b) or b[at] == 0 {
+            return "unknown error"
+        }
+        kind = b[at]
+        mut end = at + 1
+        for {
+            if end >= len(b) or b[end] == 0 {
+                break
+            }
+            end = end + 1
+        }
+        if kind == 'M' {
+            return b[at + 1..end].text() catch -> "unreadable error"
+        }
+        at = end + 1
+    }
+}
+
+rn cstr(str s) <- []u8 {
+    return s.bytes().push(u8(0))
+}
+
+rn be32(i64 n) <- []u8 {
+    return [u8((n >> 24) & 255), u8((n >> 16) & 255), u8((n >> 8) & 255), u8(n & 255)]
+}
+
+rn int32([]u8 b, i64 at) <- i64 {
+    n = (i64(b[at]) << 24) | (i64(b[at + 1]) << 16) | (i64(b[at + 2]) << 8) | i64(b[at + 3])
+    if n >= 1 << 31 {
+        return n - (1 << 32)
+    }
+    return n
+}
+
+rn int16([]u8 b, i64 at) <- i64 {
+    return (i64(b[at]) << 8) | i64(b[at + 1])
+}

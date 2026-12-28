@@ -1,0 +1,84 @@
+name: routine-scheduler
+x-engine: &engine
+  image: docker:27-dind
+  privileged: true
+  # After an unclean stop the old process number is still in this volume, and
+  # Docker won't start while it matches some process.
+  entrypoint: ["sh","-c"]
+  command: ["rm -f /var/run/docker/containerd/containerd.pid; exec dockerd-entrypoint.sh dockerd --host=unix:///var/run/docker.sock --storage-driver=vfs"]
+  restart: on-failure
+  networks: [engine]
+x-agent-env: &agent-env
+  CONTROLLER: http://controller:8080
+  NODE_LABEL: general
+  CPU_MILLI: 1000
+  MEM_MIB: 256
+x-agent: &agent
+  image: routine-scheduler:local
+  command: agent
+  restart: on-failure
+  depends_on: [controller]
+  networks: [control]
+services:
+  database:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: scheduler
+      POSTGRES_HOST_AUTH_METHOD: trust
+      TOKEN_A: ${TOKEN_A:?}
+      TOKEN_B: ${TOKEN_B:?}
+      TOKEN_C: ${TOKEN_C:?}
+    networks: [store]
+    volumes: [data:/var/lib/postgresql/data, ./schema.sql:/docker-entrypoint-initdb.d/01.sql:ro, ./db-init.sh:/docker-entrypoint-initdb.d/02.sh:ro]
+    healthcheck:
+      test: ["CMD","pg_isready","-h","127.0.0.1","-U","postgres","-d","scheduler"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  controller:
+    image: routine-scheduler:local
+    build:
+      context: .
+      additional_contexts:
+        language: ../routine language
+    command: controller
+    restart: on-failure
+    environment:
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:?}
+    ports: ["127.0.0.1:18080:8080"]
+    depends_on:
+      database: {condition: service_healthy}
+    networks: [control,store]
+  engine-a:
+    <<: *engine
+    volumes: [socket-a:/var/run, disk-a:/var/lib/docker]
+  engine-b:
+    <<: *engine
+    volumes: [socket-b:/var/run, disk-b:/var/lib/docker]
+  engine-c:
+    <<: *engine
+    volumes: [socket-c:/var/run, disk-c:/var/lib/docker]
+  agent-a:
+    <<: *agent
+    environment: {<<: *agent-env, NODE: a, AGENT_TOKEN: "${TOKEN_A:?}"}
+    volumes: [socket-a:/var/run]
+  agent-b:
+    <<: *agent
+    environment: {<<: *agent-env, NODE: b, AGENT_TOKEN: "${TOKEN_B:?}"}
+    volumes: [socket-b:/var/run]
+  agent-c:
+    <<: *agent
+    environment: {<<: *agent-env, NODE: c, AGENT_TOKEN: "${TOKEN_C:?}"}
+    volumes: [socket-c:/var/run]
+networks:
+  store: {internal: true}
+  control: {}
+  engine: {}
+volumes:
+  data: {}
+  disk-a: {}
+  disk-b: {}
+  disk-c: {}
+  socket-a: {}
+  socket-b: {}
+  socket-c: {}

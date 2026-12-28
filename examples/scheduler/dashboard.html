@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/font.css">
+<title>Routine scheduler</title>
+<style>
+:root { color-scheme: dark; --bg: #0a0a0a; --panel: #111; --line: #262626; --ink: #ededed; --soft: #a3a3a3; --dim: #858585; --run: #8fbf9f; --bad: #e08f7c }
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; padding: 48px 24px; background: var(--bg); color: var(--ink); font: 14px/1.6 "JetBrains Mono", ui-monospace, Menlo, monospace; font-variant-ligatures: none }
+main { max-width: 960px; margin: 0 auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden }
+main > * { padding: 20px 24px; border-top: 1px solid var(--line) }
+main > :first-child { border-top: 0 }
+header { display: flex; align-items: center; gap: 8px 24px; flex-wrap: wrap }
+h1 { font-size: 14px; font-weight: 400; color: var(--soft); margin: 0 }
+h2, th, .stats dt { font-size: 13px; font-weight: 400; color: var(--dim); margin: 0 }
+#status { margin-left: auto; color: var(--dim) }
+#status.r { color: var(--bad) }
+button { font: inherit; color: var(--ink); background: none; border: 1px solid #3a3a3a; border-radius: 6px; padding: 4px 12px; cursor: pointer }
+button:hover { border-color: #777 }
+button:disabled { opacity: .4; cursor: default }
+button.go { background: var(--run); border-color: var(--run); color: #0a0a0a; font-weight: 600 }
+:focus-visible { outline: 2px solid var(--run); outline-offset: 2px }
+input, select { font: inherit; width: 100%; color: var(--ink); background: var(--bg); border: 1px solid #3a3a3a; border-radius: 6px; padding: 7px 10px }
+input[type=checkbox] { width: auto; margin: 0 8px 0 0 }
+label { display: block; color: var(--soft) }
+canvas { display: block; width: 100% }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); padding: 0; margin: 0 }
+.stats div { padding: 16px 24px; border-right: 1px solid var(--line) }
+.stats div:last-child { border: 0 }
+.stats dd { margin: 4px 0 0; font-size: 22px; line-height: 1.3 }
+.wide { overflow-x: auto }
+table { width: 100%; border-collapse: collapse; white-space: nowrap }
+th { text-align: left; padding: 0 16px 8px 0 }
+td { padding: 6px 16px 6px 0; height: 41px }
+th:last-child, td:last-child { text-align: right; padding-right: 0 }
+tr.hot td { background: #241a18 }
+tr.hot td:first-child { box-shadow: -24px 0 #241a18 } tr.hot td:last-child { box-shadow: 24px 0 #241a18 }
+.g { color: var(--run) } .r { color: var(--bad) } .d { color: var(--dim) } .s { color: var(--soft) }
+.tree { color: #666; white-space: pre }
+.why { white-space: normal; height: auto; padding-top: 0; text-align: left !important }
+.step { display: inline-flex; align-items: center; gap: 10px } .step button { padding: 0; width: 28px; height: 28px }
+#events { list-style: none; margin: 8px 0 0; padding: 0; max-height: 210px; overflow-y: auto; color: var(--soft) }
+#events li { display: flex; gap: 16px; padding: 3px 0 } #events time { color: var(--dim) }
+dialog { width: min(480px, calc(100vw - 32px)); color: var(--ink); background: var(--panel); border: 1px solid #3a3a3a; border-radius: 14px; padding: 24px }
+dialog::backdrop { background: #000a }
+dialog form { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px }
+dialog form > * { grid-column: 1 / -1; margin: 0 } dialog form > .third { grid-column: span 1 }
+dialog h2 { font-size: 18px; color: var(--ink); font-weight: 500 }
+.end { display: flex; justify-content: flex-end; gap: 12px }
+#login form { display: flex; gap: 12px; margin-top: 12px; max-width: 520px }
+.stale canvas, .stale .stats, .stale .wide { opacity: .45 }
+@media (max-width: 640px) {
+  body { padding: 0 } main { border: 0; border-radius: 0 } main > * { padding: 16px }
+  .stats { grid-template-columns: 1fr 1fr; padding: 0 } .stats div { padding: 12px 16px; border-bottom: 1px solid var(--line) }
+  tr.hot td:first-child { box-shadow: -16px 0 #241a18 } tr.hot td:last-child { box-shadow: 16px 0 #241a18 }
+}
+</style>
+<main id="app">
+  <header><h1>routine scheduler</h1><span id="status" role="status">not connected</span><button id="new" class="go" hidden>Deploy</button></header>
+  <section id="login">
+    <label for="token">Operator token, from OPERATOR_TOKEN in the project’s .env file</label>
+    <form><input id="token" type="password" required autofocus autocomplete="current-password"><button class="go">Connect</button></form>
+  </section>
+  <section class="live" hidden><canvas id="map" role="img"></canvas></section>
+  <dl class="stats live" hidden>
+    <div><dt>Servers</dt><dd id="n1"></dd></div><div><dt>Running</dt><dd id="n2"></dd></div>
+    <div><dt>Waiting</dt><dd id="n3"></dd></div><div><dt>Replaced</dt><dd id="n4"></dd></div>
+  </dl>
+  <section class="wide live" hidden><table><thead><tr><th>Server<th>State<th>Memory reserved<th>CPU reserved<th></thead><tbody id="nodes"></tbody></table></section>
+  <section class="wide live" hidden><table><thead><tr><th>Workload<th>State<th>Server<th>Tries<th>Copies</thead><tbody id="work"></tbody></table></section>
+  <section class="live" hidden><h2>events</h2><ul id="events" tabindex="0" aria-label="Latest events"></ul></section>
+</main>
+<dialog id="deploy" aria-labelledby="dt">
+  <form>
+    <h2 id="dt">Deploy</h2>
+    <label>What<select name="kind"><option value="service">Service: keep copies running</option><option value="job">Job: run once</option></select></label>
+    <label>Name<input name="name" required pattern="[a-z][a-z0-9\-]{0,62}" title="Lowercase letters, numbers and dashes, starting with a letter" autocomplete="off"></label>
+    <label>Image<input name="image" required value="busybox:1.36" autocomplete="off"></label>
+    <label>Command<input name="args" value="sleep 3600" autocomplete="off"></label>
+    <label class="third">Memory (MiB)<input name="mem" type="number" min="6" max="10000000" value="32" required></label>
+    <label class="third">CPU (1000 = 1)<input name="cpu" type="number" min="10" max="1000000" value="100" required></label>
+    <label class="third" id="copies">Copies<input name="replicas" type="number" min="0" max="100" value="2" required></label>
+    <label id="retry" hidden><input name="retry" type="checkbox">Run it again if its server goes quiet. It may then run twice.</label>
+    <p id="note" class="r" role="alert"></p>
+    <div class="end"><button type="button" id="cancel">Cancel</button><button class="go">Deploy</button></div>
+  </form>
+</dialog>
+<script src="/machines.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+let token = "", data = null, busy = false, again = false, lastGood = "";
+
+async function api(path, method = "GET", body, idem) {
+  const headers = { Authorization: "Bearer " + token };
+  if (idem) headers["Idempotency-Key"] = idem;
+  const r = await fetch(path, { method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+  const text = await r.text();
+  let v; try { v = JSON.parse(text) } catch { v = text }
+  if (!r.ok) throw Object.assign(Error(typeof v === "string" ? v.replace(/^postgres: /, "") : "HTTP " + r.status), { status: r.status });
+  return v;
+}
+
+/* ---- what the numbers mean ---- */
+const holds = ["assigned", "running", "unknown", "superseded"]; /* states that keep memory reserved */
+const used = (n, what) => data.attempts.filter(a => a.node === n.name && holds.includes(a.state)).reduce((s, a) => s + a.spec[what], 0);
+const quiet = n => n.seen ? Math.max(0, (Date.parse(data.now) - Date.parse(n.seen)) / 1000) : Infinity;
+const nodeState = n => !n.seen ? ["never reported", "d"] : !n.reachable ? ["lost", "r"] : quiet(n) > 9 ? ["quiet for " + Math.round(quiet(n)) + " s", "r"] : n.draining ? ["draining", "r"] : ["ready", "g"];
+const colour = { running: "g", assigned: "s", succeeded: "s", failed: "r", unknown: "r", superseded: "r" };
+const label = { assigned: "starting", superseded: "not removed yet" };
+const live = w => data.attempts.filter(a => a.workload === w.name && a.current);
+const missing = w => Math.max(0, w.replicas - live(w).length);
+
+/* Changes a table only when its content did, and keeps keyboard focus. */
+function put(el, html) {
+  if (el.shown === html) return;
+  const key = el.contains(document.activeElement) && document.activeElement.dataset.key;
+  el.innerHTML = el.shown = html;
+  if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
+}
+const state = (text, c) => `<span class="${c}">${c === "s" || c === "d" ? "○" : "●"} ${esc(text)}</span>`;
+
+function render() {
+  const { nodes, workloads, attempts, events } = data;
+  const running = attempts.filter(a => a.current && a.state === "running").length;
+  const waiting = workloads.reduce((s, w) => s + missing(w), 0);
+  const replaced = attempts.reduce((s, a) => s + (a.current ? a.tries - 1 : 0), 0);
+  const up = nodes.filter(n => n.reachable).length;
+  $("n1").textContent = up === nodes.length ? up : `${up} of ${nodes.length}`; $("n1").className = up < nodes.length ? "r" : "";
+  $("n2").textContent = running;
+  $("n3").textContent = waiting; $("n3").className = waiting ? "r" : "";
+  $("n4").textContent = replaced;
+
+  put($("nodes"), nodes.map(n => {
+    const [text, c] = nodeState(n);
+    return `<tr class="${c === "r" ? "hot" : ""}"><td>${esc(n.name)}<td>${state(text, c)}<td>${used(n, "mem")} of ${n.mem} MiB<td>${used(n, "cpu") / 1000} of ${n.cpu / 1000}`
+      + `<td><button data-key="drain ${esc(n.name)}" data-drain="${esc(n.name)}" data-to="${!n.draining}" aria-label="${n.draining ? "Use" : "Drain"} server ${esc(n.name)}">${n.draining ? "Use again" : "Drain"}</button>`;
+  }).join(""));
+
+  put($("work"), workloads.map(w => {
+    const now = live(w), old = attempts.filter(a => a.workload === w.name && !a.current), n = esc(w.name);
+    if (w.kind === "job") {
+      const a = now[0], text = a ? (label[a.state] || a.state) + (a.exit_code !== null ? `, exit ${a.exit_code}` : "") : "waiting", c = a ? colour[a.state] || "s" : "r";
+      return row(n, state(text, c), a ? esc(a.node) : "–", a ? a.tries : 0, `<span class="d">job</span>`, c === "r") + why(w, !a) + old.map((x, i) => child(x, i === old.length - 1)).join("");
+    }
+    const ok = now.filter(a => a.state === "running").length, all = ok === w.replicas;
+    const rows = [...now].sort((a, b) => a.slot - b.slot).concat(old);
+    const step = `<span class="step"><button data-key="less ${n}" data-scale="${n}" data-to="${w.replicas - 1}" ${w.replicas < 1 ? "disabled" : ""} aria-label="One copy fewer of ${n}">−</button>${w.replicas}<button data-key="more ${n}" data-scale="${n}" data-to="${w.replicas + 1}" ${w.replicas > 99 ? "disabled" : ""} aria-label="One copy more of ${n}">+</button></span>`;
+    return row(n, w.replicas ? state(`${ok} of ${w.replicas} running`, all ? "g" : missing(w) ? "r" : "s") : state("stopped", "d"), "", "", step, false)
+      + why(w, missing(w)) + rows.map((a, i) => child(a, i === rows.length - 1)).join("");
+  }).join("") || `<tr><td colspan="5" class="d">Nothing deployed yet.`);
+
+  put($("events"), events.map(e => `<li><time>${new Date(e.at).toLocaleTimeString([], { hour12: false })}</time><span class="${/^(unknown|superseded|failed)/.test(e.detail) ? "r" : ""}">${esc(e.workload)} ${esc(e.detail)}</span>`).join("") || "<li>Nothing has happened yet.");
+  $("map").setAttribute("aria-label", nodes.map(n => `Server ${n.name}: ${nodeState(n)[0]}, ${used(n, "mem")} of ${n.mem} MiB reserved`).join(". "));
+}
+const row = (name, st, node, tries, last, hot) => `<tr class="${hot ? "hot" : ""}"><td>${name}<td>${st}<td>${node}<td>${tries}<td>${last}`;
+const why = (w, yes) => yes ? `<tr><td colspan="5" class="why r">${w.reason ? `No ready server has ${w.spec.mem} MiB and ${w.spec.cpu / 1000} CPU free${w.spec.label ? ` with the label ${esc(w.spec.label)}` : ""}. It starts when one does.` : "Waiting for a server."}` : "";
+const child = (a, last) => row(`<span class="tree">${last ? "└── " : "├── "}</span>${a.current ? "copy " + a.slot : "old copy"}`, state(label[a.state] || a.state, colour[a.state] || "s"), esc(a.node), a.tries, "", colour[a.state] === "r");
+
+/* ---- the machines (docs/machines.js) ---- */
+const scene = Machines($("map")), shownServers = 8;
+const kinds = { running: "run", assigned: "new", unknown: "bad", superseded: "bad" };
+function picture(on = true) {
+  scene.set({
+    on, waiting: data.workloads.reduce((s, w) => s + missing(w), 0),
+    servers: data.nodes.slice(0, shownServers).map(n => {
+      const [text, c] = nodeState(n);
+      return {
+        name: n.name, note: c === "g" ? `${used(n, "mem")} of ${n.mem} MiB` : text,
+        state: c === "g" ? "ok" : !n.reachable || quiet(n) > 9 ? "lost" : "busy",
+        blocks: data.attempts.filter(a => a.node === n.name && holds.includes(a.state)).map(a => ({ id: a.id, size: a.spec.mem / n.mem, kind: kinds[a.state] }))
+      };
+    })
+  });
+}
+
+/* ---- keeping up to date ---- */
+async function refresh() {
+  if (!token) return;
+  if (busy) { again = true; return }
+  busy = true;
+  try {
+    const next = await api("/cluster"), before = data;
+    data = next; lastGood = new Date().toLocaleTimeString([], { hour12: false });
+    $("login").hidden = true; $("new").hidden = false;
+    for (const el of document.querySelectorAll(".live")) el.hidden = false;
+    $("app").classList.remove("stale"); say("live"); render(); picture();
+    for (const n of next.nodes) if (before && n.reachable && n.seen !== before.nodes.find(o => o.name === n.name)?.seen) scene.pulse(n.name);
+  } catch (e) {
+    if (e.status === 403) { token = ""; $("login").hidden = false; say("that token was refused", true) }
+    else { $("app").classList.toggle("stale", !!data); say(data ? `controller not answering, last seen ${lastGood}` : "controller not answering", true); if (data) picture(false); else token = "" }
+  } finally { busy = false; if (again) { again = false; refresh() } }
+}
+let hold = 0;
+function say(text, bad) {
+  if (!bad && performance.now() < hold) return;
+  if ($("status").textContent !== text) $("status").textContent = text;
+  $("status").className = bad ? "r" : "";
+}
+async function act(button, work) {
+  button.disabled = true;
+  try { await work(); hold = 0 } catch (e) { say(e.message, true); hold = performance.now() + 6000 }
+  button.disabled = false; await refresh();
+}
+$("nodes").onclick = e => { const b = e.target.closest("[data-drain]"); if (b) act(b, () => api(`/nodes/${b.dataset.drain}/drain`, "PUT", { draining: b.dataset.to === "true" })) };
+$("work").onclick = e => {
+  const b = e.target.closest("[data-scale]"), w = b && data.workloads.find(w => w.name === b.dataset.scale);
+  if (w) act(b, () => api("/services/" + w.name, "PUT", { ...w.spec, replicas: +b.dataset.to }));
+};
+$("login").querySelector("form").onsubmit = e => { e.preventDefault(); token = $("token").value.trim(); $("token").value = ""; say("connecting"); refresh() };
+
+const form = $("deploy").querySelector("form"), f = form.elements;
+function shape() { const job = f.kind.value === "job"; $("copies").hidden = f.replicas.disabled = job; $("retry").hidden = !job; check() }
+function check() {
+  const old = data?.workloads.find(w => w.name === f.name.value), job = f.kind.value === "job";
+  $("note").textContent = !old ? "" : job || old.kind === "job" ? `The name ${old.name} is already used. Pick another.` : `${old.name} is already running. Deploying replaces its settings and copies.`;
+  return !old || (!job && old.kind === "service");
+}
+$("new").onclick = () => { shape(); $("deploy").showModal(); f.name.focus() };
+$("cancel").onclick = () => $("deploy").close();
+f.kind.onchange = shape; f.name.oninput = check;
+form.onsubmit = async e => {
+  e.preventDefault();
+  if (!check()) return;
+  /* split on spaces, keeping "quoted parts" whole */
+  const args = [...f.args.value.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(m => m[1] ?? m[2] ?? m[3]);
+  const spec = { image: f.image.value.trim(), args, mem: +f.mem.value, cpu: +f.cpu.value }, go = form.querySelector(".end .go");
+  go.disabled = true;
+  try {
+    if (f.kind.value === "job") await api("/jobs", "POST", { ...spec, retry_unknown: f.retry.checked }, f.name.value);
+    else await api("/services/" + f.name.value, "PUT", { ...spec, replicas: +f.replicas.value });
+    $("deploy").close(); f.name.value = ""; refresh();
+  } catch (err) { $("note").textContent = err.message }
+  go.disabled = false;
+};
+setInterval(() => { if (!document.hidden) refresh() }, 2000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh() });
+</script>
+</html>
