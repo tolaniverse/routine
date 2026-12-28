@@ -1,6 +1,8 @@
 # Design: subroutines smaller than goroutines
 
-Status: proposal, December 2026. For the user to approve before any code.
+Status: built in December 2026, including `start`, but not released yet. The goal of
+1 million waiting connections in under 1 GB has not been shown. The rest of this
+note is the original proposal.
 
 ## Why
 
