@@ -2,8 +2,11 @@ name: routine-scheduler
 x-engine: &engine
   image: docker:27-dind
   privileged: true
-  entrypoint: ["dockerd-entrypoint.sh"]
-  command: ["dockerd","--host=unix:///var/run/docker.sock","--storage-driver=vfs"]
+  # After an unclean stop the old process number is still in this volume, and
+  # Docker won't start while it matches some process.
+  entrypoint: ["sh","-c"]
+  command: ["rm -f /var/run/docker/containerd/containerd.pid; exec dockerd-entrypoint.sh dockerd --host=unix:///var/run/docker.sock --storage-driver=vfs"]
+  restart: on-failure
   networks: [engine]
 x-agent-env: &agent-env
   CONTROLLER: http://controller:8080

@@ -1,21 +1,277 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/font.css">
 <title>Routine scheduler</title>
 <style>
-:root{color-scheme:dark;font:16px system-ui;background:#17191b;color:#f2f0e9}body{max-width:64rem;margin:3rem auto;padding:0 1rem}h1{font-size:2.5rem}h2{margin-top:2rem}small{color:#bbc2c0}button,input{font:inherit;padding:.45rem;background:#282c2e;color:inherit;border:1px solid #727874}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #484c4e}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary,button{cursor:pointer}
+:root { color-scheme: dark; --bg: #0a0a0a; --panel: #111; --line: #262626; --ink: #ededed; --soft: #a3a3a3; --dim: #858585; --run: #8fbf9f; --bad: #e08f7c }
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; padding: 48px 24px; background: var(--bg); color: var(--ink); font: 14px/1.6 "JetBrains Mono", ui-monospace, Menlo, monospace; font-variant-ligatures: none }
+main { max-width: 960px; margin: 0 auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden }
+main > * { padding: 20px 24px; border-top: 1px solid var(--line) }
+main > :first-child { border-top: 0 }
+header { display: flex; align-items: center; gap: 8px 24px; flex-wrap: wrap }
+h1 { font-size: 14px; font-weight: 400; color: var(--soft); margin: 0 }
+h2, th, .stats dt { font-size: 13px; font-weight: 400; color: var(--dim); margin: 0 }
+#status { margin-left: auto; color: var(--dim) }
+#status.r { color: var(--bad) }
+button { font: inherit; color: var(--ink); background: none; border: 1px solid #3a3a3a; border-radius: 6px; padding: 4px 12px; cursor: pointer }
+button:hover { border-color: #777 }
+button:disabled { opacity: .4; cursor: default }
+button.go { background: var(--run); border-color: var(--run); color: #0a0a0a; font-weight: 600 }
+:focus-visible { outline: 2px solid var(--run); outline-offset: 2px }
+input, select { font: inherit; width: 100%; color: var(--ink); background: var(--bg); border: 1px solid #3a3a3a; border-radius: 6px; padding: 7px 10px }
+input[type=checkbox] { width: auto; margin: 0 8px 0 0 }
+label { display: block; color: var(--soft) }
+canvas { display: block; width: 100% }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); padding: 0; margin: 0 }
+.stats div { padding: 16px 24px; border-right: 1px solid var(--line) }
+.stats div:last-child { border: 0 }
+.stats dd { margin: 4px 0 0; font-size: 22px; line-height: 1.3 }
+.wide { overflow-x: auto }
+table { width: 100%; border-collapse: collapse; white-space: nowrap }
+th { text-align: left; padding: 0 16px 8px 0 }
+td { padding: 6px 16px 6px 0; height: 41px }
+th:last-child, td:last-child { text-align: right; padding-right: 0 }
+tr.hot td { background: #241a18 }
+tr.hot td:first-child { box-shadow: -24px 0 #241a18 } tr.hot td:last-child { box-shadow: 24px 0 #241a18 }
+.g { color: var(--run) } .r { color: var(--bad) } .d { color: var(--dim) } .s { color: var(--soft) }
+.tree { color: #666; white-space: pre }
+.why { white-space: normal; height: auto; padding-top: 0; text-align: left !important }
+.step { display: inline-flex; align-items: center; gap: 10px } .step button { padding: 0; width: 28px; height: 28px }
+#events { list-style: none; margin: 8px 0 0; padding: 0; max-height: 210px; overflow-y: auto; color: var(--soft) }
+#events li { display: flex; gap: 16px; padding: 3px 0 } #events time { color: var(--dim) }
+dialog { width: min(480px, calc(100vw - 32px)); color: var(--ink); background: var(--panel); border: 1px solid #3a3a3a; border-radius: 14px; padding: 24px }
+dialog::backdrop { background: #000a }
+dialog form { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px }
+dialog form > * { grid-column: 1 / -1; margin: 0 } dialog form > .third { grid-column: span 1 }
+dialog h2 { font-size: 18px; color: var(--ink); font-weight: 500 }
+.end { display: flex; justify-content: flex-end; gap: 12px }
+#login form { display: flex; gap: 12px; margin-top: 12px; max-width: 520px }
+.stale canvas, .stale .stats, .stale .wide { opacity: .45 }
+@media (max-width: 640px) {
+  body { padding: 0 } main { border: 0; border-radius: 0 } main > * { padding: 16px }
+  .stats { grid-template-columns: 1fr 1fr; padding: 0 } .stats div { padding: 12px 16px; border-bottom: 1px solid var(--line) }
+  tr.hot td:first-child { box-shadow: -16px 0 #241a18 } tr.hot td:last-child { box-shadow: 16px 0 #241a18 }
+}
 </style>
-<main><h1>Routine scheduler</h1><form><label>Operator token <input type="password" required autocomplete="off"></label> <button>Connect</button></form>
-<p id="status" role="status">Disconnected</p><h2>Nodes</h2><table><thead><tr><th>Node<th>Status<th>CPU (m)<th>Memory (MiB)<tbody id="nodes"></table>
-<h2>Workloads</h2><section id="work"></section><pre id="detail"></pre></main>
+<main id="app">
+  <header><h1>routine scheduler</h1><span id="status" role="status">not connected</span><button id="new" class="go" hidden>Deploy</button></header>
+  <section id="login">
+    <label for="token">Operator token, from OPERATOR_TOKEN in the project’s .env file</label>
+    <form><input id="token" type="password" required autofocus autocomplete="current-password"><button class="go">Connect</button></form>
+  </section>
+  <section class="live" hidden><canvas id="map" role="img"></canvas></section>
+  <dl class="stats live" hidden>
+    <div><dt>Servers</dt><dd id="n1"></dd></div><div><dt>Running</dt><dd id="n2"></dd></div>
+    <div><dt>Waiting</dt><dd id="n3"></dd></div><div><dt>Replaced</dt><dd id="n4"></dd></div>
+  </dl>
+  <section class="wide live" hidden><table><thead><tr><th>Server<th>State<th>Memory reserved<th>CPU reserved<th></thead><tbody id="nodes"></tbody></table></section>
+  <section class="wide live" hidden><table><thead><tr><th>Workload<th>State<th>Server<th>Tries<th>Copies</thead><tbody id="work"></tbody></table></section>
+  <section class="live" hidden><h2>events</h2><ul id="events" tabindex="0" aria-label="Latest events"></ul></section>
+</main>
+<dialog id="deploy" aria-labelledby="dt">
+  <form>
+    <h2 id="dt">Deploy</h2>
+    <label>What<select name="kind"><option value="service">Service: keep copies running</option><option value="job">Job: run once</option></select></label>
+    <label>Name<input name="name" required pattern="[a-z][a-z0-9\-]{0,62}" title="Lowercase letters, numbers and dashes, starting with a letter" autocomplete="off"></label>
+    <label>Image<input name="image" required value="busybox:1.36" autocomplete="off"></label>
+    <label>Command<input name="args" value="sleep 3600" autocomplete="off"></label>
+    <label class="third">Memory (MiB)<input name="mem" type="number" min="6" max="10000000" value="32" required></label>
+    <label class="third">CPU (1000 = 1)<input name="cpu" type="number" min="10" max="1000000" value="100" required></label>
+    <label class="third" id="copies">Copies<input name="replicas" type="number" min="0" max="100" value="2" required></label>
+    <label id="retry" hidden><input name="retry" type="checkbox">Run it again if its server goes quiet. It may then run twice.</label>
+    <p id="note" class="r" role="alert"></p>
+    <div class="end"><button type="button" id="cancel">Cancel</button><button class="go">Deploy</button></div>
+  </form>
+</dialog>
 <script>
-let token='',busy=false;
-const el=id=>document.getElementById(id);
-async function get(path){const r=await fetch(path,{headers:{Authorization:'Bearer '+token}});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
-async function refresh(){if(!token||busy)return;busy=true;try{
- const [nodes,work]=await Promise.all([get('/nodes'),get('/workloads')]);el('nodes').replaceChildren();el('work').replaceChildren();
- for(const n of nodes){const tr=el('nodes').insertRow();for(const v of [n.name,!n.reachable?'Unreachable':n.draining?'Draining':'Ready',n.cpu,n.mem])tr.insertCell().textContent=v}
- for(const w of work){const p=document.createElement('p'),b=document.createElement('button');b.textContent=w.name;b.onclick=async()=>{try{el('detail').textContent=JSON.stringify(await get('/workloads/'+w.name),null,2)}catch(e){el('status').textContent=e.message}};p.append(b,'  '+w.kind+' · '+w.replicas+' desired · '+(w.reason||w.spec.image));el('work').append(p)}
- el('status').textContent='Updated '+new Date().toLocaleTimeString()
-}catch(e){el('status').textContent='Update failed: '+e.message}finally{busy=false}}
-document.querySelector('form').onsubmit=e=>{e.preventDefault();const i=document.querySelector('input');token=i.value;i.value='';refresh()};setInterval(refresh,5000)
-</script></html>
+const $ = id => document.getElementById(id);
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const RUN = "143,191,159", BAD = "224,143,124", INK = "237,237,237";
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+let token = "", data = null, busy = false, again = false, lastGood = "";
+
+async function api(path, method = "GET", body, idem) {
+  const headers = { Authorization: "Bearer " + token };
+  if (idem) headers["Idempotency-Key"] = idem;
+  const r = await fetch(path, { method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+  const text = await r.text();
+  let v; try { v = JSON.parse(text) } catch { v = text }
+  if (!r.ok) throw Object.assign(Error(typeof v === "string" ? v.replace(/^postgres: /, "") : "HTTP " + r.status), { status: r.status });
+  return v;
+}
+
+/* ---- what the numbers mean ---- */
+const holds = ["assigned", "running", "unknown", "superseded"]; /* states that keep memory reserved */
+const used = (n, what) => data.attempts.filter(a => a.node === n.name && holds.includes(a.state)).reduce((s, a) => s + a.spec[what], 0);
+const quiet = n => n.seen ? Math.max(0, (Date.parse(data.now) - Date.parse(n.seen)) / 1000) : Infinity;
+const nodeState = n => !n.seen ? ["never reported", "d"] : !n.reachable ? ["lost", "r"] : quiet(n) > 9 ? ["quiet for " + Math.round(quiet(n)) + " s", "r"] : n.draining ? ["draining", "r"] : ["ready", "g"];
+const colour = { running: "g", assigned: "s", succeeded: "s", failed: "r", unknown: "r", superseded: "r" };
+const label = { assigned: "starting", superseded: "not removed yet" };
+const live = w => data.attempts.filter(a => a.workload === w.name && a.current);
+const missing = w => Math.max(0, w.replicas - live(w).length);
+
+/* Changes a table only when its content did, and keeps keyboard focus. */
+function put(el, html) {
+  if (el.shown === html) return;
+  const key = el.contains(document.activeElement) && document.activeElement.dataset.key;
+  el.innerHTML = el.shown = html;
+  if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
+}
+const state = (text, c) => `<span class="${c}">${c === "s" || c === "d" ? "○" : "●"} ${esc(text)}</span>`;
+
+function render() {
+  const { nodes, workloads, attempts, events } = data;
+  const running = attempts.filter(a => a.current && a.state === "running").length;
+  const waiting = workloads.reduce((s, w) => s + missing(w), 0);
+  const replaced = attempts.reduce((s, a) => s + (a.current ? a.tries - 1 : 0), 0);
+  const up = nodes.filter(n => n.reachable).length;
+  $("n1").textContent = up === nodes.length ? up : `${up} of ${nodes.length}`; $("n1").className = up < nodes.length ? "r" : "";
+  $("n2").textContent = running;
+  $("n3").textContent = waiting; $("n3").className = waiting ? "r" : "";
+  $("n4").textContent = replaced;
+
+  put($("nodes"), nodes.map(n => {
+    const [text, c] = nodeState(n);
+    return `<tr class="${c === "r" ? "hot" : ""}"><td>${esc(n.name)}<td>${state(text, c)}<td>${used(n, "mem")} of ${n.mem} MiB<td>${used(n, "cpu") / 1000} of ${n.cpu / 1000}`
+      + `<td><button data-key="drain ${esc(n.name)}" data-drain="${esc(n.name)}" data-to="${!n.draining}" aria-label="${n.draining ? "Use" : "Drain"} server ${esc(n.name)}">${n.draining ? "Use again" : "Drain"}</button>`;
+  }).join(""));
+
+  put($("work"), workloads.map(w => {
+    const now = live(w), old = attempts.filter(a => a.workload === w.name && !a.current), n = esc(w.name);
+    if (w.kind === "job") {
+      const a = now[0], text = a ? (label[a.state] || a.state) + (a.exit_code !== null ? `, exit ${a.exit_code}` : "") : "waiting", c = a ? colour[a.state] || "s" : "r";
+      return row(n, state(text, c), a ? esc(a.node) : "–", a ? a.tries : 0, `<span class="d">job</span>`, c === "r") + why(w, !a) + old.map((x, i) => child(x, i === old.length - 1)).join("");
+    }
+    const ok = now.filter(a => a.state === "running").length, all = ok === w.replicas;
+    const rows = [...now].sort((a, b) => a.slot - b.slot).concat(old);
+    const step = `<span class="step"><button data-key="less ${n}" data-scale="${n}" data-to="${w.replicas - 1}" ${w.replicas < 1 ? "disabled" : ""} aria-label="One copy fewer of ${n}">−</button>${w.replicas}<button data-key="more ${n}" data-scale="${n}" data-to="${w.replicas + 1}" ${w.replicas > 99 ? "disabled" : ""} aria-label="One copy more of ${n}">+</button></span>`;
+    return row(n, w.replicas ? state(`${ok} of ${w.replicas} running`, all ? "g" : missing(w) ? "r" : "s") : state("stopped", "d"), "", "", step, false)
+      + why(w, missing(w)) + rows.map((a, i) => child(a, i === rows.length - 1)).join("");
+  }).join("") || `<tr><td colspan="5" class="d">Nothing deployed yet.`);
+
+  put($("events"), events.map(e => `<li><time>${new Date(e.at).toLocaleTimeString([], { hour12: false })}</time><span class="${/^(unknown|superseded|failed)/.test(e.detail) ? "r" : ""}">${esc(e.workload)} ${esc(e.detail)}</span>`).join("") || "<li>Nothing has happened yet.");
+  $("map").setAttribute("aria-label", nodes.map(n => `Server ${n.name}: ${nodeState(n)[0]}, ${used(n, "mem")} of ${n.mem} MiB reserved`).join(". "));
+}
+const row = (name, st, node, tries, last, hot) => `<tr class="${hot ? "hot" : ""}"><td>${name}<td>${st}<td>${node}<td>${tries}<td>${last}`;
+const why = (w, yes) => yes ? `<tr><td colspan="5" class="why r">${w.reason ? `No ready server has ${w.spec.mem} MiB and ${w.spec.cpu / 1000} CPU free${w.spec.label ? ` with the label ${esc(w.spec.label)}` : ""}. It starts when one does.` : "Waiting for a server."}` : "";
+const child = (a, last) => row(`<span class="tree">${last ? "└── " : "├── "}</span>${a.current ? "copy " + a.slot : "old copy"}`, state(label[a.state] || a.state, colour[a.state] || "s"), esc(a.node), a.tries, "", colour[a.state] === "r");
+
+/* ---- the dot grid: controller on the left, a box per server on the right ---- */
+const cell = 7, shownServers = 6, pulses = new Map(), born = new Map();
+let drawing = false;
+function draw() {
+  drawing = false;
+  if (!data) return;
+  const canvas = $("map"), g = canvas.getContext("2d"), ratio = devicePixelRatio || 1, time = performance.now();
+  const nodes = data.nodes.slice(0, shownServers), H = 9, rows = Math.max(1, nodes.length) * (H + 1) - 1 + (nodes.length < 2 ? 4 : 0), w = canvas.clientWidth, cols = Math.floor(w / cell);
+  if (!w) return;
+  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(rows * cell * ratio)) { canvas.width = Math.round(w * ratio); canvas.height = Math.round(rows * cell * ratio); canvas.style.height = rows * cell + "px" }
+  g.setTransform(ratio, 0, 0, ratio, 0, 0); g.clearRect(0, 0, w, rows * cell);
+  const lit = new Map(), labels = [];
+  const dot = (x, y, a, c = INK) => { x = Math.round(x); y = Math.round(y); if (x >= 0 && y >= 0 && x < cols && y < rows) lit.set(y * cols + x, [a, c]) };
+  const box = (x, y, bw, h, a, c) => { for (let i = 0; i < bw; i++) { dot(x + i, y, a, c); dot(x + i, y + h - 1, a, c) } for (let i = 0; i < h; i++) { dot(x, y + i, a, c); dot(x + bw - 1, y + i, a, c) } };
+  let moving = false;
+  /* waiting work piles up at the left, a block for each */
+  const waiting = data.workloads.reduce((s, x) => s + missing(x), 0), cy = Math.floor(rows / 2), cw = Math.min(16, Math.floor(cols * .2));
+  box(0, cy - 5, cw, 11, .95);
+  for (let i = 0; i < Math.min(waiting, 12); i++) for (let k = 0; k < 4; k++) dot(2 + (i % 4) * 3 + k % 2, cy - 3 + Math.floor(i / 4) * 3 + (k >> 1), .95, BAD);
+  labels.push([waiting ? waiting + " waiting" : "controller", 0, cy - 7, waiting ? BAD : INK]);
+  const sw = Math.floor(cols * .44), sx = cols - sw, bend = cw + 3, end = sx - 2;
+  nodes.forEach((n, i) => {
+    const y = i * (H + 1), mid = y + 4, [, c] = nodeState(n), off = c === "r" || c === "d", lost = !n.reachable || quiet(n) > 9;
+    box(sx, y, sw, H, off ? .6 : .95, off ? BAD : INK);
+    for (let x = bend; x <= end; x++) if (!lost || Math.abs(x - (bend + end) / 2) > 2) dot(x, mid, .28, lost ? BAD : INK);
+    for (let v = Math.min(mid, cy); v <= Math.max(mid, cy); v++) dot(bend, v, .28);
+    /* a report just arrived from this server */
+    const f = (time - (pulses.get(n.name) ?? -1e9)) / 900;
+    if (f < 1) { moving = true; for (let k = 0; k < 4; k++) dot(Math.min(end, end - f * (end - bend) + k), mid, 1 - k * .22, RUN) }
+    /* containers, as wide as the memory they reserve */
+    let at = 0;
+    for (const a of data.attempts.filter(a => a.node === n.name && holds.includes(a.state))) {
+      const from = Math.round(at / n.mem * (sw - 3)), to = Math.max(from + 2, Math.round((at += a.spec.mem) / n.mem * (sw - 3)));
+      const age = calm ? 1 : Math.min(1, (time - born.get(a.id)) / 700); if (age < 1) moving = true;
+      const col = a.state === "unknown" || a.state === "superseded" ? BAD : a.state === "assigned" ? INK : RUN;
+      for (let x = from; x < to - 1 && x < sw - 4; x++) for (let v = 0; v < Math.ceil(5 * age); v++) dot(sx + 2 + x, y + 6 - v, age < 1 ? 1 : .7, col);
+    }
+    labels.push([n.name, sx - 2 - n.name.length * 1.2, y + 1.6, off ? BAD : INK]);
+  });
+  for (let i = 0; i < rows * cols; i++) {
+    const [a, c] = lit.get(i) || [.08, INK];
+    g.fillStyle = `rgba(${c},${a})`; g.beginPath(); g.arc((i % cols) * cell + 3.5, Math.floor(i / cols) * cell + 3.5, 1.9, 0, 7); g.fill();
+  }
+  g.font = '13px "JetBrains Mono", monospace'; g.textBaseline = "middle";
+  for (const [text, x, y, c] of labels) { const tw = g.measureText(text).width; g.fillStyle = "#111"; g.fillRect(x * cell - 3, y * cell - 6, tw + 6, 19); g.fillStyle = `rgb(${c})`; g.fillText(text, x * cell, y * cell + 4) }
+  if (moving) paint();
+}
+const paint = () => { if (!drawing) { drawing = true; requestAnimationFrame(draw) } };
+
+/* ---- keeping up to date ---- */
+async function refresh() {
+  if (!token) return;
+  if (busy) { again = true; return }
+  busy = true;
+  try {
+    const next = await api("/cluster"), time = performance.now();
+    for (const n of next.nodes) if (data && !calm && n.reachable && n.seen !== data.nodes.find(o => o.name === n.name)?.seen) pulses.set(n.name, time);
+    for (const a of next.attempts) if (!born.has(a.id)) born.set(a.id, data ? time : -1e9);
+    data = next; lastGood = new Date().toLocaleTimeString([], { hour12: false });
+    $("login").hidden = true; $("new").hidden = false;
+    for (const el of document.querySelectorAll(".live")) el.hidden = false;
+    $("app").classList.remove("stale"); say("live"); render(); paint();
+  } catch (e) {
+    if (e.status === 403) { token = ""; $("login").hidden = false; say("that token was refused", true) }
+    else { $("app").classList.toggle("stale", !!data); say(data ? `controller not answering, last seen ${lastGood}` : "controller not answering", true); if (!data) token = "" }
+  } finally { busy = false; if (again) { again = false; refresh() } }
+}
+let hold = 0;
+function say(text, bad) {
+  if (!bad && performance.now() < hold) return;
+  if ($("status").textContent !== text) $("status").textContent = text;
+  $("status").className = bad ? "r" : "";
+}
+async function act(button, work) {
+  button.disabled = true;
+  try { await work(); hold = 0 } catch (e) { say(e.message, true); hold = performance.now() + 6000 }
+  button.disabled = false; await refresh();
+}
+$("nodes").onclick = e => { const b = e.target.closest("[data-drain]"); if (b) act(b, () => api(`/nodes/${b.dataset.drain}/drain`, "PUT", { draining: b.dataset.to === "true" })) };
+$("work").onclick = e => {
+  const b = e.target.closest("[data-scale]"), w = b && data.workloads.find(w => w.name === b.dataset.scale);
+  if (w) act(b, () => api("/services/" + w.name, "PUT", { ...w.spec, replicas: +b.dataset.to }));
+};
+$("login").querySelector("form").onsubmit = e => { e.preventDefault(); token = $("token").value.trim(); $("token").value = ""; say("connecting"); refresh() };
+
+const form = $("deploy").querySelector("form"), f = form.elements;
+function shape() { const job = f.kind.value === "job"; $("copies").hidden = f.replicas.disabled = job; $("retry").hidden = !job; check() }
+function check() {
+  const old = data?.workloads.find(w => w.name === f.name.value), job = f.kind.value === "job";
+  $("note").textContent = !old ? "" : job || old.kind === "job" ? `The name ${old.name} is already used. Pick another.` : `${old.name} is already running. Deploying replaces its settings and copies.`;
+  return !old || (!job && old.kind === "service");
+}
+$("new").onclick = () => { shape(); $("deploy").showModal(); f.name.focus() };
+$("cancel").onclick = () => $("deploy").close();
+f.kind.onchange = shape; f.name.oninput = check;
+form.onsubmit = async e => {
+  e.preventDefault();
+  if (!check()) return;
+  /* split on spaces, keeping "quoted parts" whole */
+  const args = [...f.args.value.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(m => m[1] ?? m[2] ?? m[3]);
+  const spec = { image: f.image.value.trim(), args, mem: +f.mem.value, cpu: +f.cpu.value }, go = form.querySelector(".end .go");
+  go.disabled = true;
+  try {
+    if (f.kind.value === "job") await api("/jobs", "POST", { ...spec, retry_unknown: f.retry.checked }, f.name.value);
+    else await api("/services/" + f.name.value, "PUT", { ...spec, replicas: +f.replicas.value });
+    $("deploy").close(); f.name.value = ""; refresh();
+  } catch (err) { $("note").textContent = err.message }
+  go.disabled = false;
+};
+setInterval(() => { if (!document.hidden) refresh() }, 2000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh() });
+addEventListener("resize", paint); document.fonts.ready.then(paint);
+</script>
+</html>

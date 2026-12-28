@@ -17,6 +17,17 @@ rn reply(net.Conn c, str status, str kind, str body) <- void | error {
     c.write("HTTP/1.1 $status\r\nContent-Type: $kind\r\nContent-Length: ${len(body.bytes())}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$body".bytes(), 5s)?
 }
 
+## Everything the dashboard shows, read at one moment. Attempts are the ones
+## that still hold a place, plus how many times their slot was tried.
+rn cluster <- str {
+    nodes = "(select coalesce(jsonb_agg(to_jsonb(n) order by name),'[]') from node_status n)"
+    workloads = "(select coalesce(jsonb_agg(to_jsonb(w) order by name),'[]') from workloads w)"
+    tries = "(select count(*) from attempts b where b.workload=a.workload and b.slot=a.slot)"
+    attempts = "(select coalesce(jsonb_agg(to_jsonb(a) || jsonb_build_object('tries',$tries) order by id),'[]') from attempts a where current or state='superseded')"
+    events = "(select coalesce(jsonb_agg(to_jsonb(e) order by id desc),'[]') from (select * from events order by id desc limit 40) e)"
+    return "select jsonb_build_object('now',now(),'nodes',$nodes,'workloads',$workloads,'attempts',$attempts,'events',$events)"
+}
+
 rn dispatch(str method, []str path, str body, str token, str operator, str idem) <- str | error uses net {
     n = len(path)
     mut sql = ""
@@ -26,7 +37,9 @@ rn dispatch(str method, []str path, str body, str token, str operator, str idem)
         if token != operator {
             return error("unauthorized")
         }
-        if method == "GET" and n == 2 and path[1] == "nodes" {
+        if method == "GET" and n == 2 and path[1] == "cluster" {
+            sql = cluster()
+        } else if method == "GET" and n == 2 and path[1] == "nodes" {
             sql = "select coalesce(jsonb_agg(to_jsonb(n) order by name),'[]') from node_status n"
         } else if method == "GET" and n == 2 and path[1] == "workloads" {
             sql = "select coalesce(jsonb_agg(to_jsonb(w) order by name),'[]') from workloads w"
@@ -54,7 +67,7 @@ rn dispatch(str method, []str path, str body, str token, str operator, str idem)
     return result[0][0]
 }
 
-rn serve(net.Conn c, str operator, str page) <- void | error uses net {
+rn serve(net.Conn c, str operator, str page, str font) <- void | error uses net {
     match c.read_until("\r\n\r\n", 8192, 5s)? {
         none -> return
         []u8 raw -> {
@@ -65,6 +78,9 @@ rn serve(net.Conn c, str operator, str page) <- void | error uses net {
             }
             if parts[0] == "GET" and parts[1] == "/" {
                 return reply(c,"200 OK","text/html; charset=utf-8",page)
+            }
+            if parts[0] == "GET" and parts[1] == "/font.css" {
+                return reply(c,"200 OK","text/css; charset=utf-8",font)
             }
             mut size = 0
             mut token = ""
@@ -116,10 +132,10 @@ rn lower(str text) <- str {
     return result.text() catch -> ""
 }
 
-rn worker(net.Listener listener, str operator, str page) <- void | error uses net {
+rn worker(net.Listener listener, str operator, str page, str font) <- void | error uses net {
     for {
         c = listener.accept()?
-        serve(c,operator,page) catch (e) {
+        serve(c,operator,page,font) catch (e) {
             io.err("request: $e")
         }
         c.close()
@@ -147,16 +163,17 @@ rn main <- void | error uses net, net.listen, env, fs.read {
         return error("empty operator token")
     }
     page = fs.read("dashboard.html")?
+    font = fs.read("font.css")?
     db = pg.connect("database",5432,"postgres","scheduler")?
     pg.query(db,"insert into controller_epoch(started) values(now()) on conflict(singleton) do update set started=excluded.started")?
     db.close()
     listener = net.listen("0.0.0.0",8080)?
     spawn {
         schedule()
-        worker(listener,token,page)
-        worker(listener,token,page)
-        worker(listener,token,page)
-        worker(listener,token,page)
+        worker(listener,token,page,font)
+        worker(listener,token,page,font)
+        worker(listener,token,page,font)
+        worker(listener,token,page,font)
     } catch (e) {
         return e
     }

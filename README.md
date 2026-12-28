@@ -1,5 +1,7 @@
 # Routine scheduler
 
+Open `docs/how-it-works.html` for an interactive explanation.
+
 A Routine controller assigns containers to Routine agents. PostgreSQL stores desired workloads,
 attempts and events. The local cluster has three separate Docker engines; stopping an agent
 or disconnecting it does not stop its containers. The controller serves the dashboard at
@@ -21,7 +23,8 @@ docker compose up -d
 set -a; . ./.env; set +a
 ```
 
-The dashboard takes the operator token and keeps it in page memory. The API accepts the same
+The dashboard shows servers, workloads and events as they change, and can deploy, scale and drain.
+It takes the operator token and keeps it in page memory, so a reload asks again. The API accepts the same
 token as a bearer credential. For example, deploy two containers:
 
 ```sh
@@ -38,6 +41,7 @@ name. Resource reservations remain charged until superseded containers disappear
 | PUT | `/services/{name}` | Set service spec and replica count; zero scales to zero. |
 | POST | `/jobs` | Submit a job; `Idempotency-Key` is its unique workload name. Reusing the key for a different spec fails. |
 | PUT | `/nodes/{name}/drain` | Send `{"draining":true}` or `false`. Jobs finish; services move. |
+| GET | `/cluster` | Everything the dashboard shows: servers, workloads, live attempts and the last 40 events. |
 | GET | `/nodes`, `/workloads`, `/workloads/{name}`, `/workloads/{name}/events` | Inspect resources, placement, attempts, and history. |
 | POST | `/agents/{name}/report` | Node-specific token. Send a full inventory and receive desired attempts. |
 
