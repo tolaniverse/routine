@@ -6,6 +6,13 @@ import std.json
 import std.net
 import pg
 
+## The dashboard, read once at the start.
+type Files {
+    str page
+    str font
+    str machines
+}
+
 rn setting(str key) <- str | error uses env {
     match env.get(key) {
         str value -> return value
@@ -67,7 +74,7 @@ rn dispatch(str method, []str path, str body, str token, str operator, str idem)
     return result[0][0]
 }
 
-rn serve(net.Conn c, str operator, str page, str font) <- void | error uses net {
+rn serve(net.Conn c, str operator, Files files) <- void | error uses net {
     match c.read_until("\r\n\r\n", 8192, 5s)? {
         none -> return
         []u8 raw -> {
@@ -77,10 +84,13 @@ rn serve(net.Conn c, str operator, str page, str font) <- void | error uses net 
                 return reply(c,"400 Bad Request","text/plain","invalid request")
             }
             if parts[0] == "GET" and parts[1] == "/" {
-                return reply(c,"200 OK","text/html; charset=utf-8",page)
+                return reply(c,"200 OK","text/html; charset=utf-8",files.page)
             }
             if parts[0] == "GET" and parts[1] == "/font.css" {
-                return reply(c,"200 OK","text/css; charset=utf-8",font)
+                return reply(c,"200 OK","text/css; charset=utf-8",files.font)
+            }
+            if parts[0] == "GET" and parts[1] == "/machines.js" {
+                return reply(c,"200 OK","text/javascript; charset=utf-8",files.machines)
             }
             mut size = 0
             mut token = ""
@@ -132,10 +142,10 @@ rn lower(str text) <- str {
     return result.text() catch -> ""
 }
 
-rn worker(net.Listener listener, str operator, str page, str font) <- void | error uses net {
+rn worker(net.Listener listener, str operator, Files files) <- void | error uses net {
     for {
         c = listener.accept()?
-        serve(c,operator,page,font) catch (e) {
+        serve(c,operator,files) catch (e) {
             io.err("request: $e")
         }
         c.close()
@@ -162,18 +172,17 @@ rn main <- void | error uses net, net.listen, env, fs.read {
     if token == "" {
         return error("empty operator token")
     }
-    page = fs.read("dashboard.html")?
-    font = fs.read("font.css")?
+    files = Files(page:fs.read("dashboard.html")?,font:fs.read("font.css")?,machines:fs.read("machines.js")?)
     db = pg.connect("database",5432,"postgres","scheduler")?
     pg.query(db,"insert into controller_epoch(started) values(now()) on conflict(singleton) do update set started=excluded.started")?
     db.close()
     listener = net.listen("0.0.0.0",8080)?
     spawn {
         schedule()
-        worker(listener,token,page,font)
-        worker(listener,token,page,font)
-        worker(listener,token,page,font)
-        worker(listener,token,page,font)
+        worker(listener,token,files)
+        worker(listener,token,files)
+        worker(listener,token,files)
+        worker(listener,token,files)
     } catch (e) {
         return e
     }

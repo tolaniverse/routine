@@ -124,45 +124,13 @@ li b { color: var(--ink); font-weight: 500 }
   </ul>
 </section>
 </main>
+<script src="machines.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const RUN = "143,191,159", BAD = "224,143,124", INK = "237,237,237";
-
-/* A grid of dots. Draw in cells; anything not drawn stays a faint dot. */
-function dots(canvas, rows) {
-  const cell = 7, g = canvas.getContext("2d");
-  let cols = 0, lit;
-  return {
-    rows, get cols() { return cols },
-    begin() {
-      const w = canvas.clientWidth, r = devicePixelRatio || 1;
-      if (canvas.width !== Math.round(w * r)) { canvas.width = Math.round(w * r); canvas.height = rows * cell * r; canvas.style.height = rows * cell + "px" }
-      g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, rows * cell);
-      cols = Math.floor(w / cell); lit = new Map();
-    },
-    dot(x, y, a = 1, c = INK) { x = Math.round(x); y = Math.round(y); if (x >= 0 && y >= 0 && x < cols && y < rows) lit.set(y * cols + x, [a, c]) },
-    box(x, y, w, h, a, c) { for (let i = 0; i < w; i++) { this.dot(x + i, y, a, c); this.dot(x + i, y + h - 1, a, c) } for (let i = 0; i < h; i++) { this.dot(x, y + i, a, c); this.dot(x + w - 1, y + i, a, c) } },
-    fill(x, y, w, h, a, c) { for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.dot(x + i, y + j, a, c) },
-    end(labels = []) {
-      for (let i = 0; i < rows * cols; i++) {
-        const [a, c] = lit.get(i) || [.09, INK];
-        g.fillStyle = `rgba(${c},${a})`; g.beginPath();
-        g.arc((i % cols) * cell + 3.5, Math.floor(i / cols) * cell + 3.5, 1.9, 0, 7); g.fill();
-      }
-      g.font = '13px "JetBrains Mono", monospace'; g.textBaseline = "middle";
-      for (const [text, x, y, c = INK] of labels) {
-        const w = g.measureText(text).width;
-        g.fillStyle = "#0a0a0a"; g.fillRect(x * cell - 4, y * cell - 6, w + 8, 19);
-        g.fillStyle = `rgb(${c})`; g.fillText(text, x * cell, y * cell + 4);
-      }
-    }
-  };
-}
-
 /* ---- picking a server: the same rules as reconcile() in schema.sql ---- */
-const d1 = dots($("c1"), 17), names = ["a", "b", "c"];
-let drained, tasks, nextWeb, nextJob, glow = 0;
+const d1 = Machines($("c1")), names = ["a", "b", "c"];
+let drained, tasks, nextWeb, nextJob, uid = 0;
 const free = n => 256 - tasks.filter(t => t.on === n).reduce((s, t) => s + t.mem, 0);
 function place(t) {
   const open = names.filter(n => !drained[n] && free(n) >= t.mem);
@@ -188,11 +156,11 @@ function reconcile() {
 function add(kind) {
   if (tasks.filter(t => !t.on).length >= 3) { $("s1").innerHTML = '<span class="r">the servers are full.</span> reset to start again.'; return }
   const id = kind === "web" ? nextWeb++ : nextJob++;
-  tasks.push({ kind, id, name: `${kind} ${id}`, mem: kind === "web" ? 32 : 96, on: null });
+  tasks.push({ uid: ++uid, kind, id, name: `${kind} ${id}`, mem: kind === "web" ? 32 : 96, on: null });
   show(reconcile());
 }
 function show(said) {
-  $("s1").innerHTML = said.join("<br>"); glow = performance.now();
+  $("s1").innerHTML = said.join("<br>");
   names.forEach((n, i) => {
     const b = $("servers").children[i];
     b.setAttribute("aria-pressed", drained[n]);
@@ -201,21 +169,14 @@ function show(said) {
   draw1();
 }
 function draw1() {
-  const age = calm ? 1 : Math.min(1, (performance.now() - glow) / 700);
-  d1.begin();
-  const gap = 2, w = Math.floor((d1.cols - gap * 2) / 3), slot = k => Math.round(k * (w - 3) / 8);
-  names.forEach((n, i) => {
-    const x = Math.round(i * (d1.cols - w) / 2);
-    d1.box(x, 0, w, 17, drained[n] ? .5 : .95, drained[n] ? BAD : INK);
-    let at = 0;
-    for (const t of tasks.filter(t => t.on === n)) {
-      const k = t.mem / 32, h = t.fresh ? Math.ceil(13 * age) : 13;
-      d1.fill(x + 2 + slot(at), 15 - h, Math.max(1, slot(at + k) - slot(at) - 1), h, t.fresh ? 1 : .6, t.kind === "web" ? RUN : INK);
-      at += k;
-    }
+  d1.set({
+    on: true, waiting: tasks.filter(t => !t.on).length,
+    servers: names.map(n => ({
+      name: "server " + n, note: drained[n] ? "draining" : "", state: drained[n] ? "busy" : "ok",
+      /* a copy that moves is a new container */
+      blocks: tasks.filter(t => t.on === n).map(t => ({ id: t.uid * 3 + names.indexOf(n), size: t.mem / 256, kind: t.kind === "web" ? "run" : "job" }))
+    }))
   });
-  d1.end();
-  if (age < 1) requestAnimationFrame(draw1);
 }
 names.forEach(n => {
   const b = document.createElement("button");
@@ -229,7 +190,7 @@ names.forEach(n => {
 });
 function reset() {
   drained = { a: false, b: false, c: false }; tasks = []; nextWeb = nextJob = 1;
-  for (let i = 0; i < 2; i++) tasks.push({ kind: "web", id: nextWeb, name: `web ${nextWeb++}`, mem: 32, on: null });
+  for (let i = 0; i < 2; i++) tasks.push({ uid: ++uid, kind: "web", id: nextWeb, name: `web ${nextWeb++}`, mem: 32, on: null });
   show(reconcile());
 }
 $("addweb").onclick = () => add("web"); $("addjob").onclick = () => add("import"); $("reset").onclick = reset;
@@ -280,31 +241,20 @@ const modes = {
     has: n => n !== "c"
   }
 };
-const d2 = dots($("c2"), 35);
-let mode = "web replica", t = 0, playing = false, lastSay, lastRows, prev = 0;
+const d2 = Machines($("c2"));
+let mode = "web replica", t = 0, playing = false, lastSay, lastRows, prev = 0, before = 0;
 function draw2() {
-  const m = modes[mode], down = m.down && m.down(t), labels = [];
-  d2.begin();
-  const sw = Math.min(26, Math.floor(d2.cols * .34)), sx = d2.cols - sw, cw = Math.min(18, Math.floor(d2.cols * .26));
-  d2.box(0, 11, cw, 13, down ? .5 : .95, down ? BAD : INK);
-  if (!down) d2.fill(3, 14, cw - 6, 7, .28);
-  labels.push(["controller", 0, 8.4, down ? BAD : INK]);
-  names.forEach((n, i) => {
-    const y = i * 12, mid = y + 5, cut = m.cut(n, t), from = cw + 2, to = sx - 2, bend = from + 3, len = to - from;
-    d2.box(sx, y, sw, 11, cut && !down ? .55 : .95, cut && !down ? BAD : INK);
-    if (m.has(n, t)) { const b = calm ? .8 : .68 + .22 * Math.sin(t * 2 + i); d2.fill(sx + 3, y + 3, sw - 6, 5, b, RUN) }
-    for (let x = bend; x <= to; x++) if (!cut || Math.abs(x - (from + to) / 2) > 3) d2.dot(x, mid, .26, cut ? BAD : INK);
-    for (let yy = Math.min(mid, 17); yy <= Math.max(mid, 17); yy++) d2.dot(bend, yy, .26);
-    /* the report goes left, the reply comes back */
-    const p = ((t - i) % 5 + 5) % 5;
-    if (p < 1.6 && t >= i) {
-      const f = p < .8 ? 1 - p / .8 : (p - .8) / .8;
-      if (!cut) for (let k = 0; k < 3; k++) d2.dot(bend + f * (len - 3) + (p < .8 ? k : -k), mid, 1 - k * .3, p < .8 ? INK : RUN);
-      else if (p < .4) for (let k = 0; k < 3; k++) d2.dot(to - p / .4 * (len / 2 - 4) + k, mid, 1 - k * .3, BAD);
-    }
-    labels.push([n, sx - 3.4, y + 2, cut && !down ? BAD : INK]);
+  const m = modes[mode], down = !!(m.down && m.down(t));
+  d2.set({
+    on: !down, waiting: 0,
+    servers: names.map((n, i) => {
+      const lost = m.cut(n, t) && !down;
+      return { name: "server " + n, note: lost ? "cut off" : "", state: lost ? "lost" : "ok", blocks: m.has(n, t) ? [{ id: i + 1, size: .5, kind: "run" }] : [] };
+    })
   });
-  d2.end(labels);
+  /* each server reports every 5 s, one second apart */
+  if (playing) names.forEach((n, i) => { if (!m.cut(n, t) && Math.floor((t - i) / 5) > Math.floor((before - i) / 5) && t >= i) d2.pulse("server " + n) });
+  before = t;
   const say = at(t, m.say), rows = m.rows(t).map(x => `<tr>${x.map(c => `<td>${c}`).join("")}`).join("");
   if (say !== lastSay) $("s2").innerHTML = lastSay = say;
   if (rows !== lastRows) $("rows").innerHTML = lastRows = rows;
@@ -354,8 +304,6 @@ function pickCase(name) {
 for (const name in cases) { const b = document.createElement("button"); b.textContent = name; b.onclick = () => pickCase(name); $("cases").append(b) }
 
 reset(); pickCase("new work"); pick("web replica", false);
-document.fonts.ready.then(() => { draw1(); draw2() });
-addEventListener("resize", () => { draw1(); draw2() });
 if (!calm) new IntersectionObserver(([e], o) => { if (e.isIntersecting) { o.disconnect(); if (t === 0) setPlay(true) } }, { threshold: .6 }).observe($("c2"));
 </script>
 </html>

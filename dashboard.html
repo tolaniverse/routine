@@ -88,10 +88,9 @@ dialog h2 { font-size: 18px; color: var(--ink); font-weight: 500 }
     <div class="end"><button type="button" id="cancel">Cancel</button><button class="go">Deploy</button></div>
   </form>
 </dialog>
+<script src="/machines.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const RUN = "143,191,159", BAD = "224,143,124", INK = "237,237,237";
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 let token = "", data = null, busy = false, again = false, lastGood = "";
 
@@ -161,54 +160,22 @@ const row = (name, st, node, tries, last, hot) => `<tr class="${hot ? "hot" : ""
 const why = (w, yes) => yes ? `<tr><td colspan="5" class="why r">${w.reason ? `No ready server has ${w.spec.mem} MiB and ${w.spec.cpu / 1000} CPU free${w.spec.label ? ` with the label ${esc(w.spec.label)}` : ""}. It starts when one does.` : "Waiting for a server."}` : "";
 const child = (a, last) => row(`<span class="tree">${last ? "└── " : "├── "}</span>${a.current ? "copy " + a.slot : "old copy"}`, state(label[a.state] || a.state, colour[a.state] || "s"), esc(a.node), a.tries, "", colour[a.state] === "r");
 
-/* ---- the dot grid: controller on the left, a box per server on the right ---- */
-const cell = 7, shownServers = 6, pulses = new Map(), born = new Map();
-let drawing = false;
-function draw() {
-  drawing = false;
-  if (!data) return;
-  const canvas = $("map"), g = canvas.getContext("2d"), ratio = devicePixelRatio || 1, time = performance.now();
-  const nodes = data.nodes.slice(0, shownServers), H = 9, rows = Math.max(1, nodes.length) * (H + 1) - 1 + (nodes.length < 2 ? 4 : 0), w = canvas.clientWidth, cols = Math.floor(w / cell);
-  if (!w) return;
-  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(rows * cell * ratio)) { canvas.width = Math.round(w * ratio); canvas.height = Math.round(rows * cell * ratio); canvas.style.height = rows * cell + "px" }
-  g.setTransform(ratio, 0, 0, ratio, 0, 0); g.clearRect(0, 0, w, rows * cell);
-  const lit = new Map(), labels = [];
-  const dot = (x, y, a, c = INK) => { x = Math.round(x); y = Math.round(y); if (x >= 0 && y >= 0 && x < cols && y < rows) lit.set(y * cols + x, [a, c]) };
-  const box = (x, y, bw, h, a, c) => { for (let i = 0; i < bw; i++) { dot(x + i, y, a, c); dot(x + i, y + h - 1, a, c) } for (let i = 0; i < h; i++) { dot(x, y + i, a, c); dot(x + bw - 1, y + i, a, c) } };
-  let moving = false;
-  /* waiting work piles up at the left, a block for each */
-  const waiting = data.workloads.reduce((s, x) => s + missing(x), 0), cy = Math.floor(rows / 2), cw = Math.min(16, Math.floor(cols * .2));
-  box(0, cy - 5, cw, 11, .95);
-  for (let i = 0; i < Math.min(waiting, 12); i++) for (let k = 0; k < 4; k++) dot(2 + (i % 4) * 3 + k % 2, cy - 3 + Math.floor(i / 4) * 3 + (k >> 1), .95, BAD);
-  labels.push([waiting ? waiting + " waiting" : "controller", 0, cy - 7, waiting ? BAD : INK]);
-  const sw = Math.floor(cols * .44), sx = cols - sw, bend = cw + 3, end = sx - 2;
-  nodes.forEach((n, i) => {
-    const y = i * (H + 1), mid = y + 4, [, c] = nodeState(n), off = c === "r" || c === "d", lost = !n.reachable || quiet(n) > 9;
-    box(sx, y, sw, H, off ? .6 : .95, off ? BAD : INK);
-    for (let x = bend; x <= end; x++) if (!lost || Math.abs(x - (bend + end) / 2) > 2) dot(x, mid, .28, lost ? BAD : INK);
-    for (let v = Math.min(mid, cy); v <= Math.max(mid, cy); v++) dot(bend, v, .28);
-    /* a report just arrived from this server */
-    const f = (time - (pulses.get(n.name) ?? -1e9)) / 900;
-    if (f < 1) { moving = true; for (let k = 0; k < 4; k++) dot(Math.min(end, end - f * (end - bend) + k), mid, 1 - k * .22, RUN) }
-    /* containers, as wide as the memory they reserve */
-    let at = 0;
-    for (const a of data.attempts.filter(a => a.node === n.name && holds.includes(a.state))) {
-      const from = Math.round(at / n.mem * (sw - 3)), to = Math.max(from + 2, Math.round((at += a.spec.mem) / n.mem * (sw - 3)));
-      const age = calm ? 1 : Math.min(1, (time - born.get(a.id)) / 700); if (age < 1) moving = true;
-      const col = a.state === "unknown" || a.state === "superseded" ? BAD : a.state === "assigned" ? INK : RUN;
-      for (let x = from; x < to - 1 && x < sw - 4; x++) for (let v = 0; v < Math.ceil(5 * age); v++) dot(sx + 2 + x, y + 6 - v, age < 1 ? 1 : .7, col);
-    }
-    labels.push([n.name, sx - 2 - n.name.length * 1.2, y + 1.6, off ? BAD : INK]);
+/* ---- the machines (docs/machines.js) ---- */
+const scene = Machines($("map")), shownServers = 8;
+const kinds = { running: "run", assigned: "new", unknown: "bad", superseded: "bad" };
+function picture(on = true) {
+  scene.set({
+    on, waiting: data.workloads.reduce((s, w) => s + missing(w), 0),
+    servers: data.nodes.slice(0, shownServers).map(n => {
+      const [text, c] = nodeState(n);
+      return {
+        name: n.name, note: c === "g" ? `${used(n, "mem")} of ${n.mem} MiB` : text,
+        state: c === "g" ? "ok" : !n.reachable || quiet(n) > 9 ? "lost" : "busy",
+        blocks: data.attempts.filter(a => a.node === n.name && holds.includes(a.state)).map(a => ({ id: a.id, size: a.spec.mem / n.mem, kind: kinds[a.state] }))
+      };
+    })
   });
-  for (let i = 0; i < rows * cols; i++) {
-    const [a, c] = lit.get(i) || [.08, INK];
-    g.fillStyle = `rgba(${c},${a})`; g.beginPath(); g.arc((i % cols) * cell + 3.5, Math.floor(i / cols) * cell + 3.5, 1.9, 0, 7); g.fill();
-  }
-  g.font = '13px "JetBrains Mono", monospace'; g.textBaseline = "middle";
-  for (const [text, x, y, c] of labels) { const tw = g.measureText(text).width; g.fillStyle = "#111"; g.fillRect(x * cell - 3, y * cell - 6, tw + 6, 19); g.fillStyle = `rgb(${c})`; g.fillText(text, x * cell, y * cell + 4) }
-  if (moving) paint();
 }
-const paint = () => { if (!drawing) { drawing = true; requestAnimationFrame(draw) } };
 
 /* ---- keeping up to date ---- */
 async function refresh() {
@@ -216,16 +183,15 @@ async function refresh() {
   if (busy) { again = true; return }
   busy = true;
   try {
-    const next = await api("/cluster"), time = performance.now();
-    for (const n of next.nodes) if (data && !calm && n.reachable && n.seen !== data.nodes.find(o => o.name === n.name)?.seen) pulses.set(n.name, time);
-    for (const a of next.attempts) if (!born.has(a.id)) born.set(a.id, data ? time : -1e9);
+    const next = await api("/cluster"), before = data;
     data = next; lastGood = new Date().toLocaleTimeString([], { hour12: false });
     $("login").hidden = true; $("new").hidden = false;
     for (const el of document.querySelectorAll(".live")) el.hidden = false;
-    $("app").classList.remove("stale"); say("live"); render(); paint();
+    $("app").classList.remove("stale"); say("live"); render(); picture();
+    for (const n of next.nodes) if (before && n.reachable && n.seen !== before.nodes.find(o => o.name === n.name)?.seen) scene.pulse(n.name);
   } catch (e) {
     if (e.status === 403) { token = ""; $("login").hidden = false; say("that token was refused", true) }
-    else { $("app").classList.toggle("stale", !!data); say(data ? `controller not answering, last seen ${lastGood}` : "controller not answering", true); if (!data) token = "" }
+    else { $("app").classList.toggle("stale", !!data); say(data ? `controller not answering, last seen ${lastGood}` : "controller not answering", true); if (data) picture(false); else token = "" }
   } finally { busy = false; if (again) { again = false; refresh() } }
 }
 let hold = 0;
@@ -272,6 +238,5 @@ form.onsubmit = async e => {
 };
 setInterval(() => { if (!document.hidden) refresh() }, 2000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh() });
-addEventListener("resize", paint); document.fonts.ready.then(paint);
 </script>
 </html>
