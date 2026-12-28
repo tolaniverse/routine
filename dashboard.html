@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Routine scheduler</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#17191b;color:#f2f0e9}body{max-width:64rem;margin:3rem auto;padding:0 1rem}h1{font-size:2.5rem}h2{margin-top:2rem}small{color:#bbc2c0}button,input{font:inherit;padding:.45rem;background:#282c2e;color:inherit;border:1px solid #727874}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #484c4e}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary,button{cursor:pointer}
+</style>
+<main><h1>Routine scheduler</h1><form><label>Operator token <input type="password" required autocomplete="off"></label> <button>Connect</button></form>
+<p id="status" role="status">Disconnected</p><h2>Nodes</h2><table><thead><tr><th>Node<th>Status<th>CPU (m)<th>Memory (MiB)<tbody id="nodes"></table>
+<h2>Workloads</h2><section id="work"></section><pre id="detail"></pre></main>
+<script>
+let token='',busy=false;
+const el=id=>document.getElementById(id);
+async function get(path){const r=await fetch(path,{headers:{Authorization:'Bearer '+token}});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
+async function refresh(){if(!token||busy)return;busy=true;try{
+ const [nodes,work]=await Promise.all([get('/nodes'),get('/workloads')]);el('nodes').replaceChildren();el('work').replaceChildren();
+ for(const n of nodes){const tr=el('nodes').insertRow();for(const v of [n.name,!n.reachable?'Unreachable':n.draining?'Draining':'Ready',n.cpu,n.mem])tr.insertCell().textContent=v}
+ for(const w of work){const p=document.createElement('p'),b=document.createElement('button');b.textContent=w.name;b.onclick=async()=>{try{el('detail').textContent=JSON.stringify(await get('/workloads/'+w.name),null,2)}catch(e){el('status').textContent=e.message}};p.append(b,'  '+w.kind+' · '+w.replicas+' desired · '+(w.reason||w.spec.image));el('work').append(p)}
+ el('status').textContent='Updated '+new Date().toLocaleTimeString()
+}catch(e){el('status').textContent='Update failed: '+e.message}finally{busy=false}}
+document.querySelector('form').onsubmit=e=>{e.preventDefault();const i=document.querySelector('input');token=i.value;i.value='';refresh()};setInterval(refresh,5000)
+</script></html>

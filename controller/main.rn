@@ -1,0 +1,163 @@
+mod main
+import std.env
+import std.fs
+import std.io
+import std.json
+import std.net
+import pg
+
+rn setting(str key) <- str | error uses env {
+    match env.get(key) {
+        str value -> return value
+        none -> return error("missing $key")
+    }
+}
+
+rn reply(net.Conn c, str status, str kind, str body) <- void | error {
+    c.write("HTTP/1.1 $status\r\nContent-Type: $kind\r\nContent-Length: ${len(body.bytes())}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$body".bytes(), 5s)?
+}
+
+rn dispatch(str method, []str path, str body, str token, str operator, str idem) <- str | error uses net {
+    n = len(path)
+    mut sql = ""
+    if method == "POST" and n == 4 and path[1] == "agents" and path[3] == "report" {
+        sql = "select report(${pg.quote(path[2])},${pg.quote(token)},${pg.quote(body)}::jsonb)"
+    } else {
+        if token != operator {
+            return error("unauthorized")
+        }
+        if method == "GET" and n == 2 and path[1] == "nodes" {
+            sql = "select coalesce(jsonb_agg(to_jsonb(n) order by name),'[]') from node_status n"
+        } else if method == "GET" and n == 2 and path[1] == "workloads" {
+            sql = "select coalesce(jsonb_agg(to_jsonb(w) order by name),'[]') from workloads w"
+        } else if method == "GET" and n == 3 and path[1] == "workloads" {
+            sql = "select to_jsonb(w) || jsonb_build_object('attempts',(select coalesce(jsonb_agg(to_jsonb(a) order by id),'[]') from attempts a where a.workload=w.name)) from workloads w where name=${pg.quote(path[2])}"
+        } else if method == "GET" and n == 4 and path[1] == "workloads" and path[3] == "events" {
+            sql = "select coalesce(jsonb_agg(to_jsonb(e) order by id),'[]') from events e where workload=${pg.quote(path[2])}"
+        } else if method == "PUT" and n == 3 and path[1] == "services" {
+            sql = "select submit(${pg.quote(path[2])},'service',${pg.quote(body)}::jsonb)"
+        } else if method == "POST" and n == 2 and path[1] == "jobs" {
+            sql = "select submit(${pg.quote(idem)},'job',${pg.quote(body)}::jsonb)"
+        } else if method == "PUT" and n == 4 and path[1] == "nodes" and path[3] == "drain" {
+            sql = "update nodes set draining=(${pg.quote(body)}::jsonb->>'draining')::boolean where name=${pg.quote(path[2])} returning to_jsonb(draining)"
+        } else {
+            return error("not found")
+        }
+    }
+    db = pg.connect("database", 5432, "postgres", "scheduler")?
+    rows = pg.query(db, sql)
+    db.close()
+    result = rows?
+    if len(result) == 0 {
+        return error("not found")
+    }
+    return result[0][0]
+}
+
+rn serve(net.Conn c, str operator, str page) <- void | error uses net {
+    match c.read_until("\r\n\r\n", 8192, 5s)? {
+        none -> return
+        []u8 raw -> {
+            lines = raw.text()?.split("\r\n")
+            parts = lines[0].split(" ")
+            if len(parts) != 3 {
+                return reply(c,"400 Bad Request","text/plain","invalid request")
+            }
+            if parts[0] == "GET" and parts[1] == "/" {
+                return reply(c,"200 OK","text/html; charset=utf-8",page)
+            }
+            mut size = 0
+            mut token = ""
+            mut idem = ""
+            for line in lines {
+                pair = line.split(":")
+                if len(pair) == 2 {
+                    key = lower(pair[0])
+                    value = pair[1].trim()
+                    if key == "content-length" {
+                        size = i64(value)?
+                    } else if key == "authorization" and value.starts_with("Bearer ") {
+                        token = value[7..]
+                    } else if key == "idempotency-key" {
+                        idem = value
+                    }
+                }
+            }
+            if size < 0 or size > 262144 {
+                return reply(c,"413 Payload Too Large","text/plain","invalid size")
+            }
+            mut body = ""
+            if size > 0 {
+                body = c.read_exact(size,5s)?.text()?
+            }
+            data = dispatch(parts[0],parts[1].split("/"),body,token,operator,idem) catch (e) {
+                mut status = "400 Bad Request"
+                if "$e".contains("unauthorized") {
+                    status = "403 Forbidden"
+                } else if "$e" == "not found" {
+                    status = "404 Not Found"
+                }
+                return reply(c,status,"application/json",json.text("$e"))
+            }
+            return reply(c,"200 OK","application/json",data)
+        }
+    }
+}
+
+rn lower(str text) <- str {
+    mut []u8 result = []
+    for b in text.bytes() {
+        mut value = b
+        if b >= 'A' and b <= 'Z' {
+            value = u8(i64(b) + 32)
+        }
+        result = result.push(value)
+    }
+    return result.text() catch -> ""
+}
+
+rn worker(net.Listener listener, str operator, str page) <- void | error uses net {
+    for {
+        c = listener.accept()?
+        serve(c,operator,page) catch (e) {
+            io.err("request: $e")
+        }
+        c.close()
+    }
+}
+
+rn schedule <- void | error uses net {
+    for {
+        db = pg.connect("database",5432,"postgres","scheduler") catch (e) {
+            io.err("scheduler: $e")
+            sleep(5s)
+            continue
+        }
+        pg.query(db,"select reconcile()") catch (e) {
+            io.err("placement: $e")
+        }
+        db.close()
+        sleep(5s)
+    }
+}
+
+rn main <- void | error uses net, net.listen, env, fs.read {
+    token = setting("OPERATOR_TOKEN")?
+    if token == "" {
+        return error("empty operator token")
+    }
+    page = fs.read("dashboard.html")?
+    db = pg.connect("database",5432,"postgres","scheduler")?
+    pg.query(db,"insert into controller_epoch(started) values(now()) on conflict(singleton) do update set started=excluded.started")?
+    db.close()
+    listener = net.listen("0.0.0.0",8080)?
+    spawn {
+        schedule()
+        worker(listener,token,page)
+        worker(listener,token,page)
+        worker(listener,token,page)
+        worker(listener,token,page)
+    } catch (e) {
+        return e
+    }
+}

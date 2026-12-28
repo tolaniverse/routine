@@ -1,0 +1,13 @@
+# expect-output:
+# rejected anonymous operator and agent
+import std.io
+import std.net
+
+rn main <- void | error uses net("127.0.0.1:18080") {
+    nodes = net.request(net.Request(url:"http://127.0.0.1:18080/nodes",timeout:5s))?
+    report = net.request(net.Request(url:"http://127.0.0.1:18080/agents/a/report",method:"POST",body:"{}".bytes(),timeout:5s))?
+    if nodes.status != 403 or report.status != 403 {
+        return error("expected 403, received ${nodes.status} and ${report.status}")
+    }
+    io.out("rejected anonymous operator and agent")
+}
