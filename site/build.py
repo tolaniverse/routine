@@ -18,6 +18,15 @@ SITE = pathlib.Path(__file__).resolve().parent
 ROOT = SITE.parent
 DIST = SITE / "dist"
 REPO = "https://github.com/tolaniverse/routine"
+URL = "https://tolaniverse.github.io/routine/"
+# The link preview images: what each one says, and the docs pages that use it. All other pages use "preview".
+PREVIEWS = {
+    "preview": ("Routine: a systems language for jobs that crash at 3am", []),
+    "preview-crash": ("One worker is down. Nobody else noticed. A task tree with one crashed worker and four running tasks.",
+                      ["spawn", "supervision", "inboxes", "waiting"]),
+    "preview-access": ("Your photo backup doesn't need your SSH key. The compiler refuses to read ../.ssh/id_rsa.",
+                       ["capabilities", "packages", "std"]),
+}
 ROUTINE = sys.argv[1] if len(sys.argv) > 1 else "routine"
 
 
@@ -245,9 +254,9 @@ answer: 12
 
 - `rn` defines a routine. A program starts at `rn main`.
 - A variable can't change unless you mark it `mut`. An unused variable is an
-  error.
+  error, so nothing in here is "for later".
 - `double` can fail, so its type is `i8 | error`. Without the `catch`, this
-  program doesn't compile.
+  program doesn't compile. Even hello world has to have a plan.
 - `checked(...)` turns a number overflow into an error, and `?` returns that
   error to the caller. Without `checked`, an overflow crashes the routine.
 
@@ -294,6 +303,50 @@ GROUPS = [
     ]),
 ]
 PAGES = [(group, *page) for group, pages in GROUPS for page in pages]
+
+# What search results and link previews say about each page.
+DESCRIPTIONS = {
+    "install": "One cargo command and a C compiler, on macOS or Linux. Then a hello world, to prove it worked.",
+    "commands": "Run, build, check, format, test and document your code: every routine command, with examples.",
+    "hello": "Your first Routine program, including the error it makes you handle before it says hello.",
+    "examples": "Programs to run and take apart: parallel jobs, an HTTP server, a JSON API client, traceroute and more.",
+    "editors": "Errors as you type, hover, completion and formatting on save, for Neovim, VS Code and other LSP editors.",
+    "basics": "Comments, strings, names and the full list of keywords. It's a short list.",
+    "modules": "How to split a program into files, and choose what the rest of it gets to see.",
+    "packages": "Packages come from git, are locked by hash, and get no permissions unless you grant them.",
+    "routines": "Parameters, return values and types: how to write a routine, the one way to define code.",
+    "closures": "Small routines written in place, and what they copy from the code around them.",
+    "spawn": "Run lines in parallel and wait for all of them, or keep the first that succeeds and stop the rest.",
+    "supervision": "What happens after a crash: who restarts the task, how long it waits and when it gives up.",
+    "inboxes": "Queues between routines. A full inbox makes the sender wait, so a fast one can't bury a slow one.",
+    "waiting": "Wait for everything, for the first success, or for whichever message or timer is ready first.",
+    "types": "Numbers, lists, structs, unions, generics and interfaces. No null and no classes.",
+    "errors": "Errors are values: catch them or pass them up with ?. Ignoring one doesn't compile.",
+    "overflow": "Numbers that don't fit crash by default. Use checked for an error, or wrap if you meant it.",
+    "text-and-bits": "Bit operators, string methods, slices and parsing numbers from text.",
+    "loops": "How break and continue work, and comparing simple unions with ==.",
+    "decimals-and-maps": "f64 decimals that are always a finite number, never NaN, and maps from keys to values.",
+    "memory": "Each routine owns its memory, and all of it is freed when the routine ends. No garbage collector.",
+    "shared-data": "Routines can't write to the same memory. Here are the two ways to share data anyway.",
+    "capabilities": "A routine lists the files, hosts and commands it uses. Anything else is refused.",
+    "std": "Files, commands, time, lists and jobs: the standard library, and the permission each part needs.",
+    "std-net": "DNS, TCP, UDP, TLS, HTTP and ping, with a timeout on every wait.",
+    "std-json": "Read JSON into your own types and write it back. Errors name the exact field that's wrong.",
+    "fmt": "One way to lay out code, applied by one command. There's nothing left to argue about.",
+    "doc": "Turn ## comments into documentation, with what each routine can access and what it starts.",
+}
+
+
+def preview(name=""):
+    """The picture that chat apps and social sites show for a link. site/preview.html is the source."""
+    image = next((i for i, (_, names) in PREVIEWS.items() if name in names), "preview")
+    if not (SITE / "assets" / f"{image}.png").exists():
+        sys.exit(f"site: assets/{image}.png is missing; make it from site/preview.html")
+    alt = html.escape(PREVIEWS[image][0], quote=True)
+    return (f'<meta property="og:site_name" content="Routine">\n<meta property="og:image" content="{URL}assets/{image}.png">\n'
+            '<meta property="og:image:width" content="1200">\n<meta property="og:image:height" content="630">\n'
+            f'<meta property="og:image:alt" content="{alt}">\n<meta name="twitter:card" content="summary_large_image">')
+
 
 def braille(scene, cols, rows, label, caption):
     """A dot picture that site.js animates. The label is what screen readers get."""
@@ -392,7 +445,8 @@ def build_docs():
         page = fill("docs.html", {
             "title": html.escape(title), "group": group, "number": f"§{number}" if number else "", "side": side, "content": content,
             "toc": f'<div class="toc"><h2>On this page</h2>{toc}</div>' if len(heads) > 1 else "", "near": near, "edit": html.escape(edit),
-            "version": VERSION, "repo": REPO, "description": html.escape(f"{title}: Routine language documentation"),
+            "version": VERSION, "repo": REPO, "description": html.escape(DESCRIPTIONS[name]),
+            "name": name, "site": URL, "preview": preview(name),
         })
         (DIST / "docs" / f"{name}.html").write_text(page, encoding="utf-8")
         # Search: one entry per page and per heading.
@@ -437,7 +491,7 @@ def build_home():
     backup = paint(shown).replace(html.escape(f'"{good}"'), '"<span data-path>' + good + '</span>"', 1)
     assert "data-path" in backup
     page = fill("index.html", {
-        "version": VERSION, "rust": RUST, "repo": REPO, "hello": numbered(snippets["hello"]), "backup": backup,
+        "version": VERSION, "site": URL, "preview": preview(), "rust": RUST, "repo": REPO, "hello": numbered(snippets["hello"]), "backup": backup,
         "pages": paint(snippets["pages"].rstrip()),
         "denied": html.escape(why, quote=True), "good": good, "bad": bad,
     })

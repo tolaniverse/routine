@@ -1,0 +1,60 @@
+<!doctype html>
+<!-- The source of the link preview images. To remake one, take a screenshot of its section and save it as assets/<the section's id>.png. This page isn't published. -->
+<meta charset="utf-8">
+<title>Preview images</title>
+<style>
+@font-face{font-family:"Bricolage Grotesque";src:url(assets/fonts/bricolage-grotesque.woff2);font-weight:400 800}
+@font-face{font-family:"JetBrains Mono";src:url(assets/fonts/jetbrains-mono.woff2);font-weight:400 700}
+*{box-sizing:border-box;margin:0}
+body{color:#ededed;font-family:"Bricolage Grotesque";-webkit-font-smoothing:antialiased}
+section{width:1200px;height:630px;overflow:hidden;background:#0a0a0a;padding:56px 72px;display:flex;flex-direction:column;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:18px;font-size:42px;font-weight:600;letter-spacing:-.03em}.brand svg{width:50px;height:50px}
+h1{font-size:96px;font-weight:600;letter-spacing:-.04em;line-height:1}
+canvas{display:block}
+.box{font-family:"JetBrains Mono";border:2px solid #333;border-radius:16px;background:#101010;overflow:hidden}
+.bad{color:#e3907f}.box .bad.row{background:rgba(227,144,127,.12)}
+#preview-crash h1{font-size:74px}#preview-crash .half{display:grid;grid-template-columns:1fr 540px;gap:56px;align-items:center}#preview-crash p{font-size:34px;color:#b4b4b4}
+#preview-crash .box{font-size:28px;line-height:2;padding:22px 0}#preview-crash .row{display:flex;justify-content:space-between;padding:0 30px;white-space:pre}.ok{color:#8fbf9a}
+#preview-access h1{font-size:78px}#preview-access .box{font-size:24px;line-height:1.65;color:#b4b4b4}#preview-access .row{padding:12px 30px}#preview-access .row+.row{border-top:2px solid #333}#preview-access i{font-style:normal;color:#828282;margin-right:28px}
+</style>
+<section id="preview">
+<div class="brand"><svg viewBox="0 0 32 32"><g fill="currentColor"><rect x="12" y="2" width="8" height="8" rx="1.5"/><rect x="1" y="20" width="8" height="8" rx="1.5"/><rect x="12" y="20" width="8" height="8" rx="1.5"/></g><path d="M16 10v5M5 15h22M5 15v5M16 15v5M27 15v5" stroke="currentColor" stroke-width="2" fill="none"/><rect x="24" y="21" width="6" height="6" rx="1" fill="none" stroke="#e3907f" stroke-width="2"/></svg>routine</div>
+<h1>A systems language<br>for jobs that crash at 3am</h1>
+<canvas width="1056" height="168"></canvas>
+</section>
+<section id="preview-crash">
+<div class="brand"><svg viewBox="0 0 32 32"><g fill="currentColor"><rect x="12" y="2" width="8" height="8" rx="1.5"/><rect x="1" y="20" width="8" height="8" rx="1.5"/><rect x="12" y="20" width="8" height="8" rx="1.5"/></g><path d="M16 10v5M5 15h22M5 15v5M16 15v5M27 15v5" stroke="currentColor" stroke-width="2" fill="none"/><rect x="24" y="21" width="6" height="6" rx="1" fill="none" stroke="#e3907f" stroke-width="2"/></svg>routine</div>
+<div class="half"><h1>One worker is down. Nobody else noticed.</h1><div class="box">
+<div class="row"><span>main</span><span class=ok>running</span></div>
+<div class="row"><span>├── pool</span><span class=ok>running</span></div>
+<div class="row bad"><span>│   ├── worker</span><span>crashed</span></div>
+<div class="row"><span>│   └── worker</span><span class=ok>running</span></div>
+<div class="row"><span>└── ticker</span><span class=ok>running</span></div>
+</div></div>
+<p>Routine, a systems language for background jobs</p>
+</section>
+<section id="preview-access">
+<div class="brand"><svg viewBox="0 0 32 32"><g fill="currentColor"><rect x="12" y="2" width="8" height="8" rx="1.5"/><rect x="1" y="20" width="8" height="8" rx="1.5"/><rect x="12" y="20" width="8" height="8" rx="1.5"/></g><path d="M16 10v5M5 15h22M5 15v5M16 15v5M27 15v5" stroke="currentColor" stroke-width="2" fill="none"/><rect x="24" y="21" width="6" height="6" rx="1" fill="none" stroke="#e3907f" stroke-width="2"/></svg>routine</div>
+<h1>Your photo backup doesn't need your SSH key</h1>
+<div class="box"><div class="row"><i>6</i>img = fs.read(<span class="bad">"../.ssh/id_rsa"</span>)?</div><div class="row bad">error: line 6: `fs.read` needs `fs.read("../.ssh/id_rsa")`, which `backup` doesn't have; add it to `uses`</div></div>
+</section>
+<script>
+// Three tasks as rows of dots. The middle one crashes, then starts again.
+const g = document.querySelector("canvas").getContext("2d"), P = 12, W = 88;
+const [OK, BAD, ON, OFF] = ["#8fbf9a", "#e3907f", "#ededed", "#262626"];
+const dot = (x, y, color, a = 1) => {
+  g.globalAlpha = a;
+  g.fillStyle = color;
+  g.beginPath();
+  g.arc(x * P + 6, y * P + 6, 4, 0, 7);
+  g.fill();
+};
+const drop = (x) => (x > 24 && x < 38 ? Math.min(3, Math.round(((x - 24) / 28) * (2 + ((x * 7) % 5)))) : 0);
+for (let x = 0; x < W; x++)
+  for (const d of [0, 1]) {
+    dot(x, d, OK);
+    dot(x, 12 + d, OK);
+    dot(x, 6 + d, x >= 44 ? ON : x < 38 && !drop(x) ? BAD : OFF);
+  }
+for (let x = 0; x < 38; x++) if (drop(x)) for (const d of [2, 3]) dot(x, 5 + d + drop(x) - 1, BAD, 1 - (x - 24) / 22);
+</script>
