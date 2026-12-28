@@ -377,7 +377,7 @@ if (input) {
           const at = Math.max(0, e.x.toLowerCase().indexOf(words[0]) - 30);
           return `<li><a href="${esc(e.u)}"><b>${mark(e.t)}</b> <small>${esc(e.g)} · ${at ? "..." : ""}${mark(e.x.slice(at, at + 110))}</small></a></li>`;
         }).join("")
-      : "<li><p>Nothing found.</p></li>";
+      : "<li><p>Nothing found. Try fewer letters.</p></li>";
   };
   input.addEventListener("input", find);
   input.addEventListener("focus", () => {
