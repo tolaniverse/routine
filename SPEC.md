@@ -880,7 +880,7 @@ rn resize_images([]str paths) <- void | error
 }
 
 rn fetch(str host) <- str | error uses net("*.example.com:443") {
-    return net.get(host, 443, "/")
+    return net.fetch("https://$host/")
 }
 ```
 
