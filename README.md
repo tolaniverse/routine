@@ -231,6 +231,7 @@ routine run examples/uptime/main.rn             # checks several sites, in three
 several servers and replaces them when a server goes quiet.
 [examples/tinyurl](examples/tinyurl/REPORT.md) is a link shortener on Postgres,
 with load test results.
+[examples/1brc](examples/1brc) is the one billion row challenge.
 
 ## Status
 
@@ -266,6 +267,7 @@ what works; [tests/README.md](tests/README.md) explains the tests.
 | 25 | Packages: `routine init`, `add`, `remove`, `update`, `fetch`; routine.lock; grants | Done (10 tests, and 7 for fetching) |
 | 26 | A waiting subroutine gives up its thread; idle threads take work from busy ones | Done (7 tests) |
 | 27 | `start`: run a routine as a subroutine and go on | Done (8 tests) |
+| 28 | `fs.size` and `fs.read_at`: read part of a file | Done (4 tests) |
 
 ## Working on the compiler
 

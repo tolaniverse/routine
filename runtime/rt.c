@@ -1567,6 +1567,61 @@ int rt_fs_read(rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, rt_
     return 0;
 }
 
+/* Open a file whose size means something: not a folder, a pipe or a device. */
+static int open_sized(const char *real, const char *shown, int64_t *size, rt_error *err) {
+    /* NONBLOCK so that a named pipe doesn't wait for a writer; files ignore it. */
+    int fd = open(real, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) != 0) {
+        *err = error_text("cannot read %s: %s", shown, strerror(errno));
+    } else if (!S_ISREG(st.st_mode)) {
+        *err = error_text("cannot read %s: %s", shown, "not a regular file");
+    } else {
+        *size = (int64_t)st.st_size;
+        return fd;
+    }
+    if (fd >= 0) close(fd);
+    return -1;
+}
+
+int rt_fs_size(rt_str path, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line) {
+    const char *real;
+    char *p = checked_path(path, RT_CAP_FS_READ, 0, caps, line, &real);
+    int fd = open_sized(real, p, out, err);
+    if (fd >= 0) close(fd);
+    free(p);
+    return fd < 0;
+}
+
+int rt_fs_read_at(rt_str path, int64_t start, int64_t size, rt_bytes *out, rt_error *err, const rt_caps *caps, rt_at line) {
+    if (start < 0 || size < 0) rt_crash("read_at needs a start and a size of 0 or more", line);
+    const char *real;
+    char *p = checked_path(path, RT_CAP_FS_READ, 0, caps, line, &real);
+    int64_t total = 0, len = 0;
+    int fd = open_sized(real, p, &total, err);
+    if (fd < 0) {
+        free(p);
+        return 1;
+    }
+    int64_t want = start >= total ? 0 : total - start < size ? total - start : size;
+    uint8_t *buf = rt_alloc(want);
+    int failed = 0;
+    while (len < want) {
+        /* macOS refuses to read more than 2 GB at once. */
+        size_t n = (size_t)(want - len < (1 << 30) ? want - len : (1 << 30));
+        ssize_t got = pread(fd, buf + len, n, (off_t)(start + len));
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) *err = error_text("cannot read %s: %s", p, strerror(errno));
+        failed = got < 0;
+        if (got <= 0) break; /* 0: the file got shorter meanwhile */
+        len += got;
+    }
+    close(fd);
+    free(p);
+    *out = (rt_bytes){buf, len};
+    return failed;
+}
+
 int rt_fs_write(rt_str path, rt_str data, rt_error *err, const rt_caps *caps, rt_at line) {
     const char *real;
     char *p = checked_path(path, RT_CAP_FS_WRITE, 0, caps, line, &real);

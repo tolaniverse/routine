@@ -1,0 +1,63 @@
+# expect-output:
+# 11 bytes
+# hello
+# world
+# 1 left, then 0, then 0
+# 11
+# not valid UTF-8 at byte 0
+# hello world
+# error: cannot read build/tests/m28_none.txt: No such file or directory
+# error: cannot read build/tests/m28_none.txt: No such file or directory
+# error: cannot read tests/m28: not a regular file
+# error: cannot read tests/m28: not a regular file
+# empty: 0 0
+mod main
+
+import std.io
+import std.fs
+
+rn part(str path, i64 start, i64 size) <- str | error uses fs.read {
+    return fs.read_at(path, start, size)?.text()
+}
+
+rn length(str path, i64 start, i64 size) <- i64 | error uses fs.read {
+    return len(fs.read_at(path, start, size)?)
+}
+
+rn size_text(str path) <- str | error uses fs.read {
+    return "${fs.size(path)?}"
+}
+
+rn main <- void | error {
+    p = "build/tests/m28_parts.txt"
+    fs.write(p, "hello world")?
+    io.out("${fs.size(p)?} bytes")
+    io.out(part(p, 0, 5)?)
+    io.out(part(p, 6, 5)?)
+    io.out("${length(p, 10, 5)?} left, then ${length(p, 11, 5)?}, then ${length(p, 5_000_000_000, 5)?}")
+    # asking for more than there is takes no more memory than the file
+    io.out("${length(p, 0, 9_000_000_000_000_000_000)?}")
+
+    # a part can begin inside a character
+    e = "build/tests/m28_accent.txt"
+    fs.write(e, "é")?
+    io.out(part(e, 1, 1) catch (why) -> "$why")
+
+    # subroutines can each read their own part
+    spawn {
+        a = part(p, 0, 6)
+        b = part(p, 6, 100)
+    } catch (why) {
+        return why
+    }
+    io.out("$a$b")
+
+    gone = "build/tests/m28_none.txt"
+    io.out(part(gone, 0, 1) catch (why) -> "error: $why")
+    io.out(size_text(gone) catch (why) -> "error: $why")
+    io.out(part("tests/m28", 0, 1) catch (why) -> "error: $why")
+    io.out(size_text("tests/m28") catch (why) -> "error: $why")
+
+    fs.write(p, "")?
+    io.out("empty: ${fs.size(p)?} ${length(p, 0, 10)?}")
+}

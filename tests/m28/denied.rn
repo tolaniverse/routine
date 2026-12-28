@@ -1,0 +1,12 @@
+# expect-crash: capability denied: fs.read
+mod main
+
+import std.fs
+
+rn part(str p) <- []u8 | error uses fs.read("build/tests/photos") {
+    return fs.read_at(p, 0, 10)
+}
+
+rn main <- void | error {
+    part("build/tests/photos/../../../Cargo.toml")?
+}

@@ -964,6 +964,8 @@ host, command or variable.
 | `std.io` | `out(str)`, `err(str)` | none |
 | | `in() <- str \| none` (one line from stdin) | none |
 | `std.fs` | `read(str path) <- str \| error` | `fs.read` |
+| | `size(str path) <- i64 \| error` (in bytes) | `fs.read` |
+| | `read_at(str path, i64 start, i64 size) <- []u8 \| error` | `fs.read` |
 | | `write(str path, str data) <- void \| error` | `fs.write` |
 | | `exists(str path) <- bool` | `fs.read` |
 | | `list(str dir) <- []str \| error` (sorted names) | `fs.read` |
@@ -977,6 +979,13 @@ host, command or variable.
 | `std.list` | helpers for lists, below | whatever the routines given need |
 | `std.jobs` | running work, below | whatever the routines given need |
 
+- `fs.read_at` reads part of a file, so a file can be larger than memory, and
+  subroutines can each read their own part. It gives up to `size` bytes from
+  byte `start`: fewer when the file ends first, none from the end on. A
+  negative `start` or `size` crashes. It gives bytes because a part can begin
+  or end inside a character; `.text()` turns bytes into text without copying.
+- `fs.size` and `fs.read_at` are for ordinary files. A folder, a pipe or a
+  device is an error.
 - `io.in()` waits for a line and gives it without its line end. `none` means the
   input has ended. Routines that read at the same time each get whole lines.
 

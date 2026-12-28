@@ -285,6 +285,8 @@ typedef struct {
 /* Standard library. Functions returning int give 1 on error (filling *err).
  * A use outside the capabilities crashes with `capability denied`. */
 int rt_fs_read(rt_str path, rt_str *out, rt_error *err, const rt_caps *caps, rt_at line);
+int rt_fs_size(rt_str path, int64_t *out, rt_error *err, const rt_caps *caps, rt_at line);
+/* rt_fs_read_at is with the other routines on rt_bytes, below. */
 int rt_fs_write(rt_str path, rt_str data, rt_error *err, const rt_caps *caps, rt_at line);
 int rt_fs_remove(rt_str path, rt_error *err, const rt_caps *caps, rt_at line);
 bool rt_fs_exists(rt_str path, const rt_caps *caps, rt_at line);
@@ -398,6 +400,7 @@ int rt_udp_broadcast(int64_t id, bool on, rt_error *err, rt_at line);
 /* Copying a value that holds a socket moves ownership with it. */
 int64_t rt_sock_adopt(int64_t id);
 
+int rt_fs_read_at(rt_str path, int64_t start, int64_t size, rt_bytes *out, rt_error *err, const rt_caps *caps, rt_at line);
 int rt_str_bytes(rt_str s, rt_bytes *out, rt_error *err, rt_at line);
 int rt_bytes_text(rt_bytes b, rt_str *out, rt_error *err, rt_at line);
 int rt_bytes_hex(rt_bytes b, rt_str *out, rt_error *err, rt_at line);

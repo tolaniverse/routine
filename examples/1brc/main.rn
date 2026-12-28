@@ -1,0 +1,158 @@
+mod main
+
+import std.io
+import std.fs
+import std.env
+import std.jobs
+import std.list
+
+## The one billion row challenge: read lines like `Oslo;-3.4` and print the
+## lowest, mean and highest temperature of every station.
+##
+##   routine run examples/1brc/main.rn measurements.txt
+##
+## Workers take numbered parts of the file from an inbox. A line belongs to the
+## part it begins in. Temperatures are whole numbers of tenths.
+
+type Stats {
+    i64 low
+    i64 high
+    i64 sum
+    i64 count
+}
+
+rn part_size <- i64 {
+    return 4 * 1024 * 1024
+}
+
+## Longer than any line: a name has at most 100 bytes.
+rn longest_line <- i64 {
+    return 128
+}
+
+rn join(Stats a, Stats b) <- Stats {
+    mut low = a.low
+    if b.low < low {
+        low = b.low
+    }
+    mut high = a.high
+    if b.high > high {
+        high = b.high
+    }
+    return Stats(low: low, high: high, sum: a.sum + b.sum, count: a.count + b.count)
+}
+
+rn add(map[str, Stats] seen, str name, Stats s) <- map[str, Stats] {
+    match seen.get(name) {
+        Stats before -> return seen.set(name, join(before, s))
+        none         -> return seen.set(name, s)
+    }
+}
+
+## Adds the lines that begin in one part of the file to `before`.
+rn measure(str path, i64 part, map[str, Stats] before) <- map[str, Stats] | error uses fs.read {
+    mut seen = before
+    mut line = 0
+    mut from = part * part_size()
+    mut end = part_size()
+    if part > 0 {
+        # One byte more, to see whether a line begins exactly here.
+        from = from - 1
+        end = end + 1
+    }
+    data = fs.read_at(path, from, end + longest_line())?
+    if part > 0 {
+        line = len(data)
+        for i in 0..len(data) {
+            if data[i] == '\n' {
+                line = i + 1
+                break
+            }
+        }
+    }
+    mut semi = 0
+    mut value = 0
+    mut below = false
+    for i in line..len(data) {
+        b = data[i]
+        if b == ';' {
+            semi = i
+            value = 0
+            below = false
+        } else if b == '\n' {
+            if below {
+                value = 0 - value
+            }
+            name = data[line..semi].text()?
+            seen = add(seen, name, Stats(low: value, high: value, sum: value, count: 1))
+            line = i + 1
+            semi = 0
+            if line >= end {
+                break
+            }
+        } else if semi > 0 {
+            if b == '-' {
+                below = true
+            } else if b != '.' {
+                value = value * 10 + i64(b - '0')
+            }
+        }
+    }
+    return seen
+}
+
+rn worker(str path, inbox[i64] parts) <- map[str, Stats] | error uses fs.read {
+    mut seen = map[str, Stats]()
+    for part in parts {
+        seen = measure(path, part, seen)?
+    }
+    return seen
+}
+
+## The mean in tenths, with halves rounded up.
+rn mean(Stats s) <- i64 {
+    top = 2 * s.sum + s.count
+    below = 2 * s.count
+    if top < 0 and top % below != 0 {
+        return top / below - 1
+    }
+    return top / below
+}
+
+## Tenths as text: -34 is `-3.4`.
+rn degrees(i64 tenths) <- str {
+    if tenths < 0 {
+        return "-${degrees(0 - tenths)}"
+    }
+    return "${tenths / 10}.${tenths % 10}"
+}
+
+rn main <- void | error {
+    args = env.args()
+    if len(args) != 1 {
+        return error("which file? routine run examples/1brc/main.rn measurements.txt")
+    }
+    path = args[0]
+    count = (fs.size(path)? + part_size() - 1) / part_size()
+    parts = inbox[i64](size: count + 1)
+    for part in 0..count {
+        parts.send(part)
+    }
+    parts.close()
+
+    found = jobs.try_par_map([1, 2, 3, 4, 5, 6, 7, 8], rn(i64 n) -> worker(path, parts))?
+    mut all = map[str, Stats]()
+    for one in found {
+        for name, s in one {
+            all = add(all, name, s)
+        }
+    }
+    mut []str lines = []
+    for name in list.sort_by_text(all.keys(), rn(str k) -> k) {
+        match all.get(name) {
+            Stats s -> lines = lines.push("$name=${degrees(s.low)}/${degrees(mean(s))}/${degrees(s.high)}")
+            none    -> continue
+        }
+    }
+    io.out("{${list.join(lines, ", ")}}")
+}

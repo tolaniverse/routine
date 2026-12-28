@@ -47,6 +47,8 @@ const STD: &[(&str, &str, &str, &str)] = &[
     ("io", "err", "io.err(str)", "Prints a line to stderr."),
     ("io", "in", "io.in() <- str | none", "Reads a line from stdin; `none` at the end."),
     ("fs", "read", "fs.read(str path) <- str | error", "Needs `fs.read`."),
+    ("fs", "size", "fs.size(str path) <- i64 | error", "The file's size in bytes. Needs `fs.read`."),
+    ("fs", "read_at", "fs.read_at(str path, i64 start, i64 size) <- []u8 | error", "Up to `size` bytes from byte `start`; fewer at the end of the file. Needs `fs.read`."),
     ("fs", "write", "fs.write(str path, str data) <- void | error", "Needs `fs.write`."),
     ("fs", "exists", "fs.exists(str path) <- bool", "Needs `fs.read`."),
     ("fs", "list", "fs.list(str dir) <- []str | error", "File names, sorted. Needs `fs.read`."),

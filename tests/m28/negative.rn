@@ -1,0 +1,8 @@
+# expect-crash: read_at needs a start and a size of 0 or more
+mod main
+
+import std.fs
+
+rn main <- void | error {
+    fs.read_at("Cargo.toml", 0 - 1, 5)?
+}

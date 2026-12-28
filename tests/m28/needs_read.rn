@@ -1,0 +1,18 @@
+mod main
+
+import std.fs
+
+rn pure(str p) <- i64 | error {
+    return fs.size(p)  # error: fs.read
+}
+
+rn writer(str p) <- []u8 | error uses fs.write {
+    return fs.read_at(p, 0, 1)  # error: fs.read
+}
+
+rn narrow <- []u8 | error uses fs.read("docs") {
+    return fs.read_at("Cargo.toml", 0, 1)  # error: fs.read
+}
+
+rn main {
+}

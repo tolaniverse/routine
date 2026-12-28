@@ -3031,6 +3031,12 @@ impl Checker {
         let (f, params, ret): (StdFn, Vec<Type>, Type) = match (m, name) {
             ("io", "in") => (StdFn::Rt { name: "rt_io_in", caps: false }, vec![], Type::maybe(Type::Str, false, true)),
             ("fs", "read") => (StdFn::FsRead, vec![Type::Str], Type::maybe(Type::Str, true, false)),
+            ("fs", "size") => (StdFn::Rt { name: "rt_fs_size", caps: true }, vec![Type::Str], Type::maybe(Type::I64, true, false)),
+            ("fs", "read_at") => (
+                StdFn::Rt { name: "rt_fs_read_at", caps: true },
+                vec![Type::Str, Type::I64, Type::I64],
+                Type::maybe(netlib::bytes(), true, false),
+            ),
             ("fs", "write") => (StdFn::FsWrite, vec![Type::Str, Type::Str], Type::maybe(Type::Void, true, false)),
             ("fs", "exists") => (StdFn::FsExists, vec![Type::Str], Type::Bool),
             ("fs", "list") => (StdFn::FsList, vec![Type::Str], Type::maybe(Type::List(Box::new(Type::Str)), true, false)),
@@ -3058,6 +3064,7 @@ impl Checker {
             StdFn::NetGet | StdFn::NetFetch => Some(CapKind::Net),
             StdFn::ProcRun => Some(CapKind::Proc),
             StdFn::EnvGet => Some(CapKind::Env),
+            StdFn::Rt { .. } if m == "fs" => Some(CapKind::FsRead),
             StdFn::EnvArgs | StdFn::Rt { .. } => None,
         };
         if let Some(kind) = kind {
