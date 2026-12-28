@@ -38,7 +38,17 @@ jobs:
         run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
 
       - name: Formatting
-        run: cargo run -q -- fmt --check examples src/std site/snippets
+        run: cargo run -q -- fmt --check examples bench src/std site/snippets
+
+      - name: Every example and benchmark compiles
+        run: |
+          failed=0
+          for f in $(git ls-files 'examples/*.rn' 'bench/*.rn' | xargs grep -l '^rn main'); do
+            ./target/debug/routine check "$f" || { echo "failed: $f"; failed=1; }
+          done
+          # Both servers use the same Postgres client; change the two copies together.
+          cmp examples/tinyurl/pg.rn examples/scheduler/controller/pg.rn
+          exit $failed
 
       - name: Website builds
         run: python3 site/build.py "$PWD/target/debug/routine"
