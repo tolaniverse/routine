@@ -7,3 +7,4 @@ node_modules
 *.vsix
 editors/vscode/package-lock.json
 /site/dist
+__pycache__/

@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import sys
 
+import navbox
+
 SITE = pathlib.Path(__file__).resolve().parent
 ROOT = SITE.parent
 DIST = SITE / "dist"
@@ -527,6 +529,8 @@ if __name__ == "__main__":
         shutil.rmtree(DIST)
     (DIST / "docs").mkdir(parents=True)
     shutil.copytree(SITE / "assets", DIST / "assets")
+    with open(DIST / "assets/style.css", "a", encoding="utf-8") as f:
+        f.write(navbox.css())
     build_docs()
     build_home()
     check_links()
