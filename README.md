@@ -43,8 +43,9 @@ the whole language.
 cargo install routine-lang
 ```
 
-You need Rust and a C compiler (`cc`): `xcode-select --install` on macOS,
-`apt install gcc libc6-dev` on Debian and Ubuntu. Works on macOS and Linux. Then:
+You need Rust 1.88 or newer and a C compiler (`cc`): `xcode-select --install` on
+macOS, `apt install gcc libc6-dev` on Debian and Ubuntu. Works on macOS and
+Linux. Then:
 
 ```
 cat > hello.rn <<'END'
@@ -107,8 +108,9 @@ $ routine check greet.rn
 error: line 2: `x` is never used
 ```
 
-It prints nothing and exits with 0 if there are no errors. It also works on a
-file that belongs to a module and has no `rn main`.
+If there are no errors, it prints nothing and exits with 0. That's as close to
+praise as it gets. It also works on a file that belongs to a module and has no
+`rn main`.
 
 ### `routine fmt`
 

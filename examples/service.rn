@@ -4,7 +4,7 @@ import std.io
 
 ## A tiny long-running service for trying the live tree:
 ##   routine run examples/service.rn &   then   kill -USR1 <pid>
-## It runs for `seconds` (first argument, default 2), then stops cleanly.
+## It works through 500 jobs in about 5 seconds, then stops cleanly.
 
 rn ticker(inbox[i64] jobs, i64 n) {
     for i in 0..n {
